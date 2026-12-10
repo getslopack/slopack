@@ -4,7 +4,7 @@
 *.dll
 *.so
 *.dylib
-/ptm
+/slopack
 /bin/
 
 # Tests and coverage
@@ -16,8 +16,8 @@ coverage.*
 go.work
 go.work.sum
 
-# PTM artifacts, keys, and local secrets
-*.ptm
+# slopack artifacts, keys, and local secrets
+*.slopack
 *.agekey
 age-identity*
 .env

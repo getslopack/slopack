@@ -5,7 +5,7 @@
 Go 1.27 or newer is required.
 
 ```bash
-go build -o ptm ./cmd/ptm
+go build -o slopack ./cmd/slopack
 go test -race ./...
 go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
 govulncheck ./...
@@ -18,7 +18,7 @@ golangci-lint run
 
 - Keep a change focused on one thing.
 - Run `go test -race ./...` before opening the pull request.
-- Do not commit age identities, `.env` files, database dumps, `.ptm` archives, registry credentials, or data from a real project.
+- Do not commit age identities, `.env` files, database dumps, `.slopack` archives, registry credentials, or data from a real project.
 - Fixtures under `tests/fixtures` are synthetic public data only.
 - Update the documentation in the same pull request when you change a public contract.
 

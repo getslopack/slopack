@@ -1,6 +1,6 @@
 # Security Policy
 
-PTM is designed to handle project secrets, archive encryption keys, and access to the local Docker daemon. Treat a vulnerability report as sensitive.
+slopack is designed to handle project secrets, archive encryption keys, and access to the local Docker daemon. Treat a vulnerability report as sensitive.
 
 ## Reporting
 
