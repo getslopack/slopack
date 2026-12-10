@@ -1,0 +1,32 @@
+# Binaries
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+/ptm
+/bin/
+
+# Tests and coverage
+*.test
+*.out
+coverage.*
+
+# Go workspace files are local
+go.work
+go.work.sum
+
+# PTM artifacts, keys, and local secrets
+*.ptm
+*.agekey
+age-identity*
+.env
+.env.*
+!.env.example
+*.dump
+credentials.json
+
+# OS and editor
+.DS_Store
+.idea/
+.vscode/
