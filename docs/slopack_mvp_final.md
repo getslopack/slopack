@@ -55,7 +55,7 @@ slopack не является PaaS, оркестратором облаков, �
 | Артефакты выполнения | Ссылки и идентификаторы образов, а в portable-режиме — экспорт образов для целевой архитектуры |
 | Архив | tar + zstd + age, манифест с версиями и контрольными суммами |
 | Проверка | Integrity, completeness, boot, опциональный HTTP/Compose healthcheck; отчёт о непроверенных элементах |
-| CLI | init, inspect, snapshot, verify, restore; `archive` — alias для `snapshot` |
+| CLI | inspect, snapshot, verify, restore; `archive` — alias для `snapshot` |
 | AI | Документированный JSON output, шаблон Agent Skill, recovery context |
 
 Точная матрица поддерживаемых версий Docker, Compose, PostgreSQL, платформ и архитектур должна быть зафиксирована в репозитории до публичного релиза и проверена в CI. Не обещать поддержку версий, которые не тестируются.
@@ -269,7 +269,6 @@ tests/
 ### 4.1. Команды
 
 ```bash
-slopack init
 slopack inspect [--project-dir DIR] [--json]
 slopack snapshot --output project.slopack [--mode standard|portable] \
   [--consistency live|quiesced] [--recipient RECIPIENT|--passphrase] [--dry-run]
@@ -309,6 +308,7 @@ CLI-синтаксис фиксируется до выпуска. Дополн�
 - Обнаружить БД, volume, bind mount, build context, исходники, секреты, внешние сети, внешние зависимости и потенциальные источники записи.
 - Оценить размер с оговоркой об approximations; показать доступное место, необходимые permissions и blockers.
 - Для каждого ресурса показать: captured, external/manual, unsupported, missing, excluded или unknown; в inspect вместо captured использовать planned capture.
+- Для blocker, который снимается конфигурацией (неоднозначный выбор compose-файлов, сервиса БД, обязательности ресурса), показать недостающий фрагмент `.slopack.yaml` без секретов. Inspect ничего не записывает в проект.
 - Не отправлять содержимое env, конфигов или данные в облако. Не выводить значения секретов, credential-bearing URLs, сырые результаты `docker inspect` или `docker compose config`.
 
 Пример:
@@ -328,7 +328,7 @@ Readiness score 0–100 не нужен для MVP: конкретные blocker
 
 ### 4.3. Конфигурация
 
-`slopack init` генерирует `.slopack.yaml` без секретов, не перезаписывая существующий файл. Пример декларативной схемы (точные поля закрепить вместе с контрактами):
+`.slopack.yaml` необязателен: однозначный проект пакуется по умолчаниям. Файл создаёт и редактирует пользователь; slopack его не генерирует и не изменяет. Пример декларативной схемы (точные поля закрепить вместе с контрактами):
 
 ```yaml
 config_version: 1
@@ -829,7 +829,7 @@ ssh user@prod 'rm -- /secure/slopack/my-app.slopack'
 | 2.3 | `runtime.compose` minimal: start/stop сервиса, exec | ∥ | 1, 0.A | управление сервисом БД |
 | 2.4 | `db.postgresql` minimal: одна БД dump/restore | ∥, стык с 2.3 | 1, 0.B | dump в staging |
 | 2.5 | Fixture «Compose + PostgreSQL» (синтетика) | ∥ с 2.1–2.4 | — | `tests/fixtures` |
-| 2.6 | Use cases snapshot/restore + CLI `init`, `snapshot` (alias `archive`), `restore`, `verify --level integrity` | после 2.1–2.5 | 2.1–2.5 | E2E на fixture |
+| 2.6 | Use cases snapshot/restore + CLI `snapshot` (alias `archive`), `restore`, `verify --level integrity` | после 2.1–2.5 | 2.1–2.5 | E2E на fixture |
 | 2.7 | Тестовый DB-адаптер с иным payload (SQLite/fixture) через тот же workflow; пример в `docs/adapters.md` | после 2.6 | 2.6 | доказательство расширяемости |
 
 **Критерий:** fixture восстанавливается в новый каталог и запускается вручную; L1 проходит; тесты из 12.11 для этапа 2.
