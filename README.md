@@ -4,7 +4,7 @@ Git saves your code. slopack saves your entire project.
 
 slopack is a local-first CLI for portable, encrypted, verifiable snapshots of a software project: source, data, configuration, secrets, and the execution environment, with an explicit report of what can and cannot be restored.
 
-**Status:** bootstrap. The `slopack` command is a stub. `inspect`, `snapshot`, `verify`, and `restore` are not implemented. The intended first release is specified in [docs/slopack_mvp_final.md](docs/slopack_mvp_final.md). That document is the product specification, not a description of the current binary.
+**Status:** bootstrap. The `slopack` command is a stub. `inspect`, `snapshot`, `verify`, and `restore` are not implemented. Documents in [docs/](docs/) describe planned contracts, not the current binary.
 
 ## Module
 
