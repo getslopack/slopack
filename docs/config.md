@@ -1,0 +1,63 @@
+# .slopack.yaml
+
+**Status:** draft. Fields may change before the first release.
+
+The config is optional. A project with one unambiguous Compose setup is packed with defaults. When `slopack inspect` reports a blocker that configuration resolves, it shows the fragment to add. slopack never writes or changes this file.
+
+Do not put passwords or tokens in it. Secrets stay in the files listed under `secrets.files`.
+
+## Parsing rules
+
+The file must be one YAML document of at most 1 MiB. Unknown fields, duplicate keys, anchors, and aliases are errors. Invalid config fails with code `config.invalid`.
+
+## Fields
+
+| Field | Required | Meaning |
+|---|---|---|
+| `config_version` | yes | Must be `1`. |
+| `project` | yes | Project name. |
+| `runtime.adapter` | if `runtime` is set | Runtime adapter ID, for example `runtime.compose`. |
+| `runtime.config` | no | Settings of the runtime adapter, validated by the adapter. |
+| `resources[].id` | yes | `<kind>:<name>`, unique in the file. |
+| `resources[].kind` | yes | Must match the prefix of `id`. |
+| `resources[].adapter` | yes | Adapter ID, for example `db.postgresql`. |
+| `resources[].required` | yes | `true` or `false`, always explicit. A required resource that cannot be captured makes the snapshot incomplete. |
+| `resources[].config` | no | Settings of the adapter, validated by the adapter. |
+| `source.include` | no | Paths brought back after the default exclusions. |
+| `source.exclude` | no | Paths dropped on top of the default exclusions. |
+| `secrets.files` | no | Secret files to capture. |
+| `checks[]` | no | HTTP checks for verify level L4: `type: http`, `service`, `port` (1–65535), `path` (starts with `/`), `expected_status` (100–599). All are required. |
+| `external_dependencies[]` | no | Services slopack cannot back up: `id` (`external:<name>`), `kind: external`, `required`, `restore: manual`. |
+
+Paths in `source` and `secrets` are relative to the project root and cannot leave it.
+
+## Example
+
+```yaml
+config_version: 1
+project: my-app
+runtime:
+  adapter: runtime.compose
+  config:
+    files: [compose.yaml]
+resources:
+  - id: database:main
+    kind: database
+    adapter: db.postgresql
+    required: true
+    config:
+      service: db
+secrets:
+  files: [.env]
+checks:
+  - type: http
+    service: web
+    port: 3000
+    path: /health
+    expected_status: 200
+external_dependencies:
+  - id: external:stripe
+    kind: external
+    required: true
+    restore: manual
+```
