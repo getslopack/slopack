@@ -1,5 +1,7 @@
 package domain
 
+import "slices"
+
 // Phase is an operation phase. The set of phases is fixed by the core.
 type Phase string
 
@@ -19,11 +21,15 @@ const (
 	PhaseCleanup        Phase = "cleanup"
 )
 
-var knownPhases = map[Phase]struct{}{
-	PhaseDiscover: {}, PhasePreflight: {}, PhasePlan: {}, PhaseQuiesce: {},
-	PhaseCapture: {}, PhaseResume: {}, PhasePack: {}, PhaseExtract: {},
-	PhasePrepareRuntime: {}, PhaseImportData: {}, PhaseStartApp: {},
-	PhaseCheck: {}, PhaseCleanup: {},
+var corePhases = []Phase{
+	PhaseDiscover, PhasePreflight, PhasePlan, PhaseQuiesce, PhaseCapture,
+	PhaseResume, PhasePack, PhaseExtract, PhasePrepareRuntime, PhaseImportData,
+	PhaseStartApp, PhaseCheck, PhaseCleanup,
+}
+
+// Phases returns every phase defined by the core.
+func Phases() []Phase {
+	return slices.Clone(corePhases)
 }
 
 // Feature is an adapter capability beyond phase support, such as offline restore.
@@ -43,7 +49,7 @@ func NewCapabilities(phases []Phase, features []Feature) (Capabilities, error) {
 		features: make(map[Feature]struct{}, len(features)),
 	}
 	for _, p := range phases {
-		if _, ok := knownPhases[p]; !ok {
+		if !slices.Contains(corePhases, p) {
 			return Capabilities{}, newError(CodeInvalidPhase, "", "unknown phase %q", p)
 		}
 		c.phases[p] = struct{}{}
