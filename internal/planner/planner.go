@@ -1,0 +1,172 @@
+package planner
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/getslopack/slopack/internal/contracts"
+	"github.com/getslopack/slopack/internal/domain"
+)
+
+const (
+	CodeDependencyUnavailable domain.Code = "plan.dependency_unavailable"
+	CodeUnsupportedOperation  domain.Code = "plan.unsupported_operation"
+	CodeMissingFeature        domain.Code = "plan.missing_feature"
+)
+
+type Operation string
+
+const (
+	Snapshot Operation = "snapshot"
+	Restore  Operation = "restore"
+	Verify   Operation = "verify"
+)
+
+// AdapterLookup resolves the adapter of a resource. *registry.Registry implements it.
+type AdapterLookup interface {
+	ForResource(domain.Resource) (contracts.Adapter, error)
+}
+
+type Input struct {
+	Operation Operation
+	Graph     *domain.Graph
+	Adapters  AdapterLookup
+	// Features every planned resource's adapter must have, such as offline restore for a portable archive.
+	Features []domain.Feature
+	// Start activates the application on restore. Verify always starts it.
+	Start bool
+}
+
+// Step is one phase of one resource. An empty Resource means the core runs the phase.
+type Step struct {
+	Phase    domain.Phase
+	Resource domain.ResourceID
+}
+
+// Plan is the execution order of an operation. Discovery and planning run
+// before a plan exists, so their phases are not steps.
+type Plan struct {
+	Steps []Step
+	// Skipped lists optional resources left out of the plan, with the reason.
+	Skipped []*domain.Error
+	// Blockers lists required resources that cannot take part in the operation.
+	Blockers []*domain.Error
+}
+
+func (p Plan) Executable() bool { return len(p.Blockers) == 0 }
+
+type phaseSpec struct {
+	phase domain.Phase
+	core  bool
+	// reverse runs dependents before their dependencies, as when stopping or cleaning up.
+	reverse bool
+}
+
+func sequence(op Operation, start bool) ([]phaseSpec, []domain.Phase, error) {
+	switch op {
+	case Snapshot:
+		return []phaseSpec{
+			{phase: domain.PhasePreflight, core: true},
+			{phase: domain.PhaseQuiesce, reverse: true},
+			{phase: domain.PhaseCapture},
+			{phase: domain.PhaseResume},
+			{phase: domain.PhasePack, core: true},
+		}, []domain.Phase{domain.PhaseCapture}, nil
+	case Restore, Verify:
+		seq := []phaseSpec{
+			{phase: domain.PhaseExtract, core: true},
+			{phase: domain.PhasePrepareRuntime},
+			{phase: domain.PhaseImportData},
+		}
+		if op == Verify || start {
+			seq = append(seq, phaseSpec{phase: domain.PhaseStartApp}, phaseSpec{phase: domain.PhaseCheck})
+		}
+		seq = append(seq, phaseSpec{phase: domain.PhaseCleanup, reverse: true})
+		return seq, []domain.Phase{domain.PhasePrepareRuntime, domain.PhaseImportData}, nil
+	}
+	return nil, nil, fmt.Errorf("planner: unknown operation %q", op)
+}
+
+// Build orders every resource-phase pair. Phases act as barriers: all
+// resources finish a phase before the next phase starts, so a database that
+// runs inside a runtime the application also needs does not form a cycle.
+// Within a phase, resources follow the dependency order.
+func Build(in Input) (Plan, error) {
+	if in.Graph == nil || in.Adapters == nil {
+		return Plan{}, errors.New("planner: graph and adapters are required")
+	}
+	if in.Start && in.Operation != Restore {
+		return Plan{}, fmt.Errorf("planner: start applies only to %s", Restore)
+	}
+	seq, essential, err := sequence(in.Operation, in.Start)
+	if err != nil {
+		return Plan{}, err
+	}
+
+	var plan Plan
+	order := in.Graph.Order()
+	planned := make(map[domain.ResourceID]domain.Capabilities, len(order))
+	var ids []domain.ResourceID
+	for _, r := range order {
+		caps, issue := admit(r, in, essential, planned)
+		if issue != nil {
+			if r.Required {
+				plan.Blockers = append(plan.Blockers, issue)
+			} else {
+				plan.Skipped = append(plan.Skipped, issue)
+			}
+			continue
+		}
+		planned[r.ID] = caps
+		ids = append(ids, r.ID)
+	}
+
+	reversed := slices.Clone(ids)
+	slices.Reverse(reversed)
+	for _, s := range seq {
+		if s.core {
+			plan.Steps = append(plan.Steps, Step{Phase: s.phase})
+			continue
+		}
+		list := ids
+		if s.reverse {
+			list = reversed
+		}
+		for _, id := range list {
+			if planned[id].SupportsPhase(s.phase) {
+				plan.Steps = append(plan.Steps, Step{Phase: s.phase, Resource: id})
+			}
+		}
+	}
+	return plan, nil
+}
+
+func admit(r domain.Resource, in Input, essential []domain.Phase, planned map[domain.ResourceID]domain.Capabilities) (domain.Capabilities, *domain.Error) {
+	for _, dep := range r.DependsOn {
+		if _, ok := planned[dep]; !ok {
+			return domain.Capabilities{}, &domain.Error{Code: CodeDependencyUnavailable, Resource: r.ID,
+				Message: fmt.Sprintf("dependency %q is not part of the plan", dep)}
+		}
+	}
+	a, err := in.Adapters.ForResource(r)
+	if err != nil {
+		var de *domain.Error
+		if errors.As(err, &de) {
+			return domain.Capabilities{}, de
+		}
+		return domain.Capabilities{}, &domain.Error{Code: CodeUnsupportedOperation, Resource: r.ID, Message: err.Error()}
+	}
+	d := a.Descriptor()
+	if !slices.ContainsFunc(essential, d.Capabilities.SupportsPhase) {
+		return domain.Capabilities{}, &domain.Error{Code: CodeUnsupportedOperation, Resource: r.ID,
+			Message: fmt.Sprintf("adapter %q does not support %s", d.ID, in.Operation)}
+	}
+	for _, f := range in.Features {
+		if !d.Capabilities.Has(f) {
+			return domain.Capabilities{}, &domain.Error{Code: CodeMissingFeature, Resource: r.ID,
+				Message: fmt.Sprintf("adapter %q lacks feature %q", d.ID, f)}
+		}
+	}
+	return d.Capabilities, nil
+}
