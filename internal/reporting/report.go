@@ -1,0 +1,177 @@
+package reporting
+
+import (
+	"errors"
+
+	"github.com/getslopack/slopack/internal/domain"
+)
+
+// SchemaVersion is the version of the JSON report; see docs/compatibility.md.
+const SchemaVersion = 1
+
+type Status string
+
+const (
+	StatusPassed  Status = "passed"
+	StatusPartial Status = "partial"
+	StatusBlocked Status = "blocked"
+	StatusFailed  Status = "failed"
+)
+
+// ItemStatus is the result of one resource, check, or cleanup.
+type ItemStatus string
+
+const (
+	ItemPassed        ItemStatus = "passed"
+	ItemFailed        ItemStatus = "failed"
+	ItemBlocked       ItemStatus = "blocked"
+	ItemNotVerified   ItemStatus = "not_verified"
+	ItemNotApplicable ItemStatus = "not_applicable"
+)
+
+// Level is a verification level. Each level includes the ones before it.
+type Level string
+
+const (
+	LevelIntegrity    Level = "integrity"
+	LevelCompleteness Level = "completeness"
+	LevelBoot         Level = "boot"
+	LevelApplication  Level = "application"
+)
+
+func (l Level) rank() int {
+	switch l {
+	case LevelIntegrity:
+		return 1
+	case LevelCompleteness:
+		return 2
+	case LevelBoot:
+		return 3
+	case LevelApplication:
+		return 4
+	}
+	return 0
+}
+
+type Issue struct {
+	Code     domain.Code       `json:"code"`
+	Severity Severity          `json:"severity"`
+	Resource domain.ResourceID `json:"resource,omitempty"`
+	Message  string            `json:"message"`
+	exit     int
+}
+
+type ResourceResult struct {
+	ID     domain.ResourceID `json:"id"`
+	Status ItemStatus        `json:"status"`
+}
+
+type CheckResult struct {
+	ID     string     `json:"id"`
+	Status ItemStatus `json:"status"`
+}
+
+type ManualAction struct {
+	Resource domain.ResourceID `json:"resource,omitempty"`
+	Message  string            `json:"message"`
+}
+
+// Report is the result of one command. Fields are added compatibly; text
+// output is for people and is not an API.
+type Report struct {
+	SchemaVersion  int              `json:"schema_version"`
+	OperationID    string           `json:"operation_id"`
+	Command        string           `json:"command"`
+	Status         Status           `json:"status"`
+	PlanID         string           `json:"plan_id,omitempty"`
+	SnapshotID     string           `json:"snapshot_id,omitempty"`
+	RequestedLevel Level            `json:"requested_level,omitempty"`
+	AchievedLevel  Level            `json:"achieved_level,omitempty"`
+	Resources      []ResourceResult `json:"resources"`
+	Checks         []CheckResult    `json:"checks"`
+	Errors         []Issue          `json:"errors"`
+	Warnings       []Issue          `json:"warnings"`
+	Blockers       []Issue          `json:"blockers"`
+	ManualActions  []ManualAction   `json:"manual_actions"`
+	Cleanup        ItemStatus       `json:"cleanup"`
+	DurationMS     int64            `json:"duration_ms"`
+}
+
+func New(operationID, command string) *Report {
+	return &Report{SchemaVersion: SchemaVersion, OperationID: operationID, Command: command}
+}
+
+// Add records err with the severity of its code. An error without a code is
+// recorded as internal.unexpected.
+func (r *Report) Add(err error) {
+	is := issue(err)
+	switch is.Severity {
+	case SeverityBlocker:
+		r.Blockers = append(r.Blockers, is)
+	case SeverityWarning:
+		r.Warnings = append(r.Warnings, is)
+	default:
+		r.Errors = append(r.Errors, is)
+	}
+}
+
+// Warn records err as a warning whatever its code, for example a blocker on
+// an optional resource that was skipped.
+func (r *Report) Warn(err error) {
+	is := issue(err)
+	is.Severity, is.exit = SeverityWarning, ExitOK
+	r.Warnings = append(r.Warnings, is)
+}
+
+func issue(err error) Issue {
+	var de *domain.Error
+	if !errors.As(err, &de) {
+		de = &domain.Error{Code: CodeUnexpected, Message: err.Error()}
+	}
+	info := lookup(de.Code)
+	return Issue{Code: de.Code, Severity: info.severity, Resource: de.Resource, Message: de.Message, exit: info.exit}
+}
+
+// Finalize sets Status from the issues and results and returns the exit code.
+// The first rule that applies wins: invalid input, failure, blocked, partial.
+func (r *Report) Finalize() int {
+	exit := ExitOK
+	for _, is := range r.Errors {
+		if is.exit == ExitInput {
+			exit = ExitInput
+			break
+		}
+		exit = ExitFailed
+	}
+	switch {
+	case exit == ExitInput || exit == ExitFailed:
+	case r.anyItem(ItemFailed) || r.Cleanup == ItemFailed:
+		exit = ExitFailed
+	case len(r.Blockers) > 0:
+		exit = ExitBlocked
+	case r.anyItem(ItemNotVerified, ItemBlocked) || len(r.ManualActions) > 0 ||
+		(r.RequestedLevel != "" && r.AchievedLevel.rank() < r.RequestedLevel.rank()):
+		exit = ExitPartial
+	}
+	r.Status = map[int]Status{
+		ExitOK: StatusPassed, ExitFailed: StatusFailed, ExitInput: StatusFailed,
+		ExitBlocked: StatusBlocked, ExitPartial: StatusPartial,
+	}[exit]
+	return exit
+}
+
+func (r *Report) anyItem(statuses ...ItemStatus) bool {
+	for _, s := range statuses {
+		for _, res := range r.Resources {
+			if res.Status == s {
+				return true
+			}
+		}
+		for _, c := range r.Checks {
+			if c.Status == s {
+				return true
+			}
+		}
+	}
+	return false
+}

@@ -70,8 +70,10 @@ These come from discovery and adapters, not from the user: the configuration rej
 | `plan.unsupported_operation` | blocker | 3 | The resource's adapter does not support a phase the operation requires. |
 | `plan.missing_feature` | blocker | 3 | The adapter lacks a feature the operation requires. |
 | `plan.dependency_unavailable` | blocker | 3 | A required resource depends on a resource that cannot take part in the operation. If the resource is optional, it is skipped with a warning instead. |
-| `plan.approval_required` | blocker | 3 | Reserved. A mutating run without a TTY was started without `--approve <plan_id>`. |
-| `plan.stale` | blocker | 3 | Reserved. The plan computed for the run differs from the plan named by `--approve`. Nothing was changed. |
+| `plan.approval_required` | blocker | 3 | A mutating run without a terminal was started without `--approve <plan_id>`. `--json` alone is not approval. |
+| `plan.stale` | blocker | 3 | The plan computed for the run differs from the plan named by `--approve`. Nothing was changed. |
+
+`plan_id` is a SHA-256 over the operation, the ordered steps, and the codes and resources of skipped resources and blockers. Messages are not part of it, so rewording a message does not invalidate an approval.
 
 ### Operations
 
@@ -86,3 +88,9 @@ These come from discovery and adapters, not from the user: the configuration rej
 | Code | Severity | Exit | Meaning |
 |---|---|---|---|
 | `policy.secret_in_args` | error | 1 | A secret value was about to be passed as a process argument. The process was not started. |
+
+### Internal
+
+| Code | Severity | Exit | Meaning |
+|---|---|---|---|
+| `internal.unexpected` | error | 1 | An error without a code of its own. It is a bug: every expected failure should have a code. |
