@@ -57,12 +57,4 @@ A resource names its adapter explicitly (`AdapterID`). `Registry.ForResource` re
 
 ## Error codes
 
-| Code | Meaning |
-|---|---|
-| `registry.invalid_adapter` | Descriptor is incomplete, or declared phases do not match implemented interfaces. |
-| `registry.duplicate_adapter` | Two adapters share an ID. |
-| `registry.adapter_not_found` | No adapter with the requested ID, or none matching the kind and features. |
-| `registry.adapter_kind_mismatch` | The resource names an adapter that handles another kind. |
-| `registry.ambiguous_adapter` | Several adapters match; the resource must name one. |
-
-Codes are provisional until `docs/error-codes.md` is written.
+Registry and planning codes, and the rules for adding adapter codes, are in [error-codes.md](error-codes.md).

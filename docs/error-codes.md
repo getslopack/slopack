@@ -1,0 +1,88 @@
+# Error codes
+
+**Status:** draft. Codes are added as the stages that raise them are built. The rules below are fixed.
+
+Every issue in a report carries a stable code, a severity, the resource ID if one applies, and a redacted message. Programs and agents branch on the code and the exit code. The message is for people and may change in any release.
+
+## Rules
+
+- A code is `<area>.<name>`, lower case, with words joined by `_`, for example `plan.missing_feature`.
+- A code is never renamed and never reused for a different meaning. A code that is no longer raised stays listed here as retired.
+- Adding a code is a compatible change. Clients must handle codes they do not know by their severity.
+- Messages never contain secret values. They may name a secret, a resource, or a file.
+
+## Severity
+
+| Severity | Meaning |
+|---|---|
+| `error` | Bad input, or something went wrong while running. The operation stopped. |
+| `blocker` | The operation cannot be done safely as requested: a missing adapter or prerequisite, an unsafe environment, an incompatible target, or no approval. Nothing was changed. |
+| `warning` | The operation can proceed, but the report must say what it does not cover. |
+
+## Exit codes
+
+| Code | Meaning | JSON `status` |
+|---|---|---|
+| 0 | The requested operation finished in the stated scope. | `passed` |
+| 1 | Running, checking, or cleaning up failed. | `failed` |
+| 2 | Invalid arguments or configuration. The operation did not start. | `failed` |
+| 3 | Blocked: an unsupported feature, a missing prerequisite, safety, or approval. | `blocked` |
+| 4 | Partial: the operation finished, but some resources or checks are not covered, or manual actions remain. | `partial` |
+
+If a run has several issues, the exit code is the first that applies, in this order: 2, 1, 3, 4, 0. A successful snapshot exits with 0. That says nothing about whether the snapshot was restored or booted; the report shows which verification level was reached.
+
+## Codes
+
+Each code has a default exit code. A blocker always exits with 3. A warning alone leads to 4 only when it means part of the requested scope was not covered.
+
+### Configuration
+
+| Code | Severity | Exit | Meaning |
+|---|---|---|---|
+| `config.invalid` | error | 2 | `.slopack.yaml` cannot be read or does not match the schema. The message names the field. |
+
+### Resources and graph
+
+These come from discovery and adapters, not from the user: the configuration rejects duplicate IDs before the graph is built. They point to a bug in slopack or an adapter.
+
+| Code | Severity | Exit | Meaning |
+|---|---|---|---|
+| `resource.invalid` | error | 1 | A resource has no ID, an ID that does not match its kind, no adapter, or duplicate dependencies. |
+| `capability.invalid_phase` | error | 1 | Capabilities name a phase that does not exist. |
+| `graph.duplicate_resource` | error | 1 | Two resources share an ID. |
+| `graph.missing_dependency` | error | 1 | A resource depends on a resource that is not in the graph. |
+| `graph.cycle` | error | 1 | Resource dependencies form a cycle. The message lists the cycle. |
+
+### Adapters
+
+| Code | Severity | Exit | Meaning |
+|---|---|---|---|
+| `registry.invalid_adapter` | error | 1 | A descriptor is incomplete, or declared phases do not match the implemented interfaces. |
+| `registry.duplicate_adapter` | error | 1 | Two adapters share an ID. |
+| `registry.adapter_not_found` | blocker | 3 | No adapter has the requested ID, or none matches the kind and features. |
+| `registry.adapter_kind_mismatch` | error | 2 | A resource names an adapter that handles another kind. |
+| `registry.ambiguous_adapter` | blocker | 3 | Several adapters match a resource. The resource must name one in `.slopack.yaml`. |
+
+### Planning
+
+| Code | Severity | Exit | Meaning |
+|---|---|---|---|
+| `plan.unsupported_operation` | blocker | 3 | The resource's adapter does not support a phase the operation requires. |
+| `plan.missing_feature` | blocker | 3 | The adapter lacks a feature the operation requires. |
+| `plan.dependency_unavailable` | blocker | 3 | A required resource depends on a resource that cannot take part in the operation. If the resource is optional, it is skipped with a warning instead. |
+| `plan.approval_required` | blocker | 3 | Reserved. A mutating run without a TTY was started without `--approve <plan_id>`. |
+| `plan.stale` | blocker | 3 | Reserved. The plan computed for the run differs from the plan named by `--approve`. Nothing was changed. |
+
+### Operations
+
+| Code | Severity | Exit | Meaning |
+|---|---|---|---|
+| `operation.locked` | blocker | 3 | Another slopack operation holds the project lock. |
+| `operation.unfinished` | blocker | 3 | A previous operation did not finish. Its journal must be resumed or cleaned up first. |
+| `journal.corrupt` | error | 1 | The operation journal cannot be read. |
+
+### Policy
+
+| Code | Severity | Exit | Meaning |
+|---|---|---|---|
+| `policy.secret_in_args` | error | 1 | A secret value was about to be passed as a process argument. The process was not started. |
