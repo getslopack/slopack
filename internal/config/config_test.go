@@ -10,7 +10,7 @@ import (
 	"github.com/getslopack/slopack/internal/domain"
 )
 
-// specExample is the example from section 4.3 of the specification.
+// specExample is the full example config from the product specification.
 const specExample = `config_version: 1
 project: my-app
 runtime:
