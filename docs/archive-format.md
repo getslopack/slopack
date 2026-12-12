@@ -83,4 +83,4 @@ The expansion ratio stops archive bombs early. In the spike, 8 GiB of zeros pack
 
 ## Versioning
 
-The archive's `format_version` lives in `manifest.yaml`. Because the manifest is last and encrypted, a reader learns the format version only after a full authenticated read. A reader that does not support the version stops without publishing anything and reports which slopack version it needs.
+The archive's `format_version` lives in `manifest.yaml`. Because the manifest is last and encrypted, a reader learns the format version only after a full authenticated read. A reader that does not support the version stops without publishing anything and reports which slopack version it needs. Which versions are read and what counts as a breaking change is in [compatibility.md](compatibility.md#format-versions).
