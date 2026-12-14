@@ -1,0 +1,15 @@
+config_version: 1
+project: compose-postgres
+runtime:
+  adapter: runtime.compose
+resources:
+  - id: database:main
+    kind: database
+    adapter: db.postgresql
+    required: true
+    config:
+      service: db
+      database: app
+      user: app
+secrets:
+  files: [.env]
