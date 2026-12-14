@@ -19,6 +19,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/getslopack/slopack/internal/manifest"
+	"github.com/getslopack/slopack/internal/platform"
 )
 
 // Writer writes an archive to a temporary file next to the target and
@@ -235,7 +236,7 @@ func (w *Writer) Close(m *manifest.Manifest) (err error) {
 	if err := os.Remove(tmp); err != nil {
 		return err
 	}
-	return syncDir(filepath.Dir(w.target))
+	return platform.SyncDir(filepath.Dir(w.target))
 }
 
 // checkWritten reads the file back and compares it with what was written.
@@ -277,13 +278,4 @@ func sameArtifacts(listed []manifest.Artifact, written map[string]manifest.Artif
 		}
 	}
 	return nil
-}
-
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = d.Close() }()
-	return d.Sync()
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/getslopack/slopack/internal/domain"
+	"github.com/getslopack/slopack/internal/platform"
 )
 
 const (
@@ -79,7 +80,7 @@ func Begin(dir string, op Operation) (*Journal, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syncDir(dir); err != nil {
+	if err := platform.SyncDir(dir); err != nil {
 		_ = f.Close()
 		return nil, err
 	}
@@ -107,7 +108,7 @@ func (j *Journal) Finish() error {
 	if err := os.Remove(j.path); err != nil {
 		return err
 	}
-	return syncDir(filepath.Dir(j.path))
+	return platform.SyncDir(filepath.Dir(j.path))
 }
 
 func (j *Journal) write(r record) error {
@@ -168,13 +169,4 @@ func Read(dir string) (*Operation, []Entry, error) {
 
 func corrupt(format string, args ...any) error {
 	return &domain.Error{Code: CodeCorrupt, Message: fmt.Sprintf(format, args...)}
-}
-
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = d.Close() }()
-	return d.Sync()
 }
