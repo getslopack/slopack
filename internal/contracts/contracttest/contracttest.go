@@ -336,7 +336,7 @@ func tree(t *testing.T, dir string) map[string]string {
 		if err != nil {
 			return err
 		}
-		info, err := d.Info()
+		info, err := os.Lstat(path) // d.Info on Windows reads the parent's index, updated lazily
 		if err != nil {
 			return err
 		}
