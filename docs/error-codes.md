@@ -157,6 +157,15 @@ These come from discovery and adapters, not from the user: the configuration rej
 | `postgresql.dump_unreadable` | error | 1 | `pg_restore` could not read the dump while it was being captured. The snapshot was not written. |
 | `postgresql.target_not_empty` | blocker | 3 | The target database already holds tables. Restore never merges data into an existing database. |
 
+### Example key-value adapter
+
+`db.kvdir` is the example adapter of [adapters.md](adapters.md). It is not in the binary; its codes appear only in tests.
+
+| Code | Severity | Exit | Meaning |
+|---|---|---|---|
+| `kvdir.invalid_argument` | error | 2 | The directory holds a file that is not a key, or the archive's index is missing, malformed, holds an invalid key, or disagrees with the manifest. |
+| `kvdir.target_not_empty` | blocker | 3 | The target directory already holds keys. Restore never merges keys. |
+
 ### Internal
 
 | Code | Severity | Exit | Meaning |
