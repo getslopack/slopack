@@ -1,0 +1,36 @@
+services:
+  db:
+    image: postgres:17-alpine
+    env_file: .env
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_DB: app
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "app", "-d", "app"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  # app stands in for an application: it is healthy only while it can read
+  # the seeded table from db.
+  app:
+    image: postgres:17-alpine
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      PGHOST: db
+      PGUSER: app
+      PGDATABASE: app
+    command: ["sh", "-c", "trap 'exit 0' TERM; while :; do sleep 1; done"]
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=\"$$POSTGRES_PASSWORD\" psql -tAc 'select count(*) from items' | grep -qx 3"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  pgdata:
