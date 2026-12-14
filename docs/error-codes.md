@@ -114,6 +114,10 @@ These come from discovery and adapters, not from the user: the configuration rej
 |---|---|---|---|
 | `platform.command_not_found` | blocker | 3 | A required program, such as `docker`, is not installed or not in `PATH`. |
 | `platform.command_failed` | error | 1 | A program exited with an error. The message ends with the redacted tail of its error output. |
+| `platform.unsupported_file` | blocker | 3 | A file to capture is a symbolic link, pipe, socket, or device. Only regular files and directories are supported. Exclude it or replace it with a regular file. |
+| `platform.file_changed` | error | 1 | A file changed while it was captured. Capture again when nothing writes to it. |
+| `platform.file_exists` | blocker | 3 | A restored file already exists in the target. Restore never replaces files; use an empty target. |
+| `platform.invalid_tree` | error | 1 | A file tree in the archive is malformed or holds an entry that is not a clean relative path, a regular file, or a directory. Nothing outside the target was written. |
 
 ### Compose runtime
 
@@ -121,6 +125,19 @@ These come from discovery and adapters, not from the user: the configuration rej
 |---|---|---|---|
 | `compose.ambiguous_files` | blocker | 3 | The project has more than one default compose file. Name the files in `.slopack.yaml`. |
 | `compose.invalid_argument` | error | 2 | A project name, compose file, service, or variable name is not valid, or a variable would change how `docker` itself runs. |
+
+### Filesystem source
+
+| Code | Severity | Exit | Meaning |
+|---|---|---|---|
+| `source.invalid_argument` | error | 2 | An exclude pattern is not valid, or the worktree is missing from the archive. |
+
+### Secret files
+
+| Code | Severity | Exit | Meaning |
+|---|---|---|---|
+| `secrets.invalid_argument` | error | 2 | A secret file is not a clean path inside the project, or the secret files are missing from the archive. |
+| `secrets.missing_file` | blocker | 3 | A secret file named in `.slopack.yaml` does not exist or is not a regular file. |
 
 ### PostgreSQL
 
