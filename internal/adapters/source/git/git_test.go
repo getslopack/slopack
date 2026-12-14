@@ -24,13 +24,16 @@ import (
 
 var runner = platform.Exec{Redactor: &policy.Redactor{}}
 
-// run runs git for the test, with a fixed identity and none of the user's config.
+// testEnv gives git a fixed identity and none of the user's config.
+var testEnv = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
+	"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com"}
+
+// run runs git for the test.
 func run(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull,
-		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+	cmd.Env = append(os.Environ(), testEnv...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -316,9 +319,14 @@ func TestUnsupportedStates(t *testing.T) {
 			run(t, dir, "commit", "-q", "-am", "main")
 			cmd := exec.Command("git", "merge", "-q", "other")
 			cmd.Dir = dir
-			cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
-			_ = cmd.Run()
-			_ = os.Remove(filepath.Join(dir, ".git", "MERGE_HEAD"))
+			cmd.Env = append(os.Environ(), testEnv...)
+			_ = cmd.Run() // fails: the merge conflicts
+			if run(t, dir, "ls-files", "--unmerged") == "" {
+				t.Fatal("the merge left no conflict")
+			}
+			if err := os.Remove(filepath.Join(dir, ".git", "MERGE_HEAD")); err != nil {
+				t.Fatal(err)
+			}
 		},
 		"submodule": func(t *testing.T, dir string) {
 			run(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+run(t, dir, "rev-parse", "HEAD")+",sub")
