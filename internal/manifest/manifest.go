@@ -1,0 +1,261 @@
+package manifest
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"go.yaml.in/yaml/v4"
+
+	"github.com/getslopack/slopack/internal/domain"
+	"github.com/getslopack/slopack/internal/yamlstrict"
+)
+
+const (
+	CodeInvalid           domain.Code = "manifest.invalid"
+	CodeUnsupportedFormat domain.Code = "manifest.unsupported_format"
+
+	// FormatVersion is the only archive format this build reads and writes.
+	FormatVersion = 1
+	// FileName is the manifest entry, always the last in the archive.
+	FileName = "manifest.yaml"
+	// MaxSize bounds the manifest.
+	MaxSize = 16 << 20
+	// PartSuffixLen is the length of ".part-000000", appended to every
+	// artifact path to name its tar entries.
+	PartSuffixLen = len(".part-000000")
+)
+
+type Manifest struct {
+	FormatVersion int        `yaml:"format_version"`
+	SnapshotID    string     `yaml:"snapshot_id"`
+	CreatedAt     string     `yaml:"created_at"`
+	Producer      Producer   `yaml:"producer"`
+	Project       Project    `yaml:"project"`
+	Files         []Artifact `yaml:"files"`
+	Resources     []Resource `yaml:"resources"`
+}
+
+type Producer struct {
+	Name    string `yaml:"name"`
+	Version string `yaml:"version"`
+}
+
+type Project struct {
+	Name     string   `yaml:"name"`
+	Platform Platform `yaml:"platform"`
+}
+
+type Platform struct {
+	OS           string `yaml:"os"`
+	Architecture string `yaml:"architecture"`
+}
+
+type Resource struct {
+	ID              domain.ResourceID   `yaml:"id"`
+	Kind            domain.Kind         `yaml:"kind"`
+	AdapterID       string              `yaml:"adapter_id"`
+	AdapterVersion  string              `yaml:"adapter_version"`
+	PayloadVersion  int                 `yaml:"payload_version"`
+	Required        bool                `yaml:"required"`
+	DependsOn       []domain.ResourceID `yaml:"depends_on"`
+	Artifacts       []Artifact          `yaml:"artifacts"`
+	AdapterMetadata Metadata            `yaml:"adapter_metadata,omitempty"`
+}
+
+// Artifact is one file in the archive. It is stored as consecutive tar
+// entries named Path plus ".part-NNNNNN"; see docs/archive-format.md.
+type Artifact struct {
+	Path      string `yaml:"path"`
+	SizeBytes int64  `yaml:"size_bytes"`
+	SHA256    string `yaml:"sha256"`
+	Sensitive bool   `yaml:"sensitive"`
+}
+
+// Metadata is an adapter's own data, versioned by its payload_version.
+type Metadata struct {
+	node yaml.Node
+}
+
+func (m *Metadata) UnmarshalYAML(n *yaml.Node) error {
+	m.node = *n
+	return nil
+}
+
+func (m Metadata) MarshalYAML() (any, error) { return &m.node, nil }
+
+func (m Metadata) IsZero() bool { return m.node.Kind == 0 }
+
+// Set encodes v as the adapter metadata.
+func (m *Metadata) Set(v any) error {
+	return m.node.Encode(v)
+}
+
+// Decode strictly decodes the metadata into v.
+func (m Metadata) Decode(v any) error {
+	if m.IsZero() {
+		return nil
+	}
+	b, err := yaml.Marshal(&m.node)
+	if err != nil {
+		return err
+	}
+	return yamlstrict.Decode(b, MaxSize, v)
+}
+
+func invalid(format string, args ...any) error {
+	return &domain.Error{Code: CodeInvalid, Message: fmt.Sprintf(format, args...)}
+}
+
+// Parse decodes and validates a manifest. An unknown format_version is
+// reported before the schema is checked, because a newer schema is expected
+// to differ.
+func Parse(data []byte) (*Manifest, error) {
+	var doc yaml.Node
+	if err := yamlstrict.Decode(data, MaxSize, &doc); err != nil {
+		return nil, invalid("%v", err)
+	}
+	if v := formatVersion(&doc); v != FormatVersion {
+		return nil, &domain.Error{Code: CodeUnsupportedFormat, Message: fmt.Sprintf(
+			"archive format_version %v is not supported; this slopack reads format_version %d", v, FormatVersion)}
+	}
+	var m Manifest
+	if err := yamlstrict.Decode(data, MaxSize, &m); err != nil {
+		return nil, invalid("%v", err)
+	}
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+func formatVersion(doc *yaml.Node) any {
+	if doc.Kind == yaml.DocumentNode && len(doc.Content) == 1 {
+		root := doc.Content[0]
+		for i := 0; i+1 < len(root.Content); i += 2 {
+			if root.Content[i].Value == "format_version" {
+				var v int
+				if err := root.Content[i+1].Decode(&v); err != nil {
+					return root.Content[i+1].Value
+				}
+				return v
+			}
+		}
+	}
+	return "missing"
+}
+
+// Encode returns the manifest as YAML after validating it.
+func (m *Manifest) Encode() ([]byte, error) {
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return yaml.Marshal(m)
+}
+
+var (
+	component = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	uuid      = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+)
+
+// ValidPath reports whether path can name an artifact: its part entries must
+// satisfy the tar naming rules, and it must not collide with the manifest.
+func ValidPath(path string) error {
+	if path == FileName {
+		return invalid("artifact path %q is reserved", path)
+	}
+	entry := path + ".part-000000"
+	if len(entry) > 512 {
+		return invalid("artifact path %q is too long", path)
+	}
+	for _, c := range strings.Split(entry, "/") {
+		if !component.MatchString(c) {
+			return invalid("artifact path %q breaks the naming rules", path)
+		}
+	}
+	return nil
+}
+
+// Artifacts returns every artifact: files first, then resource artifacts in order.
+func (m *Manifest) Artifacts() []Artifact {
+	out := append([]Artifact{}, m.Files...)
+	for _, r := range m.Resources {
+		out = append(out, r.Artifacts...)
+	}
+	return out
+}
+
+func (m *Manifest) Validate() error {
+	if m.FormatVersion != FormatVersion {
+		return invalid("format_version must be %d", FormatVersion)
+	}
+	if !uuid.MatchString(m.SnapshotID) {
+		return invalid("snapshot_id must be a lowercase UUID")
+	}
+	if t, err := time.Parse(time.RFC3339, m.CreatedAt); err != nil || t.Location() != time.UTC {
+		return invalid("created_at must be an RFC 3339 time in UTC")
+	}
+	if m.Producer.Name == "" || m.Producer.Version == "" {
+		return invalid("producer name and version are required")
+	}
+	if m.Project.Name == "" || m.Project.Platform.OS == "" || m.Project.Platform.Architecture == "" {
+		return invalid("project name and platform are required")
+	}
+
+	seen := map[string]bool{}
+	check := func(a Artifact) error {
+		if err := ValidPath(a.Path); err != nil {
+			return err
+		}
+		key := strings.ToLower(a.Path)
+		if seen[key] {
+			return invalid("artifact %q is listed twice", a.Path)
+		}
+		seen[key] = true
+		if a.SizeBytes < 0 || !sha256Hex.MatchString(a.SHA256) {
+			return invalid("artifact %q needs a size and a lowercase SHA-256", a.Path)
+		}
+		return nil
+	}
+	for _, f := range m.Files {
+		if err := check(f); err != nil {
+			return err
+		}
+		if strings.HasPrefix(f.Path, "resources/") {
+			return invalid("file %q must not be under resources/", f.Path)
+		}
+	}
+
+	resources := make([]domain.Resource, 0, len(m.Resources))
+	namespaces := map[string]domain.ResourceID{}
+	for _, r := range m.Resources {
+		res := domain.Resource{ID: r.ID, Kind: r.Kind, AdapterID: r.AdapterID, Required: r.Required, DependsOn: r.DependsOn}
+		if err := res.Validate(); err != nil {
+			return invalid("%v", err)
+		}
+		if r.AdapterVersion == "" || r.PayloadVersion < 1 {
+			return invalid("%s: adapter_version and payload_version are required", r.ID)
+		}
+		resources = append(resources, res)
+		for _, a := range r.Artifacts {
+			if err := check(a); err != nil {
+				return err
+			}
+			ns, _, ok := strings.Cut(strings.TrimPrefix(a.Path, "resources/"), "/")
+			if !strings.HasPrefix(a.Path, "resources/") || !ok {
+				return invalid("%s: artifact %q must be under resources/<namespace>/", r.ID, a.Path)
+			}
+			key := strings.ToLower(ns)
+			if owner, taken := namespaces[key]; taken && owner != r.ID {
+				return invalid("%s: namespace %q belongs to %s", r.ID, ns, owner)
+			}
+			namespaces[key] = r.ID
+		}
+	}
+	if _, err := domain.NewGraph(resources); err != nil {
+		return invalid("%v", err)
+	}
+	return nil
+}

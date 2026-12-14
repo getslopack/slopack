@@ -1,9 +1,11 @@
 package reporting
 
 import (
+	"github.com/getslopack/slopack/internal/archive"
 	"github.com/getslopack/slopack/internal/config"
 	"github.com/getslopack/slopack/internal/domain"
 	"github.com/getslopack/slopack/internal/journal"
+	"github.com/getslopack/slopack/internal/manifest"
 	"github.com/getslopack/slopack/internal/planner"
 	"github.com/getslopack/slopack/internal/policy"
 	"github.com/getslopack/slopack/internal/registry"
@@ -60,6 +62,17 @@ var codes = map[domain.Code]codeInfo{
 	journal.CodeCorrupt:    {SeverityError, ExitFailed},
 
 	policy.CodeSecretInArgs: {SeverityError, ExitFailed},
+
+	archive.CodeExists:           {SeverityError, ExitInput},
+	archive.CodeInvalidRecipient: {SeverityError, ExitInput},
+	archive.CodeDecryptFailed:    {SeverityError, ExitInput},
+	archive.CodeCorrupt:          {SeverityError, ExitFailed},
+	archive.CodeInvalid:          {SeverityError, ExitFailed},
+	archive.CodeLimit:            {SeverityError, ExitFailed},
+	archive.CodeNoSpace:          {SeverityError, ExitFailed},
+
+	manifest.CodeInvalid:           {SeverityError, ExitFailed},
+	manifest.CodeUnsupportedFormat: {SeverityBlocker, ExitBlocked},
 
 	CodeUnexpected: {SeverityError, ExitFailed},
 }

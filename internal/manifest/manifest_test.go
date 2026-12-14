@@ -1,0 +1,132 @@
+package manifest
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/getslopack/slopack/internal/domain"
+)
+
+const sum = "0000000000000000000000000000000000000000000000000000000000000000"
+
+func valid() *Manifest {
+	return &Manifest{
+		FormatVersion: FormatVersion,
+		SnapshotID:    "f322df5e-1111-4444-8888-6f047323e07b",
+		CreatedAt:     "2026-12-14T00:00:00Z",
+		Producer:      Producer{Name: "slopack", Version: "0.0.0"},
+		Project:       Project{Name: "app", Platform: Platform{OS: "linux", Architecture: "amd64"}},
+		Files:         []Artifact{{Path: "RESTORE.md", SizeBytes: 1, SHA256: sum}},
+		Resources: []Resource{
+			{ID: "database:main", Kind: domain.KindDatabase, AdapterID: "db.postgresql", AdapterVersion: "1.0.0",
+				PayloadVersion: 1, Required: true,
+				Artifacts: []Artifact{{Path: "resources/database-main/app.dump", SizeBytes: 4, SHA256: sum, Sensitive: true}}},
+			{ID: "runtime:main", Kind: domain.KindRuntime, AdapterID: "runtime.compose", AdapterVersion: "1.0.0",
+				PayloadVersion: 1, Required: true, DependsOn: []domain.ResourceID{"database:main"}},
+		},
+	}
+}
+
+func wantCode(t *testing.T, err error, c domain.Code) {
+	t.Helper()
+	var de *domain.Error
+	if !errors.As(err, &de) || de.Code != c {
+		t.Fatalf("error = %v, want %s", err, c)
+	}
+}
+
+func TestEncodeParseRoundTrip(t *testing.T) {
+	m := valid()
+	type pgMeta struct {
+		ServerVersion string `yaml:"server_version"`
+	}
+	if err := m.Resources[0].AdapterMetadata.Set(pgMeta{ServerVersion: "17"}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := m.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Parse(b)
+	if err != nil {
+		t.Fatalf("Parse: %v\n%s", err, b)
+	}
+	var meta pgMeta
+	if err := got.Resources[0].AdapterMetadata.Decode(&meta); err != nil || meta.ServerVersion != "17" {
+		t.Fatalf("metadata = %+v, %v", meta, err)
+	}
+	if len(got.Artifacts()) != 2 || !got.Artifacts()[1].Sensitive {
+		t.Fatalf("artifacts = %+v", got.Artifacts())
+	}
+	if !got.Resources[1].AdapterMetadata.IsZero() || strings.Count(string(b), "adapter_metadata") != 1 {
+		t.Errorf("empty metadata should be omitted:\n%s", b)
+	}
+}
+
+func TestParseRejects(t *testing.T) {
+	b, err := valid().Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(b)
+	tests := map[string]struct {
+		doc  string
+		code domain.Code
+	}{
+		"unknown field":   {doc + "extra: 1\n", CodeInvalid},
+		"newer format":    {strings.Replace(doc, "format_version: 1", "format_version: 2", 1) + "extra: 1\n", CodeUnsupportedFormat},
+		"missing format":  {strings.Replace(doc, "format_version: 1\n", "", 1), CodeUnsupportedFormat},
+		"text format":     {strings.Replace(doc, "format_version: 1", "format_version: one", 1), CodeUnsupportedFormat},
+		"two documents":   {doc + "---\n" + doc, CodeInvalid},
+		"alias":           {"format_version: &v 1\nsnapshot_id: *v\n", CodeInvalid},
+		"not yaml at all": {"\x00\x01", CodeInvalid},
+	}
+	for name, tt := range tests {
+		_, err := Parse([]byte(tt.doc))
+		var de *domain.Error
+		if !errors.As(err, &de) || de.Code != tt.code {
+			t.Errorf("%s: error = %v, want %s", name, err, tt.code)
+		}
+	}
+}
+
+func TestValidate(t *testing.T) {
+	tests := map[string]func(*Manifest){
+		"snapshot id":       func(m *Manifest) { m.SnapshotID = "F322DF5E-1111-4444-8888-6F047323E07B" },
+		"local time":        func(m *Manifest) { m.CreatedAt = "2026-12-14T05:00:00+05:00" },
+		"no producer":       func(m *Manifest) { m.Producer.Version = "" },
+		"no platform":       func(m *Manifest) { m.Project.Platform.OS = "" },
+		"traversal":         func(m *Manifest) { m.Files[0].Path = "../RESTORE.md" },
+		"absolute":          func(m *Manifest) { m.Files[0].Path = "/etc/passwd" },
+		"reserved":          func(m *Manifest) { m.Files[0].Path = FileName },
+		"long component":    func(m *Manifest) { m.Files[0].Path = strings.Repeat("a", 117) },
+		"long path":         func(m *Manifest) { m.Files[0].Path = strings.Repeat("a/", 250) + "b" },
+		"bad hash":          func(m *Manifest) { m.Files[0].SHA256 = strings.ToUpper(sum[:63]) + "A" },
+		"negative size":     func(m *Manifest) { m.Files[0].SizeBytes = -1 },
+		"file in resources": func(m *Manifest) { m.Files[0].Path = "resources/x/RESTORE.md" },
+		"duplicate by case": func(m *Manifest) { m.Files = append(m.Files, Artifact{Path: "restore.md", SHA256: sum}) },
+		"outside resources": func(m *Manifest) { m.Resources[0].Artifacts[0].Path = "app.dump" },
+		"no namespace":      func(m *Manifest) { m.Resources[0].Artifacts[0].Path = "resources/app.dump" },
+		"shared namespace": func(m *Manifest) {
+			m.Resources[1].Artifacts = []Artifact{{Path: "resources/database-main/c", SHA256: sum}}
+		},
+		"bad resource id":     func(m *Manifest) { m.Resources[0].ID = "storage:main" },
+		"no payload version":  func(m *Manifest) { m.Resources[0].PayloadVersion = 0 },
+		"missing dependency":  func(m *Manifest) { m.Resources[1].DependsOn = []domain.ResourceID{"database:other"} },
+		"dependency cycle":    func(m *Manifest) { m.Resources[0].DependsOn = []domain.ResourceID{"runtime:main"} },
+		"duplicate resources": func(m *Manifest) { m.Resources[1] = m.Resources[0]; m.Resources[1].Artifacts = nil },
+	}
+	for name, change := range tests {
+		m := valid()
+		change(m)
+		if err := m.Validate(); err == nil {
+			t.Errorf("%s: Validate accepted the manifest", name)
+		} else {
+			wantCode(t, err, CodeInvalid)
+		}
+	}
+	if err := valid().Validate(); err != nil {
+		t.Fatal(err)
+	}
+}

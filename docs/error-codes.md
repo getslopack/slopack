@@ -89,6 +89,25 @@ These come from discovery and adapters, not from the user: the configuration rej
 |---|---|---|---|
 | `policy.secret_in_args` | error | 1 | A secret value was about to be passed as a process argument. The process was not started. |
 
+### Archive
+
+| Code | Severity | Exit | Meaning |
+|---|---|---|---|
+| `archive.exists` | error | 2 | The output file already exists. slopack never overwrites an archive. |
+| `archive.invalid_recipient` | error | 2 | A recipient is not post-quantum, or a passphrase is combined with other recipients. |
+| `archive.decrypt_failed` | error | 2 | No given identity or passphrase opens the archive. |
+| `archive.corrupt` | error | 1 | The archive is truncated or was changed. Nothing from it was kept. |
+| `archive.invalid` | error | 1 | The archive breaks the format: an unexpected entry, a bad name, parts out of order, data after the end, or content that does not match the manifest. |
+| `archive.limit_exceeded` | error | 1 | The archive exceeds an extraction limit, such as entries, total size, or expansion ratio. The message names the limit. |
+| `archive.no_space` | error | 1 | Unpacking would leave less free space on the staging filesystem than the reserve. |
+
+### Manifest
+
+| Code | Severity | Exit | Meaning |
+|---|---|---|---|
+| `manifest.invalid` | error | 1 | The manifest does not match the schema of its format version. |
+| `manifest.unsupported_format` | blocker | 3 | The archive has a `format_version` this slopack does not read. The message names the version. |
+
 ### Internal
 
 | Code | Severity | Exit | Meaning |

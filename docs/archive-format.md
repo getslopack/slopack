@@ -1,6 +1,6 @@
 # Archive format
 
-**Status:** draft from the archive spike. Nothing here is implemented yet, and the format may change before the first release. Once released, this document is the contract a third-party reader can implement without slopack's source.
+**Status:** draft. Implemented in `internal/archive` and `internal/manifest`; the format may change before the first release. Once released, this document is the contract a third-party reader can implement without slopack's source.
 
 A `.slopack` file is three layers, outermost first:
 
@@ -23,7 +23,7 @@ Not accepted:
 
 age itself recommends that new systems support only native post-quantum keys. Users generate a key with `age-keygen`, which creates a post-quantum key by default. A post-quantum public key is about 1,960 characters, so recipients are best passed in a recipients file rather than as a command-line value.
 
-Passphrase archives use scrypt with work factor 2^18 (about one second on a modern machine). The passphrase is read only from a terminal without echo.
+Passphrase archives use scrypt with work factor 2^18 (about one second on a modern machine). Readers accept no higher factor, so a crafted archive cannot demand more work. The passphrase is read only from a terminal without echo.
 
 age authenticates the payload in 64 KiB chunks and detects truncation only at the final chunk. A reader therefore receives plaintext from a damaged or truncated file before the error: in the spike, a file cut in half delivered 511 MiB, and a file missing its last 1,000 bytes delivered 1,023 of 1,024 MiB. See [Reading](#reading) for what follows from this.
 
@@ -40,25 +40,41 @@ Writers use a window of at most 8 MiB. Readers reject frames that declare a larg
 - **Names are assigned by slopack**, never taken from user input. A name is `/`-separated, relative, at most 512 bytes, and each component matches `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. A name must not repeat, including case-insensitively.
 - **`manifest.yaml` is the last entry.** Payload hashes and sizes are computed while writing, so the manifest can describe every earlier entry.
 
+### Artifacts and parts
+
+Every file in the archive other than the manifest is an **artifact** with a path such as `RESTORE.md` or `resources/database-main/app.dump`. An artifact is stored as consecutive tar entries named `<path>.part-000000`, `<path>.part-000001`, and so on, which the reader joins in order:
+
+- Every part except the last is exactly 16 MiB (16,777,216 bytes). The last part holds 1 byte to 16 MiB. An empty artifact is a single empty part.
+- Parts of one artifact are adjacent, start at `000000`, and have no gaps.
+- The naming rules apply to the part names, so an artifact path is at most 500 bytes and its last component at most 116.
+
+Parts let slopack write a stream of unknown length, such as a database dump, while holding at most one part in memory, without first writing it to disk unencrypted. Tar needs each entry's size before its content.
+
+The manifest lists every artifact with its path, total size, and SHA-256 over the joined content: `files` for artifacts outside `resources/`, and each resource's `artifacts` for its own namespace `resources/<namespace>/`. A namespace belongs to one resource.
+
+### Writing
+
+The archive is written to a temporary file in the target directory, synced, and published with a hard link, which fails if the target exists. An existing archive is never replaced. On any error the temporary file is removed.
+
 Go's `archive/tar` reader returns `../` paths, absolute paths, links to host paths, devices, and duplicate names without error. slopack validates every header itself before writing anything.
 
 Layout:
 
 ```text
-RESTORE.md
-AGENTS.md
-resources/<namespace>/<file>   # one namespace per resource, assigned by slopack
-checks/<file>
-manifest.yaml                  # always last
+RESTORE.md.part-000000
+AGENTS.md.part-000000
+resources/<namespace>/<file>.part-NNNNNN   # one namespace per resource, assigned by slopack
+checks/<file>.part-NNNNNN
+manifest.yaml                              # always last, the only entry without parts
 ```
 
 ## Reading
 
 A reader must not trust any content until the whole stream has been read:
 
-1. Decrypt, decompress, and unpack each entry into a private staging directory (directory mode 0700, files 0600), applying the limits below.
-2. After the last entry, require a clean end of the age stream. This is when truncation and tampering are detected.
-3. Parse `manifest.yaml` and require that the set of entries exactly matches the manifest: same names, sizes, and SHA-256 hashes, nothing missing, nothing extra.
+1. Decrypt, decompress, and unpack each entry into a private staging directory (directory mode 0700, files 0600), joining parts and applying the limits below.
+2. After the last entry, require a clean end of every layer: at most 10 KiB of zero padding after the tar end marker, nothing after the zstd stream, and a clean end of the age stream. The last is when truncation and tampering are detected.
+3. Parse `manifest.yaml` and require that the set of artifacts exactly matches the manifest: same paths, sizes, and SHA-256 hashes, nothing missing, nothing extra.
 
 Only after step 3 may slopack publish files, start containers, or change user resources. Until then, staged data is deleted on failure. This is verify level L1 (integrity).
 
@@ -77,6 +93,7 @@ Defaults. Raising a limit requires an explicit option; no limit can be disabled.
 | `manifest.yaml` | 16 MiB |
 | `RESTORE.md`, `AGENTS.md` | 1 MiB each |
 | zstd window | 8 MiB |
+| Part | 16 MiB |
 | Entry name | 512 bytes, components 128 bytes |
 
 The expansion ratio stops archive bombs early. In the spike, 8 GiB of zeros packed into 0.9 MiB, about 9,000:1. Real data with long runs of zeros, such as preallocated database files in a volume, can legitimately exceed 1,000:1, so the limit can be raised explicitly. The total size limit and the free space reserve bound the damage either way.
