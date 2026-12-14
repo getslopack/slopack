@@ -90,6 +90,7 @@ These come from discovery and adapters, not from the user: the configuration rej
 | `restore.target_not_empty` | blocker | 3 | The restore target exists and is not an empty directory. Restore only writes to a missing or empty directory. |
 | `restore.unsupported_payload` | blocker | 3 | The archive holds a `payload_version` newer than the resource's adapter in this slopack reads. Restore with a newer slopack. Integrity can still be verified. |
 | `snapshot.modes_derived` | warning | 0 | The snapshot was taken on Windows, which keeps no permission bits, so its files have derived ones and no executable bits. Reported by the snapshot, and by a restore on Linux or macOS; run `chmod +x` on scripts that need it. |
+| `snapshot.not_portable` | blocker | 3 | `--require-portable` was given, and the archive could be restored only on some systems, for a reason in `.slopack.yaml` or in the file names. Nothing is published. |
 | `snapshot.platform_bound` | warning | 0 | The archive can be restored only on some systems. The report and RESTORE.md say which and why. |
 | `snapshot.platform_excluded` | error | 2 | The snapshot is limited to systems that do not include the one it is taken on, so it could not be restored where it was made. |
 | `verify.unsupported_level` | blocker | 3 | The requested verification level is not available yet. Only `integrity` is. |

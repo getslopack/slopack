@@ -82,7 +82,7 @@ Limits come from `platforms` in [`.slopack.yaml`](config.md) (reason `snapshot.d
 
 A name never excludes the system the snapshot is taken on, where it exists. Not checked yet: names that differ only in Unicode normalization, and paths longer than Windows allows by default (260 characters). A dry run knows only the declared limits; names are checked during the capture.
 
-The snapshot warns with `snapshot.platform_bound`, and RESTORE.md lists the systems and reasons. On any other system, restore stops with `restore.platform_unsupported` before it writes anything, and verify reports the same code as a warning. The field is a statement by the producer, not a defense: an archive that claims to be portable is still checked entry by entry when it is restored.
+The snapshot warns with `snapshot.platform_bound`, and RESTORE.md lists the systems and reasons. On any other system, restore stops with `restore.platform_unsupported` before it writes anything, and verify reports the same code as a warning. With `--require-portable`, the snapshot stops with `snapshot.not_portable` instead and publishes nothing. The field is a statement by the producer, not a defense: an archive that claims to be portable is still checked entry by entry when it is restored.
 
 ### Writing
 

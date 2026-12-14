@@ -14,6 +14,7 @@ const (
 	CodePlatformBound       domain.Code = "snapshot.platform_bound"
 	CodePlatformExcluded    domain.Code = "snapshot.platform_excluded"
 	CodePlatformUnsupported domain.Code = "restore.platform_unsupported"
+	CodeNotPortable         domain.Code = "snapshot.not_portable"
 
 	// ReasonDeclared is the reason of a limit the project config declares.
 	ReasonDeclared domain.Code = "snapshot.declared_platform"
@@ -48,6 +49,10 @@ func bound(rep *reporting.Report, rp *manifest.RestorePlatforms) {
 	if rp != nil {
 		rep.Add(&domain.Error{Code: CodePlatformBound, Message: "the archive can be restored " + because(rp)})
 	}
+}
+
+func notPortable(rp *manifest.RestorePlatforms) error {
+	return &domain.Error{Code: CodeNotPortable, Message: "--require-portable: the archive could be restored " + because(rp)}
 }
 
 // because names the systems rp allows and its first reason.

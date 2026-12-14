@@ -191,11 +191,13 @@ func TestDeclaredPlatforms(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		platforms string
+		flags     []string
 		exit      int
 		code      string
 	}{
-		{runtime.GOOS, reporting.ExitOK, "snapshot.platform_bound"},
-		{other, reporting.ExitInput, "snapshot.platform_excluded"},
+		{runtime.GOOS, nil, reporting.ExitOK, "snapshot.platform_bound"},
+		{runtime.GOOS, []string{"--require-portable"}, reporting.ExitBlocked, "snapshot.not_portable"},
+		{other, nil, reporting.ExitInput, "snapshot.platform_excluded"},
 	} {
 		dir := t.TempDir()
 		cfg := "config_version: 1\nproject: app\nplatforms: [" + tc.platforms + "]\n"
@@ -203,7 +205,7 @@ func TestDeclaredPlatforms(t *testing.T) {
 			t.Fatal(err)
 		}
 		archive := filepath.Join(t.TempDir(), "app.slopack")
-		r := cli(t, "", false, "snapshot", "--project-dir", dir, "--output", archive, "--recipient", k.recipient, "--json")
+		r := cli(t, "", false, append([]string{"snapshot", "--project-dir", dir, "--output", archive, "--recipient", k.recipient, "--json"}, tc.flags...)...)
 		code := r.code()
 		if len(r.report.Warnings) > 0 && code == "" {
 			code = r.report.Warnings[0].Code
