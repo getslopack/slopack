@@ -1,0 +1,72 @@
+package reporting
+
+import (
+	"github.com/getslopack/slopack/internal/config"
+	"github.com/getslopack/slopack/internal/domain"
+	"github.com/getslopack/slopack/internal/journal"
+	"github.com/getslopack/slopack/internal/planner"
+	"github.com/getslopack/slopack/internal/policy"
+	"github.com/getslopack/slopack/internal/registry"
+)
+
+// CodeUnexpected marks an error that carries no code of its own.
+const CodeUnexpected domain.Code = "internal.unexpected"
+
+type Severity string
+
+const (
+	SeverityError   Severity = "error"
+	SeverityBlocker Severity = "blocker"
+	SeverityWarning Severity = "warning"
+)
+
+const (
+	ExitOK      = 0
+	ExitFailed  = 1
+	ExitInput   = 2
+	ExitBlocked = 3
+	ExitPartial = 4
+)
+
+type codeInfo struct {
+	severity Severity
+	exit     int
+}
+
+// codes mirrors the tables in docs/error-codes.md; a test keeps them equal.
+var codes = map[domain.Code]codeInfo{
+	config.CodeInvalid: {SeverityError, ExitInput},
+
+	domain.CodeInvalidResource:   {SeverityError, ExitFailed},
+	domain.CodeInvalidPhase:      {SeverityError, ExitFailed},
+	domain.CodeDuplicateResource: {SeverityError, ExitFailed},
+	domain.CodeMissingDependency: {SeverityError, ExitFailed},
+	domain.CodeDependencyCycle:   {SeverityError, ExitFailed},
+
+	registry.CodeInvalidAdapter:   {SeverityError, ExitFailed},
+	registry.CodeDuplicateAdapter: {SeverityError, ExitFailed},
+	registry.CodeAdapterNotFound:  {SeverityBlocker, ExitBlocked},
+	registry.CodeAdapterKind:      {SeverityError, ExitInput},
+	registry.CodeAmbiguousAdapter: {SeverityBlocker, ExitBlocked},
+
+	planner.CodeUnsupportedOperation:  {SeverityBlocker, ExitBlocked},
+	planner.CodeMissingFeature:        {SeverityBlocker, ExitBlocked},
+	planner.CodeDependencyUnavailable: {SeverityBlocker, ExitBlocked},
+	planner.CodeApprovalRequired:      {SeverityBlocker, ExitBlocked},
+	planner.CodeStale:                 {SeverityBlocker, ExitBlocked},
+
+	journal.CodeLocked:     {SeverityBlocker, ExitBlocked},
+	journal.CodeUnfinished: {SeverityBlocker, ExitBlocked},
+	journal.CodeCorrupt:    {SeverityError, ExitFailed},
+
+	policy.CodeSecretInArgs: {SeverityError, ExitFailed},
+
+	CodeUnexpected: {SeverityError, ExitFailed},
+}
+
+func lookup(c domain.Code) codeInfo {
+	if info, ok := codes[c]; ok {
+		return info
+	}
+	return codes[CodeUnexpected]
+}

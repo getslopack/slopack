@@ -47,7 +47,8 @@ type Step struct {
 // Plan is the execution order of an operation. Discovery and planning run
 // before a plan exists, so their phases are not steps.
 type Plan struct {
-	Steps []Step
+	Operation Operation
+	Steps     []Step
 	// Skipped lists optional resources left out of the plan, with the reason.
 	Skipped []*domain.Error
 	// Blockers lists required resources that cannot take part in the operation.
@@ -104,7 +105,7 @@ func Build(in Input) (Plan, error) {
 		return Plan{}, err
 	}
 
-	var plan Plan
+	plan := Plan{Operation: in.Operation}
 	order := in.Graph.Order()
 	planned := make(map[domain.ResourceID]domain.Capabilities, len(order))
 	var ids []domain.ResourceID
