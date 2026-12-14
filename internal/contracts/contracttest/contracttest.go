@@ -20,6 +20,7 @@ import (
 
 	"github.com/getslopack/slopack/internal/contracts"
 	"github.com/getslopack/slopack/internal/domain"
+	"github.com/getslopack/slopack/internal/manifest"
 	"github.com/getslopack/slopack/internal/registry"
 )
 
@@ -35,6 +36,9 @@ type Case struct {
 	Resource domain.Resource
 	// Restored checks the target after a restore of the resource captured from New. Optional.
 	Restored func(t *testing.T, target contracts.Adapter, r domain.Resource)
+	// Exec is passed to capture, and TargetExec to restore and verify.
+	// TargetExec defaults to Exec. Both are optional.
+	Exec, TargetExec contracts.CommandExecutor
 }
 
 // Run runs the contract suite.
@@ -45,6 +49,9 @@ func Run(t *testing.T, c Case) {
 	}
 	if c.Empty == nil {
 		c.Empty = c.New
+	}
+	if c.TargetExec == nil {
+		c.TargetExec = c.Exec
 	}
 	t.Run("descriptor", func(t *testing.T) { descriptor(t, c) })
 	t.Run("discover is read-only and valid", func(t *testing.T) { discover(t, c) })
@@ -169,18 +176,21 @@ func cancellation(t *testing.T, c Case) {
 	}
 	if cp, ok := a.(contracts.Capturer); ok {
 		calls["Capture"] = func() error {
-			_, err := cp.Capture(ctx, contracts.CaptureInput{Resource: r}, newStore())
+			_, err := cp.Capture(ctx, contracts.CaptureInput{Resource: r, Exec: c.Exec}, newStore())
 			return err
 		}
 	}
 	if rs, ok := a.(contracts.Restorer); ok {
 		calls["Restore"] = func() error {
-			_, err := rs.Restore(ctx, contracts.RestoreInput{Resource: r}, newStore())
+			_, err := rs.Restore(ctx, contracts.RestoreInput{Resource: r, Exec: c.TargetExec, DecodeMetadata: noMetadata}, newStore())
 			return err
 		}
 	}
 	if v, ok := a.(contracts.Verifier); ok {
-		calls["Verify"] = func() error { _, err := v.Verify(ctx, contracts.VerifyInput{Resource: r}); return err }
+		calls["Verify"] = func() error {
+			_, err := v.Verify(ctx, contracts.VerifyInput{Resource: r, Exec: c.TargetExec})
+			return err
+		}
 	}
 	if q, ok := a.(contracts.Quiescer); ok {
 		calls["Quiesce"] = func() error { _, err := q.Quiesce(ctx, contracts.QuiesceInput{Resource: r}); return err }
@@ -208,8 +218,16 @@ func roundTrip(t *testing.T, c Case) {
 	}
 	r := resource(t, c, src)
 	store := newStore()
-	if _, err := cp.Capture(context.Background(), contracts.CaptureInput{Resource: r}, store); err != nil {
+	res, err := cp.Capture(context.Background(), contracts.CaptureInput{Resource: r, Exec: c.Exec}, store)
+	if err != nil {
 		t.Fatalf("Capture: %v", err)
+	}
+	// Metadata travels through the manifest.
+	var meta manifest.Metadata
+	if res.Metadata != nil {
+		if err := meta.Set(res.Metadata); err != nil {
+			t.Fatalf("metadata cannot be encoded: %v", err)
+		}
 	}
 	if store.open > 0 {
 		t.Errorf("Capture left %d artifacts open", store.open)
@@ -223,14 +241,15 @@ func roundTrip(t *testing.T, c Case) {
 	if !ok {
 		return
 	}
-	if _, err := rs.Restore(context.Background(), contracts.RestoreInput{Resource: r}, store); err != nil {
+	in := contracts.RestoreInput{Resource: r, Exec: c.TargetExec, DecodeMetadata: meta.Decode}
+	if _, err := rs.Restore(context.Background(), in, store); err != nil {
 		t.Fatalf("Restore: %v", err)
 	}
 	if store.reading > 0 {
 		t.Errorf("Restore left %d artifacts open", store.reading)
 	}
 	if v, ok := dst.(contracts.Verifier); ok {
-		if _, err := v.Verify(context.Background(), contracts.VerifyInput{Resource: r}); err != nil {
+		if _, err := v.Verify(context.Background(), contracts.VerifyInput{Resource: r, Exec: c.TargetExec}); err != nil {
 			t.Errorf("Verify after restore: %v", err)
 		}
 	}
@@ -246,7 +265,7 @@ func missingArtifacts(t *testing.T, c Case) {
 	if !ok {
 		t.Skip("not a Restorer")
 	}
-	_, err := rs.Restore(context.Background(), contracts.RestoreInput{Resource: r}, newStore())
+	_, err := rs.Restore(context.Background(), contracts.RestoreInput{Resource: r, Exec: c.TargetExec, DecodeMetadata: noMetadata}, newStore())
 	var de *domain.Error
 	if !errors.As(err, &de) {
 		t.Errorf("Restore without artifacts returned %v, want a *domain.Error", err)
@@ -283,6 +302,8 @@ func cleanup(t *testing.T, c Case) {
 		}
 	}
 }
+
+func noMetadata(any) error { return nil }
 
 // tree records every entry under dir so that changes can be detected.
 func tree(t *testing.T, dir string) map[string]string {

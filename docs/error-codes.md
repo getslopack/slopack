@@ -122,6 +122,14 @@ These come from discovery and adapters, not from the user: the configuration rej
 | `compose.ambiguous_files` | blocker | 3 | The project has more than one default compose file. Name the files in `.slopack.yaml`. |
 | `compose.invalid_argument` | error | 2 | A project name, compose file, service, or variable name is not valid, or a variable would change how `docker` itself runs. |
 
+### PostgreSQL
+
+| Code | Severity | Exit | Meaning |
+|---|---|---|---|
+| `postgresql.invalid_argument` | error | 2 | A service, database, or user name is not valid, the dump is missing, or the archive's metadata holds an invalid encoding or locale. |
+| `postgresql.dump_unreadable` | error | 1 | `pg_restore` could not read the dump while it was being captured. The snapshot was not written. |
+| `postgresql.target_not_empty` | blocker | 3 | The target database already holds tables. Restore never merges data into an existing database. |
+
 ### Internal
 
 | Code | Severity | Exit | Meaning |
