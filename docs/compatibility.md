@@ -1,6 +1,6 @@
 # Compatibility
 
-**Status:** draft. Started by the Compose spike; other sections follow from the PostgreSQL and sandbox spikes. Nothing here is a support promise until it is tested in CI.
+**Status:** draft. Started by the Compose and PostgreSQL spikes; the sandbox section follows from its spike. Nothing here is a support promise until it is tested in CI.
 
 ## Tested environments
 
@@ -12,6 +12,48 @@
 | age file format | v1, post-quantum recipients | Reading needs age 1.3 or later outside slopack. |
 
 Docker Compose v2 is not tested. The current Compose line is v5.
+
+## Format versions
+
+slopack versions four formats separately. Each version is a whole number starting at 1. The version of the slopack binary never stands in for any of them.
+
+| Version | Covers | Where it is stored |
+|---|---|---|
+| `format_version` | The archive: encryption, compression, tar layout, and the manifest schema outside `adapter_metadata`. | `manifest.yaml` |
+| `payload_version` | One adapter's artifacts and its `adapter_metadata`. Each adapter counts its own. | The resource entry in `manifest.yaml` |
+| `config_version` | `.slopack.yaml`. | `.slopack.yaml` |
+| `schema_version` | JSON reports. | Every JSON report |
+
+Until the first release, version 1 of each format may still change. The first release freezes it.
+
+### Reading
+
+- Every slopack release reads every `format_version` and `config_version` that any earlier release wrote. Dropping one needs a new major version of slopack and a note in the changelog.
+- An adapter lists the payload versions it reads, and keeps reading every version it ever wrote.
+- slopack always writes the newest versions.
+- An older format is converted in memory. The archive and `.slopack.yaml` are never rewritten.
+
+### Unknown versions
+
+| What is unknown | Result |
+|---|---|
+| `format_version` | The whole archive is read and authenticated first, because the manifest is its last entry. Then slopack stops without publishing anything and names the slopack version it needs. |
+| An adapter, or its `payload_version`, on a required resource | Integrity (L1) is checked. Restore and higher levels are blocked. |
+| The same on an optional resource | The resource is skipped and reported as `not_verified`. The result is `partial` if the resource is part of what was asked for. |
+| `config_version` | `config.invalid`. Nothing runs. |
+
+### What is a breaking change
+
+The manifest and `.slopack.yaml` are parsed strictly, and unknown fields are rejected. So for them, any change to the schema needs a new version, even adding an optional field. Otherwise an older reader would reject a valid file instead of naming the version it needs. This covers:
+
+- adding, removing, or renaming a field;
+- changing a field's meaning, type, units, or allowed values;
+- a new entry type, naming rule, or limit in the tar layer;
+- a new encryption or compression method.
+
+Each of these bumps the version of the format it changes. A change inside one adapter's artifacts or `adapter_metadata` bumps only that adapter's `payload_version`. Adding an adapter changes no version.
+
+JSON reports are the exception: they are read by other programs, which must ignore fields they do not know. Adding a field to a report is compatible. Removing or renaming a field, or changing its meaning, bumps `schema_version`. Adding an error code is also compatible; the rules are in [error-codes.md](error-codes.md).
 
 ## Docker Compose
 
