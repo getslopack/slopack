@@ -12,6 +12,7 @@ import (
 	"go.yaml.in/yaml/v4"
 
 	"github.com/getslopack/slopack/internal/domain"
+	"github.com/getslopack/slopack/internal/yamlstrict"
 )
 
 const (
@@ -119,26 +120,8 @@ func Load(projectDir string) (*Config, error) {
 // Parse decodes and validates a config. It rejects oversized input, several
 // documents, anchors and aliases, unknown fields, and duplicate keys.
 func Parse(data []byte) (*Config, error) {
-	if len(data) > MaxSize {
-		return nil, invalid("file is larger than %d bytes", MaxSize)
-	}
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	var doc yaml.Node
-	if err := dec.Decode(&doc); err != nil {
-		if errors.Is(err, io.EOF) {
-			return nil, invalid("file is empty")
-		}
-		return nil, invalid("%v", err)
-	}
-	var next yaml.Node
-	if err := dec.Decode(&next); !errors.Is(err, io.EOF) {
-		return nil, invalid("file must contain exactly one YAML document")
-	}
-	if hasAlias(&doc) {
-		return nil, invalid("YAML anchors and aliases are not allowed")
-	}
 	var c Config
-	if err := decodeStrict(data, &c); err != nil {
+	if err := yamlstrict.Decode(data, MaxSize, &c); err != nil {
 		return nil, invalid("%v", err)
 	}
 	if err := c.validate(); err != nil {
@@ -151,18 +134,6 @@ func decodeStrict(data []byte, v any) error {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	return dec.Decode(v)
-}
-
-func hasAlias(n *yaml.Node) bool {
-	if n.Kind == yaml.AliasNode || n.Anchor != "" {
-		return true
-	}
-	for _, c := range n.Content {
-		if hasAlias(c) {
-			return true
-		}
-	}
-	return false
 }
 
 func (c *Config) validate() error {
