@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"regexp"
 	"syscall"
 	"unsafe"
 )
@@ -14,7 +13,6 @@ import (
 var (
 	advapi32                  = syscall.NewLazyDLL("advapi32.dll")
 	convertStringSDToSD       = advapi32.NewProc("ConvertStringSecurityDescriptorToSecurityDescriptorW")
-	convertSDToStringSD       = advapi32.NewProc("ConvertSecurityDescriptorToStringSecurityDescriptorW")
 	getSecurityDescriptorDACL = advapi32.NewProc("GetSecurityDescriptorDacl")
 	setNamedSecurityInfo      = advapi32.NewProc("SetNamedSecurityInfoW")
 	getNamedSecurityInfo      = advapi32.NewProc("GetNamedSecurityInfoW")
@@ -26,6 +24,9 @@ const (
 	daclSecurityInformation  = 0x4
 	protectedDACLInformation = 0x80000000
 	sddlRevision             = 1
+	accessAllowedACE         = 0
+	accessDeniedACE          = 1
+	systemSID                = "S-1-5-18"
 )
 
 func currentUser() (string, error) {
@@ -80,52 +81,56 @@ func MakePrivate(path string) error {
 	return nil
 }
 
-// ace matches an access control entry in SDDL: type and trustee.
-var ace = regexp.MustCompile(`\(([A-Z]+);[^;]*;[^;]*;[^;]*;[^;]*;([^;)]*)\)`)
-
 // IsPrivate reports whether only the current user and the system can access
 // path: its access control list allows no one else.
 func IsPrivate(path string) (bool, error) {
+	others, err := othersWithAccess(path)
+	return len(others) == 0, err
+}
+
+// othersWithAccess lists who besides the current user and the system may
+// access path, by the entries of its access control list.
+func othersWithAccess(path string) ([]string, error) {
 	user, err := currentUser()
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	name, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	var dacl, sd uintptr
+	var dacl unsafe.Pointer
+	var sd uintptr
 	if r, _, _ := getNamedSecurityInfo.Call(uintptr(unsafe.Pointer(name)), seFileObject, daclSecurityInformation,
 		0, 0, uintptr(unsafe.Pointer(&dacl)), 0, uintptr(unsafe.Pointer(&sd))); r != 0 {
-		return false, fmt.Errorf("read the access of %s: %w", path, syscall.Errno(r))
+		return nil, fmt.Errorf("read the access of %s: %w", path, syscall.Errno(r))
 	}
 	defer func() { _, _, _ = localFree.Call(sd) }()
-	if dacl == 0 {
-		return false, nil // no list: everyone has access
+	if dacl == nil {
+		return []string{"everyone (no access control list)"}, nil
 	}
-	var str *uint16
-	if r, _, err := convertSDToStringSD.Call(sd, sddlRevision, daclSecurityInformation, uintptr(unsafe.Pointer(&str)), 0); r == 0 {
-		return false, fmt.Errorf("read the access of %s: %w", path, err)
-	}
-	defer func() { _, _, _ = localFree.Call(uintptr(unsafe.Pointer(str))) }()
-	for _, m := range ace.FindAllStringSubmatch(utf16String(str), -1) {
-		if m[1] == "A" && m[2] != user && m[2] != "SY" {
-			return false, nil
+	var others []string
+	count := *(*uint16)(unsafe.Add(dacl, 4)) // ACL: revision, pad, size, count
+	entry := unsafe.Add(dacl, 8)
+	for range count {
+		kind := *(*byte)(entry) // ACE header: type, flags, size
+		size := *(*uint16)(unsafe.Add(entry, 2))
+		switch kind {
+		case accessDeniedACE:
+		case accessAllowedACE:
+			sid, err := (*syscall.SID)(unsafe.Add(entry, 8)).String() // after header and mask
+			if err != nil {
+				return nil, err
+			}
+			if sid != user && sid != systemSID {
+				others = append(others, sid)
+			}
+		default:
+			others = append(others, fmt.Sprintf("an entry of type %d", kind))
 		}
-		if m[1] != "A" && m[1] != "D" {
-			return false, nil // object or callback entries: not understood here
-		}
+		entry = unsafe.Add(entry, size)
 	}
-	return true, nil
-}
-
-// utf16String converts a NUL-terminated string from the Windows API.
-func utf16String(p *uint16) string {
-	n := 0
-	for ptr := unsafe.Pointer(p); *(*uint16)(ptr) != 0; ptr = unsafe.Add(ptr, 2) {
-		n++
-	}
-	return syscall.UTF16ToString(unsafe.Slice(p, n))
+	return others, nil
 }
 
 // captureMode is the permission bits WriteTree records for a file. Windows
