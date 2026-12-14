@@ -58,3 +58,38 @@ A resource names its adapter explicitly (`AdapterID`). `Registry.ForResource` re
 ## Error codes
 
 Registry and planning codes, and the rules for adding adapter codes, are in [error-codes.md](error-codes.md).
+
+## Imports
+
+`internal/architecture_test.go` enforces these rules on production code:
+
+- An adapter imports only `internal/domain`, `internal/contracts`, `internal/policy`, and `internal/platform`, and never another adapter.
+- Only the composition root, `cmd/slopack`, imports adapters.
+- Outside adapters, the only third-party modules allowed are the YAML, age, and zstd libraries. Provider SDKs, such as Docker or PostgreSQL clients, stay inside adapters.
+
+Tests may import anything, including the fakes and the contract suite.
+
+## Contract tests
+
+Every adapter runs the shared suite in `internal/contracts/contracttest`:
+
+```go
+func TestContract(t *testing.T) {
+	contracttest.Run(t, contracttest.Case{
+		New:   func(*testing.T) contracts.Adapter { return newWithData() },
+		Empty: func(*testing.T) contracts.Adapter { return newEmpty() },
+	})
+}
+```
+
+`New` returns an adapter with something to capture, and `Empty` returns one to restore into. The suite checks the phases the adapter implements and skips the rest:
+
+- The descriptor registers.
+- Discovery and planning leave the project directory unchanged. Discovered resources are valid and name this adapter, and the plan uses only declared phases.
+- Every method returns `context.Canceled` when its context is canceled.
+- Capture closes every artifact and uses names that follow the archive naming rules. What it writes restores into the empty adapter and passes `Verify`.
+- Restore without its artifacts fails with a `*domain.Error`.
+- Resume accepts a copy of the quiesce token, as it would after reading it back from the journal.
+- Cleanup can run twice.
+
+`internal/adapters/fake` has an in-memory runtime and database that run the core without Docker. They are never registered in the binary.
