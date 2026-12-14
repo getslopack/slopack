@@ -104,6 +104,9 @@ var codes = map[domain.Code]codeInfo{
 	"postgresql.dump_unreadable":  {SeverityError, ExitFailed},
 	"postgresql.target_not_empty": {SeverityBlocker, ExitBlocked},
 
+	"kvdir.invalid_argument": {SeverityError, ExitInput},
+	"kvdir.target_not_empty": {SeverityBlocker, ExitBlocked},
+
 	CodeUnexpected: {SeverityError, ExitFailed},
 }
 

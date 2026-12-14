@@ -103,3 +103,46 @@ func TestContract(t *testing.T) {
 - Cleanup can run twice.
 
 `internal/adapters/fake` has an in-memory runtime and database that run the core without Docker. They are never registered in the binary.
+
+## Example: adding a database adapter
+
+`internal/adapters/database/kvdir` is a complete adapter for a toy database, a directory with one file per key. Its payload has nothing in common with PostgreSQL's: an `index.json` and one artifact per value, `payload_version` 2. Nothing in the core knows about it. It is not compiled into the binary, which `internal/architecture_test.go` checks. Adding an adapter takes these steps:
+
+1. **Describe it.** Pick a stable ID and declare the phases it takes part in. `db.kvdir` declares `discover`, `capture`, `import_data`, and `check`, and implements exactly `Discoverer`, `Capturer`, `Restorer`, and `Verifier`.
+
+   ```go
+   caps, _ := domain.NewCapabilities([]domain.Phase{
+   	domain.PhaseDiscover, domain.PhaseCapture, domain.PhaseImportData, domain.PhaseCheck,
+   }, nil)
+   return contracts.AdapterDescriptor{ID: "db.kvdir", Version: "0.1.0", Kind: domain.KindDatabase, PayloadVersion: 2, Capabilities: caps}
+   ```
+
+2. **Capture** writes artifacts with names relative to the resource's namespace, marking values sensitive, and returns metadata for the restore:
+
+   ```go
+   for _, key := range keys {
+   	copyTo(out, "values/"+key, filepath.Join(k.opt.Dir, key)) // out.Create(name, true)
+   }
+   write(out, "index.json", index)                             // out.Create(name, false)
+   return contracts.CaptureResult{Metadata: Metadata{Keys: len(keys)}}, nil
+   ```
+
+   The core places them under `resources/database-cache/`, hashes them into the manifest, and stores the metadata as `adapter_metadata`.
+
+3. **Restore** reads the same names back and treats them as untrusted, since an archive may come from someone else: it checks the index against `in.DecodeMetadata`, refuses keys that are not plain names, and never writes into a directory that already holds data (`kvdir.target_not_empty`, a blocker).
+
+4. **Codes.** Give every expected failure a code `<adapter>.<reason>`, add it with its severity to `internal/reporting/codes.go` and to [error-codes.md](error-codes.md), and test that it is documented, as `kvdir_test.go` does.
+
+5. **Tests.** Run the contract suite; it captures from `New`, restores into `Empty`, and calls `Restored` to compare:
+
+   ```go
+   contracttest.Run(t, contracttest.Case{
+   	New:      func(t *testing.T) contracts.Adapter { return adapter(t, src) },
+   	Empty:    func(t *testing.T) contracts.Adapter { restored = filepath.Join(t.TempDir(), "kv"); return adapter(t, restored) },
+   	Restored: func(t *testing.T, _ contracts.Adapter, _ domain.Resource) { /* compare the keys */ },
+   })
+   ```
+
+6. **Wire it** in `cmd/slopack/wiring.go`: build it from `.slopack.yaml` for a snapshot, and from the resource's `adapter_metadata` for a restore.
+
+`TestAnotherDatabaseAdapter` in `internal/application` runs `db.kvdir` next to another database adapter through snapshot, verify, and restore with a real archive.

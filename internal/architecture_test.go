@@ -48,6 +48,18 @@ func TestImportDirection(t *testing.T) {
 	}
 }
 
+// TestBinaryHasNoTestAdapters checks that adapters kept for tests and
+// examples are not compiled into slopack.
+func TestBinaryHasNoTestAdapters(t *testing.T) {
+	for _, imp := range packages(t)[compositionRoot] {
+		for _, a := range []string{"/internal/adapters/fake", "/internal/adapters/database/kvdir"} {
+			if imp == module+a {
+				t.Errorf("%s imports %s", compositionRoot, imp)
+			}
+		}
+	}
+}
+
 func stdlib(path string) bool {
 	first, _, _ := strings.Cut(path, "/")
 	return !strings.Contains(first, ".")
