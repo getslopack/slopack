@@ -83,6 +83,10 @@ var codes = map[domain.Code]codeInfo{
 	"compose.ambiguous_files":  {SeverityBlocker, ExitBlocked},
 	"compose.invalid_argument": {SeverityError, ExitInput},
 
+	"postgresql.invalid_argument": {SeverityError, ExitInput},
+	"postgresql.dump_unreadable":  {SeverityError, ExitFailed},
+	"postgresql.target_not_empty": {SeverityBlocker, ExitBlocked},
+
 	CodeUnexpected: {SeverityError, ExitFailed},
 }
 

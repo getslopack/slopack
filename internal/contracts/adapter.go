@@ -50,9 +50,16 @@ type Planner interface {
 
 type CaptureInput struct {
 	Resource domain.Resource
+	// Exec reaches the services of the resource's runtime. Nil if the
+	// resource does not run inside one.
+	Exec CommandExecutor
 }
 
-type CaptureResult struct{}
+type CaptureResult struct {
+	// Metadata is stored as the resource's adapter_metadata and handed back
+	// at restore. It must hold no secrets and be encodable as YAML.
+	Metadata any
+}
 
 type Capturer interface {
 	Capture(ctx context.Context, in CaptureInput, out ArtifactWriter) (CaptureResult, error)
@@ -60,6 +67,9 @@ type Capturer interface {
 
 type RestoreInput struct {
 	Resource domain.Resource
+	Exec     CommandExecutor
+	// DecodeMetadata strictly decodes the metadata returned at capture.
+	DecodeMetadata func(v any) error
 }
 
 type RestoreResult struct{}
@@ -70,6 +80,7 @@ type Restorer interface {
 
 type VerifyInput struct {
 	Resource domain.Resource
+	Exec     CommandExecutor
 }
 
 type CheckResult struct{}
