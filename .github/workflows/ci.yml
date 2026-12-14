@@ -71,5 +71,5 @@ jobs:
       - name: Report failures
         if: failure()
         run: |
-          msg=$(grep -E -- '--- FAIL|^FAIL|panic:|_test\.go:[0-9]+:|testing\.go:[0-9]+:' test.log | head -300 | awk '{printf "%s%%0A", $0}')
+          msg=$(grep -E -- '--- FAIL|^FAIL|panic:|\.go:[0-9]+:' test.log | head -300 | awk '{printf "%s%%0A", $0}')
           echo "::error::${msg}"

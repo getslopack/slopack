@@ -120,9 +120,7 @@ func discover(t *testing.T, c Case) {
 	if err != nil {
 		t.Fatalf("Discover: %v", err)
 	}
-	if after := tree(t, dir); !maps.Equal(before, after) {
-		t.Error("Discover changed the project directory")
-	}
+	unchanged(t, "Discover", before, tree(t, dir))
 	if _, err := domain.NewGraph(res.Resources); err != nil {
 		t.Errorf("discovered resources do not form a graph: %v", err)
 	}
@@ -149,9 +147,7 @@ func plan(t *testing.T, c Case) {
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
 	}
-	if after := tree(t, dir); !maps.Equal(before, after) {
-		t.Error("Plan changed the project directory")
-	}
+	unchanged(t, "Plan", before, tree(t, dir))
 	caps := a.Descriptor().Capabilities
 	for _, ph := range out.Phases {
 		if !caps.SupportsPhase(ph) {
@@ -318,6 +314,21 @@ func target(c Case) contracts.CommandExecutor {
 }
 
 // tree records every entry under dir so that changes can be detected.
+// unchanged reports every entry that differs between two trees.
+func unchanged(t *testing.T, op string, before, after map[string]string) {
+	t.Helper()
+	for p := range before {
+		if _, ok := after[p]; !ok {
+			after[p] = "(missing)"
+		}
+	}
+	for p, a := range after {
+		if b, ok := before[p]; !ok || a != b {
+			t.Errorf("%s changed %s: %q, was %q", op, p, a, b)
+		}
+	}
+}
+
 func tree(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
