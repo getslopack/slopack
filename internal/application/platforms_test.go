@@ -19,11 +19,11 @@ import (
 	"github.com/getslopack/slopack/internal/reporting"
 )
 
-func limit(msg string, os ...string) PlatformLimit {
-	return PlatformLimit{OS: os, Reason: manifest.PlatformReason{Code: "test.limit", Message: msg}}
+func limit(msg string, os ...string) domain.PlatformLimit {
+	return domain.PlatformLimit{OS: os, Code: "test.limit", Message: msg}
 }
 
-func (e *env) snapshotLimited(limits ...PlatformLimit) *reporting.Report {
+func (e *env) snapshotLimited(limits ...domain.PlatformLimit) *reporting.Report {
 	e.t.Helper()
 	if err := os.MkdirAll(e.project, 0o755); err != nil {
 		e.t.Fatal(err)
@@ -112,19 +112,19 @@ func TestSnapshotExcludingItsSystem(t *testing.T) {
 func TestRestorePlatforms(t *testing.T) {
 	t.Cleanup(func(old string) func() { return func() { hostOS = old } }(hostOS))
 	hostOS = "linux"
-	many := []PlatformLimit{limit("any", manifest.OperatingSystems...)}
+	many := []domain.PlatformLimit{limit("any", domain.OperatingSystems...)}
 	for i := range manifest.MaxReasons + 2 {
 		many = append(many, limit(fmt.Sprint(i), "darwin", "linux"))
 	}
 	for name, tc := range map[string]struct {
-		limits  []PlatformLimit
+		limits  []domain.PlatformLimit
 		os      []string
 		reasons []string
 		omitted int
 	}{
 		"none":         {nil, nil, nil, 0},
-		"any system":   {[]PlatformLimit{limit("any", manifest.OperatingSystems...)}, nil, nil, 0},
-		"intersection": {[]PlatformLimit{limit("a", "linux", "windows"), limit("b", "darwin", "linux")}, []string{"linux"}, []string{"a", "b"}, 0},
+		"any system":   {[]domain.PlatformLimit{limit("any", domain.OperatingSystems...)}, nil, nil, 0},
+		"intersection": {[]domain.PlatformLimit{limit("a", "linux", "windows"), limit("b", "darwin", "linux")}, []string{"linux"}, []string{"a", "b"}, 0},
 		"many reasons": {many, []string{"darwin", "linux"}, nil, 2},
 	} {
 		t.Run(name, func(t *testing.T) {

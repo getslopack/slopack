@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -139,7 +140,7 @@ func (f *Filesystem) Capture(ctx context.Context, _ contracts.CaptureInput, out 
 		_ = w.Close()
 		return contracts.CaptureResult{}, withResource(err)
 	}
-	return contracts.CaptureResult{}, w.Close()
+	return contracts.CaptureResult{Platforms: platform.PortabilityLimits(paths, runtime.GOOS)}, w.Close()
 }
 
 func (f *Filesystem) Restore(ctx context.Context, _ contracts.RestoreInput, artifacts contracts.ArtifactReader) (contracts.RestoreResult, error) {

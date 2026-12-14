@@ -73,6 +73,15 @@ project:
 - `os` lists the systems by Go name (`darwin`, `linux`, `windows`), sorted. It always includes the system the snapshot was taken on, and never lists all of them: such an archive has no `restore_platforms`.
 - `reasons` holds up to 20 reasons, each a code and a one-line message; `omitted` counts the rest.
 
+Limits come from `platforms` in [`.slopack.yaml`](config.md) (reason `snapshot.declared_platform`) and from the names of the captured files (`source.filesystem`, `secrets.files`):
+
+| Reason | Excludes | Names |
+|---|---|---|
+| `platform.name_not_portable` | Windows | `CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, in any case and with any extension; names with `<>:"\|?*` or control characters; names that end with a dot or a space |
+| `platform.case_conflict` | macOS and Windows | Two names in one directory that differ only in case: their file systems do not tell them apart by default |
+
+A name never excludes the system the snapshot is taken on, where it exists. Not checked yet: names that differ only in Unicode normalization, and paths longer than Windows allows by default (260 characters). A dry run knows only the declared limits; names are checked during the capture.
+
 The snapshot warns with `snapshot.platform_bound`, and RESTORE.md lists the systems and reasons. On any other system, restore stops with `restore.platform_unsupported` before it writes anything, and verify reports the same code as a warning. The field is a statement by the producer, not a defense: an archive that claims to be portable is still checked entry by entry when it is restored.
 
 ### Writing

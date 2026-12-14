@@ -32,9 +32,6 @@ const (
 	MaxReasons = 20
 )
 
-// OperatingSystems are the systems slopack runs on, by GOOS name, sorted.
-var OperatingSystems = []string{"darwin", "linux", "windows"}
-
 type Manifest struct {
 	FormatVersion int        `yaml:"format_version"`
 	SnapshotID    string     `yaml:"snapshot_id"`
@@ -291,11 +288,11 @@ func (m *Manifest) Validate() error {
 }
 
 func (rp *RestorePlatforms) validate(taken string) error {
-	if len(rp.OS) == 0 || len(rp.OS) == len(OperatingSystems) || !slices.IsSorted(rp.OS) || !slices.Contains(rp.OS, taken) {
+	if len(rp.OS) == 0 || len(rp.OS) == len(domain.OperatingSystems) || !slices.IsSorted(rp.OS) || !slices.Contains(rp.OS, taken) {
 		return invalid("restore_platforms.os must be a sorted list of some systems, including %s, where the snapshot was taken", taken)
 	}
 	for i, os := range rp.OS {
-		if !slices.Contains(OperatingSystems, os) || i > 0 && rp.OS[i-1] == os {
+		if !slices.Contains(domain.OperatingSystems, os) || i > 0 && rp.OS[i-1] == os {
 			return invalid("restore_platforms.os: %q is not a known system or is listed twice", os)
 		}
 	}

@@ -121,7 +121,7 @@ func TestRestorePlatforms(t *testing.T) {
 
 	tests := map[string]func(*RestorePlatforms){
 		"no systems":       func(rp *RestorePlatforms) { rp.OS = nil },
-		"every system":     func(rp *RestorePlatforms) { rp.OS = OperatingSystems },
+		"every system":     func(rp *RestorePlatforms) { rp.OS = domain.OperatingSystems },
 		"not where taken":  func(rp *RestorePlatforms) { rp.OS = []string{"linux"} },
 		"unsorted":         func(rp *RestorePlatforms) { rp.OS = []string{"windows", "linux"} },
 		"twice":            func(rp *RestorePlatforms) { rp.OS = []string{"windows", "windows"} },
