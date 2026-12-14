@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -225,6 +226,21 @@ func TestExtractTreeDropsSpecialModeBits(t *testing.T) {
 	for name, want := range map[string]fs.FileMode{"d": fs.ModeDir | 0o777, "d/run": 0o755} {
 		if info, err := os.Stat(filepath.Join(dst, name)); err != nil || info.Mode() != want {
 			t.Errorf("%s: %v, %v; want %v", name, info.Mode(), err, want)
+		}
+	}
+}
+
+func TestLocalPath(t *testing.T) {
+	cases := map[string]bool{
+		".env": true, "secrets/api_key": true, "a/b/c": true,
+		"": false, ".": true, "../x": false, "a/../x": false, "/etc": false, "a//b": false, "a/": false, `a\b`: false,
+	}
+	if runtime.GOOS == "windows" {
+		cases["NUL"], cases["c:x"], cases["C:/x"] = false, false, false
+	}
+	for p, want := range cases {
+		if got := LocalPath(p); got != want {
+			t.Errorf("LocalPath(%q) = %v, want %v", p, got, want)
 		}
 	}
 }

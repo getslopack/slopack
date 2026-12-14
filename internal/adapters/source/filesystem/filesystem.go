@@ -35,8 +35,8 @@ type Options struct {
 	// matches a name at any depth; one with a slash matches the path from
 	// the project root. Syntax is that of path.Match.
 	Exclude []string
-	// Skip are exact paths, relative to ProjectDir, that other resources
-	// capture, such as secret files.
+	// Skip are exact paths, relative to ProjectDir with forward slashes,
+	// that other resources capture, such as secret files.
 	Skip []string
 }
 
@@ -51,7 +51,7 @@ func New(opt Options) (*Filesystem, error) {
 		}
 	}
 	for _, p := range opt.Skip {
-		if !filepath.IsLocal(p) || filepath.Clean(p) != p {
+		if !platform.LocalPath(p) {
 			return nil, invalid("skipped path %q must be a clean path inside the project", p)
 		}
 	}
@@ -84,10 +84,10 @@ func (f *Filesystem) Discover(ctx context.Context, _ contracts.DiscoveryInput) (
 }
 
 func (f *Filesystem) excluded(rel string) bool {
-	if slices.Contains(f.opt.Skip, rel) {
+	slashed := filepath.ToSlash(rel)
+	if slices.Contains(f.opt.Skip, slashed) {
 		return true
 	}
-	slashed := filepath.ToSlash(rel)
 	for _, p := range f.opt.Exclude {
 		target := path.Base(slashed)
 		if strings.Contains(p, "/") {

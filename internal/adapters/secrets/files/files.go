@@ -28,7 +28,8 @@ const defaultFile = ".env"
 type Options struct {
 	// ProjectDir is read at capture and written at restore.
 	ProjectDir string
-	// Files are relative to ProjectDir. If empty, .env is used when present.
+	// Files are relative to ProjectDir, with forward slashes. If empty, .env
+	// is used when present.
 	Files []string
 }
 
@@ -38,7 +39,7 @@ type Files struct {
 
 func New(opt Options) (*Files, error) {
 	for _, f := range opt.Files {
-		if !filepath.IsLocal(f) || filepath.Clean(f) != f {
+		if !platform.LocalPath(f) {
 			return nil, invalid("secret file %q must be a clean path inside the project", f)
 		}
 	}

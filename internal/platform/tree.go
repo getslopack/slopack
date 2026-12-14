@@ -140,7 +140,7 @@ func ExtractTree(ctx context.Context, dir string, r io.Reader) error {
 			return invalidTree("%v", err)
 		}
 		name := strings.TrimSuffix(hdr.Name, "/")
-		if name == "" || path.Clean(name) != name || strings.Contains(name, `\`) || !filepath.IsLocal(filepath.FromSlash(name)) {
+		if !LocalPath(name) {
 			return invalidTree("entry name %q is not a clean relative path", hdr.Name)
 		}
 		native := filepath.FromSlash(name)
@@ -205,4 +205,11 @@ func mkdirAll(root *os.Root, dir, entry string) error {
 
 func invalidTree(format string, args ...any) error {
 	return &domain.Error{Code: CodeInvalidTree, Message: "file tree: " + fmt.Sprintf(format, args...)}
+}
+
+// LocalPath reports whether p is a clean relative path with forward
+// slashes, as in .slopack.yaml and the archive, that stays inside its root
+// on this system. On Windows that also rules out names such as NUL.
+func LocalPath(p string) bool {
+	return p != "" && path.Clean(p) == p && !strings.Contains(p, `\`) && filepath.IsLocal(filepath.FromSlash(p))
 }
