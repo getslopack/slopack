@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -25,7 +26,23 @@ const (
 	CodeTargetNotEmpty     domain.Code = "restore.target_not_empty"
 	CodeUnsupportedLevel   domain.Code = "verify.unsupported_level"
 	CodeUnsupportedPayload domain.Code = "restore.unsupported_payload"
+	CodeModesDerived       domain.Code = "snapshot.modes_derived"
 )
+
+// hostOS is the system slopack runs on; tests change it.
+var hostOS = runtime.GOOS
+
+// modesDerived warns that the files of a snapshot taken on Windows, which
+// keeps no permission bits, have derived ones. Nil if no resource in g
+// holds files.
+func modesDerived(g *domain.Graph, message string) error {
+	for _, r := range g.Order() {
+		if r.Kind == domain.KindSource || r.Kind == domain.KindSecrets {
+			return &domain.Error{Code: CodeModesDerived, Message: message}
+		}
+	}
+	return nil
+}
 
 // StateDir is the directory in a project that holds slopack's lock and
 // operation journal. It is never captured.

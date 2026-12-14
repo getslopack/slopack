@@ -80,5 +80,5 @@ An application that starts can still send email, charge cards, or call webhooks.
 - **macOS (Docker Desktop).** Containers run in a VM, and its networking differs from a Linux engine: host access goes through `host.docker.internal`. Isolation results from Linux do not carry over.
 - **Linux.** Rootful and rootless Docker differ in what a container escape would give an attacker.
 - **Both.** Deleting a file on an SSD or a copy-on-write filesystem does not erase it. slopack removes plaintext staging, but cannot guarantee it is unrecoverable; keep staging on an encrypted disk.
-- **Windows.** Private files are protected by access lists, as above. Running Compose and PostgreSQL through Docker Desktop on Windows is not verified yet.
+- **Windows.** Private files are protected by access lists, as above. Windows keeps no permission bits, so a snapshot taken there records derived ones, and secret files as 0600. Running Compose and PostgreSQL through Docker Desktop on Windows is not verified yet.
 - **Out of scope.** Remote Docker contexts.

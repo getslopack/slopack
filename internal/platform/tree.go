@@ -31,6 +31,16 @@ const (
 // setuid, setgid and sticky bits are not. On Windows the bits are derived
 // from what it keeps; see captureMode.
 func WriteTree(ctx context.Context, dir string, paths []string, w io.Writer) error {
+	return writeTree(ctx, dir, paths, w, false)
+}
+
+// WritePrivateTree is WriteTree for secrets: where the bits are derived, on
+// Windows, entries are recorded without group and other bits.
+func WritePrivateTree(ctx context.Context, dir string, paths []string, w io.Writer) error {
+	return writeTree(ctx, dir, paths, w, true)
+}
+
+func writeTree(ctx context.Context, dir string, paths []string, w io.Writer, private bool) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
@@ -41,19 +51,19 @@ func WriteTree(ctx context.Context, dir string, paths []string, w io.Writer) err
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := writeEntry(root, p, tw); err != nil {
+		if err := writeEntry(root, p, tw, private); err != nil {
 			return err
 		}
 	}
 	return tw.Close()
 }
 
-func writeEntry(root *os.Root, p string, tw *tar.Writer) error {
+func writeEntry(root *os.Root, p string, tw *tar.Writer, private bool) error {
 	info, err := root.Lstat(p)
 	if err != nil {
 		return err
 	}
-	mode, err := captureMode(filepath.Join(root.Name(), p), info)
+	mode, err := captureMode(filepath.Join(root.Name(), p), info, private)
 	if err != nil {
 		return err
 	}

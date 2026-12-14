@@ -118,7 +118,7 @@ func (s *Files) Capture(ctx context.Context, _ contracts.CaptureInput, out contr
 	if err != nil {
 		return contracts.CaptureResult{}, err
 	}
-	if err := platform.WriteTree(ctx, s.opt.ProjectDir, files, w); err != nil {
+	if err := platform.WritePrivateTree(ctx, s.opt.ProjectDir, files, w); err != nil {
 		_ = w.Close()
 		return contracts.CaptureResult{}, withResource(err)
 	}

@@ -69,6 +69,12 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 		rep.Add(err)
 		return rep
 	}
+	if m.Project.Platform.OS == "windows" && hostOS != "windows" {
+		if err := modesDerived(g, "the snapshot was taken on Windows, so its files have derived permissions and no executable bits; "+
+			"run chmod +x on scripts that need it"); err != nil {
+			rep.Add(err)
+		}
+	}
 	plan, err := planner.Build(planner.Input{Operation: planner.Restore, Graph: g, Adapters: payloadCheck{reg, m}})
 	if err != nil {
 		rep.Add(err)

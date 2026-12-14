@@ -59,6 +59,12 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 		return rep
 	}
 	addPlan(rep, plan)
+	if hostOS == "windows" {
+		if err := modesDerived(g, "Windows keeps no permission bits: files are recorded as 0644, or 0600 if only you can access them or they are secrets, "+
+			"directories as 0755 or 0700, and executable bits are lost"); err != nil {
+			rep.Add(err)
+		}
+	}
 	if !plan.Executable() || in.DryRun {
 		return rep
 	}
@@ -86,7 +92,7 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 		CreatedAt:     time.Now().UTC().Format(time.RFC3339),
 		Producer:      manifest.Producer{Name: "slopack", Version: in.Version},
 		Project: manifest.Project{Name: in.ProjectName, Platform: manifest.Platform{
-			OS: runtime.GOOS, Architecture: runtime.GOARCH}},
+			OS: hostOS, Architecture: runtime.GOARCH}},
 	}
 	for _, s := range plan.Steps {
 		err := snapshotStep(ctx, in.Adapters, g, w, m, s)

@@ -21,6 +21,6 @@ func IsPrivate(path string) (bool, error) {
 }
 
 // captureMode is the permission bits WriteTree records for a file.
-func captureMode(_ string, info fs.FileInfo) (fs.FileMode, error) {
+func captureMode(_ string, info fs.FileInfo, _ bool) (fs.FileMode, error) {
 	return info.Mode().Perm(), nil
 }
