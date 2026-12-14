@@ -146,7 +146,9 @@ These come from discovery and adapters, not from the user: the configuration rej
 
 | Code | Severity | Exit | Meaning |
 |---|---|---|---|
-| `source.invalid_argument` | error | 2 | An exclude pattern or skipped path is not valid, or the worktree is missing from the archive. |
+| `source.excluded_by_default` | warning | 0 | The default exclusions left out dependencies or caches, such as `node_modules`. Install them again after restore, or list them in `source.include`. |
+| `source.invalid_argument` | error | 2 | An include or exclude pattern, or a skipped or required path, is not valid, or the worktree is missing from the archive. |
+| `source.required_excluded` | blocker | 3 | `source.exclude` or a default exclusion drops a compose file, or a directory above it. |
 
 ### Secret files
 

@@ -82,11 +82,13 @@ func (w wiring) Snapshot(dir string, cfg *config.Config) (*registry.Registry, []
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(cfg.Source.Include) > 0 {
-		return nil, nil, configError("source.include is not supported yet")
+	composeFiles, err := c.Files()
+	if err != nil {
+		return nil, nil, err
 	}
 	source, err := filesystem.New(filesystem.Options{
-		ProjectDir: dir, Exclude: cfg.Source.Exclude, Skip: append([]string{application.StateDir}, secretPaths...),
+		ProjectDir: dir, Exclude: cfg.Source.Exclude, Include: cfg.Source.Include, Required: composeFiles,
+		Skip: append([]string{application.StateDir}, secretPaths...),
 	})
 	if err != nil {
 		return nil, nil, err

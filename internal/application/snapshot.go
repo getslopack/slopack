@@ -109,11 +109,14 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 		Project: manifest.Project{Name: in.ProjectName, Platform: manifest.Platform{
 			OS: hostOS, Architecture: runtime.GOARCH}},
 	}
-	limits := slices.Clone(in.Platforms)
+	c := captured{limits: slices.Clone(in.Platforms)}
 	for _, s := range plan.Steps {
 		var err error
 		if s.Phase == domain.PhasePack {
-			m.Project.RestorePlatforms, err = restorePlatforms(limits)
+			for _, w := range c.warnings {
+				rep.Warn(w)
+			}
+			m.Project.RestorePlatforms, err = restorePlatforms(c.limits)
 			if rp := m.Project.RestorePlatforms; err == nil && in.RequirePortable && rp != nil {
 				err = notPortable(rp)
 			} else {
@@ -121,7 +124,7 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 			}
 		}
 		if err == nil {
-			err = snapshotStep(ctx, in.Adapters, g, w, m, s, &limits)
+			err = snapshotStep(ctx, in.Adapters, g, w, m, s, &c)
 		}
 		if rerr := record(j, s, err); err == nil {
 			err = rerr
@@ -142,19 +145,25 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 	return rep
 }
 
-func snapshotStep(ctx context.Context, reg *registry.Registry, g *domain.Graph, w *archive.Writer, m *manifest.Manifest, s planner.Step, limits *[]domain.PlatformLimit) error {
+// captured collects what the captures report beyond their artifacts.
+type captured struct {
+	limits   []domain.PlatformLimit
+	warnings []error
+}
+
+func snapshotStep(ctx context.Context, reg *registry.Registry, g *domain.Graph, w *archive.Writer, m *manifest.Manifest, s planner.Step, c *captured) error {
 	switch s.Phase {
 	case domain.PhasePreflight:
 		return nil
 	case domain.PhaseCapture:
-		return capture(ctx, reg, g, w, m, s.Resource, limits)
+		return capture(ctx, reg, g, w, m, s.Resource, c)
 	case domain.PhasePack:
 		return pack(w, m)
 	}
 	return fmt.Errorf("%s: %w", s.Phase, errUnexpectedPhase)
 }
 
-func capture(ctx context.Context, reg *registry.Registry, g *domain.Graph, w *archive.Writer, m *manifest.Manifest, id domain.ResourceID, limits *[]domain.PlatformLimit) error {
+func capture(ctx context.Context, reg *registry.Registry, g *domain.Graph, w *archive.Writer, m *manifest.Manifest, id domain.ResourceID, c *captured) error {
 	r, a, err := adapterFor(reg, g, id)
 	if err != nil {
 		return err
@@ -185,7 +194,8 @@ func capture(ctx context.Context, reg *registry.Registry, g *domain.Graph, w *ar
 		}
 	}
 	m.Resources = append(m.Resources, mr)
-	*limits = append(*limits, res.Platforms...)
+	c.limits = append(c.limits, res.Platforms...)
+	c.warnings = append(c.warnings, res.Warnings...)
 	return nil
 }
 

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -124,6 +125,17 @@ func (c *Compose) files(dir string) ([]string, error) {
 			"found %s; name the compose files in .slopack.yaml under runtime.config.files", strings.Join(found, ", "))}
 	}
 	return found, nil
+}
+
+// Files returns the compose files of the project, relative to it with
+// forward slashes, or none if it has no Compose runtime.
+func (c *Compose) Files() ([]string, error) {
+	files, err := c.files(c.opt.ProjectDir)
+	out := make([]string, 0, len(files))
+	for _, f := range files {
+		out = append(out, path.Clean(filepath.ToSlash(f)))
+	}
+	return out, err
 }
 
 func (c *Compose) Discover(ctx context.Context, in contracts.DiscoveryInput) (contracts.DiscoveryResult, error) {

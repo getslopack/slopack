@@ -23,8 +23,8 @@ The file must be one YAML document of at most 1 MiB. Unknown fields, duplicate k
 | `resources[].adapter` | yes | Adapter ID, for example `db.postgresql`. |
 | `resources[].required` | yes | `true` or `false`, always explicit. A required resource that cannot be captured makes the snapshot incomplete. |
 | `resources[].config` | no | Settings of the adapter, validated by the adapter. |
-| `source.include` | no | Paths brought back after the default exclusions. |
-| `source.exclude` | no | Paths dropped on top of the default exclusions. |
+| `source.include` | no | Patterns brought back after the default exclusions; see [archive-format.md](archive-format.md#file-trees). |
+| `source.exclude` | no | Patterns dropped on top of the default exclusions. They win over `source.include`. |
 | `secrets.files` | no | Secret files to capture. |
 | `checks[]` | no | HTTP checks for verify level L4: `type: http`, `service`, `port` (1–65535), `path` (starts with `/`), `expected_status` (100–599). All are required. |
 | `external_dependencies[]` | no | Services slopack cannot back up: `id` (`external:<name>`), `kind: external`, `required`, `restore: manual`. |
@@ -34,7 +34,7 @@ Paths in `source` and `secrets` are relative to the project root and cannot leav
 
 `platforms` is for a project that works on some systems only, for example one that runs Windows containers. The archive records it as `restore_platforms` with the reason `snapshot.declared_platform`, and restore on another system stops before it writes anything; see [archive-format.md](archive-format.md#restore-platforms). The list must include the system the snapshot is taken on, or the snapshot fails with `snapshot.platform_excluded`.
 
-The current binary supports `runtime.adapter: runtime.compose` with `runtime.config.files`, and one `db.postgresql` resource with `config.service`, `config.database`, and `config.user`. A non-empty `source.include` is a `config.invalid` error. `checks` and `external_dependencies` are parsed but not used yet.
+The current binary supports `runtime.adapter: runtime.compose` with `runtime.config.files`, and one `db.postgresql` resource with `config.service`, `config.database`, and `config.user`. `checks` and `external_dependencies` are parsed but not used yet.
 
 ## Example
 
