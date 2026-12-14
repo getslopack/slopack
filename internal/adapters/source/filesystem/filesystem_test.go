@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/getslopack/slopack/internal/contracts"
@@ -82,8 +84,8 @@ func TestContract(t *testing.T) {
 			return adapter(t, restored)
 		},
 		Restored: func(t *testing.T, _ contracts.Adapter, _ domain.Resource) {
-			want := []string{"compose.yaml", "docs", "docs/a.md", "docs/keep.txt", "node_modules", "node_modules/x",
-				"node_modules/x/index.js", "src", "src/docs", "src/docs/a.md", "src/empty", "src/empty/.keep", "src/main.go"}
+			want := []string{"compose.yaml", "docs", "docs/a.md", "docs/keep.txt",
+				"src", "src/docs", "src/docs/a.md", "src/empty", "src/empty/.keep", "src/main.go"}
 			if got := listing(t, restored); !slices.Equal(got, want) {
 				t.Errorf("restored %q\nwant %q", got, want)
 			}
@@ -123,13 +125,113 @@ func roundTrip(t *testing.T, src string, exclude ...string) ([]string, error) {
 }
 
 func TestExclude(t *testing.T) {
-	got, err := roundTrip(t, project(t), "node_modules", "docs/*.md", "empty")
+	got, err := roundTrip(t, project(t), "docs/*.md", "empty")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"compose.yaml", "docs", "docs/keep.txt", "src", "src/docs", "src/docs/a.md", "src/main.go"}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
+
+func TestDefaultExclude(t *testing.T) {
+	dir := project(t)
+	write(t, dir, "web/node_modules/y/index.js", "")
+	write(t, dir, "web/node_modules/.cache/z", "")
+	write(t, dir, "app/__pycache__/m.pyc", "")
+	for _, c := range []struct {
+		name             string
+		include, exclude []string
+		want             []string
+		warned           []string
+	}{
+		{"defaults", nil, nil, nil, []string{"app/__pycache__", "node_modules", "web/node_modules"}},
+		{"include by name", []string{"node_modules"}, nil,
+			[]string{"node_modules/x/index.js", "web/node_modules/.cache/z", "web/node_modules/y/index.js"}, []string{"app/__pycache__"}},
+		{"include by path", []string{"web/node_modules"}, nil,
+			[]string{"web/node_modules/.cache/z", "web/node_modules/y/index.js"}, []string{"app/__pycache__", "node_modules"}},
+		{"exclude wins", []string{"node_modules"}, []string{"web/node_modules/.cache", "__pycache__"},
+			[]string{"node_modules/x/index.js", "web/node_modules/y/index.js"}, nil},
+		{"a file inside an excluded directory stays out", []string{"web/node_modules/y/index.js"}, nil, nil,
+			[]string{"app/__pycache__", "node_modules", "web/node_modules"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, err := New(Options{ProjectDir: dir, Include: c.include, Exclude: c.exclude})
+			if err != nil {
+				t.Fatal(err)
+			}
+			store := memory{}
+			res, err := f.Capture(context.Background(), contracts.CaptureInput{}, store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dst := t.TempDir()
+			if _, err := adapter(t, dst).Restore(context.Background(), contracts.RestoreInput{}, store); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, p := range listing(t, dst) {
+				if info, err := os.Stat(filepath.Join(dst, p)); err == nil && !info.IsDir() && slices.ContainsFunc(DefaultExclude, func(d string) bool {
+					return slices.Contains(strings.Split(p, "/"), d)
+				}) {
+					got = append(got, p)
+				}
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("restored %q\nwant %q", got, c.want)
+			}
+			if len(c.warned) == 0 {
+				if len(res.Warnings) != 0 {
+					t.Errorf("warnings = %v", res.Warnings)
+				}
+				return
+			}
+			var de *domain.Error
+			if len(res.Warnings) != 1 || !errors.As(res.Warnings[0], &de) || de.Code != CodeExcludedByDefault || de.Resource != resourceID {
+				t.Fatalf("warnings = %v", res.Warnings)
+			}
+			for _, w := range c.warned {
+				if !strings.Contains(de.Message, fmt.Sprintf("%q", w)) {
+					t.Errorf("warning %q does not name %q", de.Message, w)
+				}
+			}
+		})
+	}
+}
+
+func TestWarningIsBounded(t *testing.T) {
+	dir := t.TempDir()
+	for i := range maxListed + 2 {
+		write(t, dir, fmt.Sprintf("p%d/node_modules/x", i), "")
+	}
+	res, err := adapter(t, dir).Capture(context.Background(), contracts.CaptureInput{}, memory{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Warnings) != 1 || !strings.HasSuffix(res.Warnings[0].Error(), "\"p4/node_modules\" and 2 more; install them again after restore, or list them in source.include") {
+		t.Errorf("warnings = %v", res.Warnings)
+	}
+}
+
+func TestRequired(t *testing.T) {
+	for _, c := range []struct {
+		required []string
+		exclude  []string
+		ok       bool
+	}{
+		{[]string{"compose.yaml"}, nil, true},
+		{[]string{"deploy/compose.yaml"}, []string{"docs"}, true},
+		{[]string{"compose.yaml"}, []string{"*.yaml"}, false},
+		{[]string{"deploy/compose.yaml"}, []string{"deploy"}, false},
+		{[]string{".venv/compose.yaml"}, nil, false},
+		{[]string{"a.slopack/compose.yaml"}, nil, false},
+	} {
+		_, err := New(Options{ProjectDir: t.TempDir(), Required: c.required, Exclude: c.exclude})
+		var de *domain.Error
+		if c.ok && err != nil || !c.ok && (!errors.As(err, &de) || de.Code != CodeRequiredExcluded) {
+			t.Errorf("required %q, exclude %q: error = %v", c.required, c.exclude, err)
+		}
 	}
 }
 
@@ -196,11 +298,15 @@ func TestCaptureFindsNamesNotPortable(t *testing.T) {
 }
 
 func TestNewRejectsBadPatterns(t *testing.T) {
-	for _, p := range []string{"", "[", "/abs"} {
-		_, err := New(Options{ProjectDir: t.TempDir(), Exclude: []string{p}})
+	for _, opt := range []Options{
+		{Exclude: []string{""}}, {Exclude: []string{"["}}, {Exclude: []string{"/abs"}},
+		{Include: []string{"["}}, {Required: []string{"../compose.yaml"}},
+	} {
+		opt.ProjectDir = t.TempDir()
+		_, err := New(opt)
 		var de *domain.Error
 		if !errors.As(err, &de) || de.Code != CodeInvalidArgument {
-			t.Errorf("pattern %q: error = %v", p, err)
+			t.Errorf("%+v: error = %v", opt, err)
 		}
 	}
 }
@@ -210,7 +316,9 @@ func TestCodesAreDocumented(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !regexp.MustCompile("(?m)^\\| `" + regexp.QuoteMeta(string(CodeInvalidArgument)) + "` \\|").Match(b) {
-		t.Errorf("%s is not in docs/error-codes.md", CodeInvalidArgument)
+	for _, c := range []domain.Code{CodeInvalidArgument, CodeExcludedByDefault, CodeRequiredExcluded} {
+		if !regexp.MustCompile("(?m)^\\| `" + regexp.QuoteMeta(string(c)) + "` \\|").Match(b) {
+			t.Errorf("%s is not in docs/error-codes.md", c)
+		}
 	}
 }

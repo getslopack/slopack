@@ -101,7 +101,9 @@ var codes = map[domain.Code]codeInfo{
 	"compose.invalid_argument": {SeverityError, ExitInput},
 	"compose.project_exists":   {SeverityBlocker, ExitBlocked},
 
-	"source.invalid_argument": {SeverityError, ExitInput},
+	"source.invalid_argument":    {SeverityError, ExitInput},
+	"source.excluded_by_default": {SeverityWarning, ExitOK},
+	"source.required_excluded":   {SeverityBlocker, ExitBlocked},
 
 	"secrets.invalid_argument": {SeverityError, ExitInput},
 	"secrets.missing_file":     {SeverityBlocker, ExitBlocked},

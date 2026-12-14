@@ -144,3 +144,23 @@ func TestNamesLimitPlatforms(t *testing.T) {
 		t.Errorf("blocker = %+v", res.Blockers[0])
 	}
 }
+
+// TestCaptureWarnings checks that what a capture leaves out is reported.
+func TestCaptureWarnings(t *testing.T) {
+	e := newEnv(t)
+	if err := os.MkdirAll(filepath.Join(e.project, "node_modules", "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := filesystem.New(filesystem.Options{ProjectDir: e.project, Skip: []string{StateDir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := Snapshot(context.Background(), SnapshotInput{
+		ProjectDir: e.project, ProjectName: "app", Output: e.output,
+		Recipients: []age.Recipient{e.identity.Recipient()}, Adapters: register(t, fs), Version: "0.0.0-test",
+	})
+	status(t, rep, reporting.StatusPassed)
+	if !hasWarning(rep, filesystem.CodeExcludedByDefault) {
+		t.Errorf("warnings = %+v", rep.Warnings)
+	}
+}

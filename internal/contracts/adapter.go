@@ -62,6 +62,9 @@ type CaptureResult struct {
 	// Platforms limit the systems the captured data can be restored on,
 	// for example because some cannot create its file names.
 	Platforms []domain.PlatformLimit
+	// Warnings say what the capture left out or could not keep. Each is a
+	// *domain.Error with a stable code; the report shows it as a warning.
+	Warnings []error
 }
 
 type Capturer interface {

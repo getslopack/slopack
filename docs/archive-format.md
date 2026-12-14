@@ -140,7 +140,15 @@ Windows keeps no permission bits, so a tree captured there records derived ones:
 
 Restoring a tree never replaces a file and writes nothing outside the target, even through a symbolic link already in the target. Directories may already exist, so the two trees can share them. A file that already exists stops the restore with `platform.file_exists`; an entry that is not a regular file or directory, or that needs a directory where a file is, with `platform.invalid_tree`.
 
-`source.filesystem` captures the whole project directory except `.git`, which belongs to `source.git`, and slopack archives, including one being written into the project. The full list of default exclusions is not fixed yet.
+`source.filesystem` captures the whole project directory except:
+
+- always: `.git`, which belongs to `source.git`; slopack archives, including one being written into the project; the `.slopack/` state directory; and the files `secrets.files` captures;
+- `source.exclude` patterns;
+- by default, dependencies and caches a project installs or builds again: `.gradle`, `.mypy_cache`, `.next`, `.nuxt`, `.parcel-cache`, `.pytest_cache`, `.ruff_cache`, `.terraform`, `.tox`, `.turbo`, `.venv`, `__pycache__`, `node_modules`.
+
+A pattern without a slash matches a name at any depth; one with a slash matches the path from the project root, in the syntax of Go's `path.Match`. `source.include` patterns bring back what the default list drops, unless `source.exclude` drops it too: `include: [node_modules]` with `exclude: [node_modules/.cache]` keeps the dependencies without their cache. An excluded directory is left out whole, so `include` cannot bring back a file inside a directory that is still excluded.
+
+What the default list drops is reported as the warning `source.excluded_by_default`. The compose files (`runtime.config.files`, or the default compose file found) must stay in the source: excluding one, or a directory above it, is the blocker `source.required_excluded`.
 
 ## Versioning
 
