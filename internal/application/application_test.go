@@ -1,0 +1,372 @@
+package application
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"filippo.io/age"
+
+	"github.com/getslopack/slopack/internal/adapters/fake"
+	"github.com/getslopack/slopack/internal/archive"
+	"github.com/getslopack/slopack/internal/contracts"
+	"github.com/getslopack/slopack/internal/domain"
+	"github.com/getslopack/slopack/internal/journal"
+	"github.com/getslopack/slopack/internal/manifest"
+	"github.com/getslopack/slopack/internal/planner"
+	"github.com/getslopack/slopack/internal/registry"
+	"github.com/getslopack/slopack/internal/reporting"
+)
+
+type env struct {
+	t        *testing.T
+	project  string
+	output   string
+	identity *age.HybridIdentity
+}
+
+func newEnv(t *testing.T) *env {
+	id, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	return &env{t: t, project: filepath.Join(dir, "project"), output: filepath.Join(dir, "app.slopack"), identity: id}
+}
+
+func register(t *testing.T, adapters ...contracts.Adapter) *registry.Registry {
+	t.Helper()
+	reg := registry.New()
+	for _, a := range adapters {
+		if err := reg.Register(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return reg
+}
+
+func source() []contracts.Adapter {
+	return []contracts.Adapter{
+		fake.NewDatabase("db.fake", map[domain.ResourceID][]byte{"database:main": []byte("rows")}),
+		fake.NewRuntime([]byte(`{"services":["db"]}`), "database:main"),
+	}
+}
+
+func (e *env) snapshot(dryRun bool, declared ...domain.Resource) *reporting.Report {
+	e.t.Helper()
+	if err := os.MkdirAll(e.project, 0o755); err != nil {
+		e.t.Fatal(err)
+	}
+	return Snapshot(context.Background(), SnapshotInput{
+		ProjectDir: e.project, ProjectName: "app", Output: e.output,
+		Recipients: []age.Recipient{e.identity.Recipient()},
+		Adapters:   register(e.t, source()...), Declared: declared, DryRun: dryRun, Version: "0.0.0-test",
+	})
+}
+
+// target is what a restore runs against: fresh adapters, as on a new machine.
+type target struct {
+	db      *fake.Database
+	runtime *counting
+}
+
+type counting struct {
+	*fake.Runtime
+	cleanups int
+}
+
+func (c *counting) Cleanup(ctx context.Context, in contracts.CleanupInput) error {
+	c.cleanups++
+	return c.Runtime.Cleanup(ctx, in)
+}
+
+func newTarget() *target {
+	return &target{db: fake.NewDatabase("db.fake", nil), runtime: &counting{Runtime: fake.NewRuntime(nil, "database:main")}}
+}
+
+func (e *env) restore(tg *target, dir string, mutate func(*RestoreInput)) *reporting.Report {
+	e.t.Helper()
+	in := RestoreInput{
+		Archive: e.output, Identities: []age.Identity{e.identity}, Target: dir,
+		Adapters: func(*manifest.Manifest, string) (*registry.Registry, error) {
+			return registry.New(), nil
+		},
+		StagingParent: e.t.TempDir(), Limits: archive.DefaultLimits(),
+	}
+	in.Adapters = func(*manifest.Manifest, string) (*registry.Registry, error) {
+		reg := registry.New()
+		for _, a := range []contracts.Adapter{tg.db, tg.runtime} {
+			if err := reg.Register(a); err != nil {
+				return nil, err
+			}
+		}
+		return reg, nil
+	}
+	if mutate != nil {
+		mutate(&in)
+	}
+	return Restore(context.Background(), in)
+}
+
+func status(t *testing.T, rep *reporting.Report, want reporting.Status, codes ...domain.Code) {
+	t.Helper()
+	rep.Finalize()
+	var got []domain.Code
+	for _, list := range [][]reporting.Issue{rep.Errors, rep.Blockers} {
+		for _, is := range list {
+			got = append(got, is.Code)
+		}
+	}
+	if rep.Status != want || !slices.Equal(got, codes) {
+		t.Fatalf("status %s, issues %+v %+v; want %s with %v", rep.Status, rep.Errors, rep.Blockers, want, codes)
+	}
+}
+
+func TestSnapshotVerifyRestore(t *testing.T) {
+	e := newEnv(t)
+	rep := e.snapshot(false)
+	status(t, rep, reporting.StatusPassed)
+	if rep.SnapshotID == "" || rep.PlanID == "" || len(rep.Resources) != 2 {
+		t.Fatalf("report = %+v", rep)
+	}
+
+	v := Verify(VerifyInput{Archive: e.output, Identities: []age.Identity{e.identity}, Level: reporting.LevelIntegrity,
+		StagingParent: t.TempDir(), Limits: archive.DefaultLimits()})
+	status(t, v, reporting.StatusPassed)
+	if v.SnapshotID != rep.SnapshotID || v.AchievedLevel != reporting.LevelIntegrity {
+		t.Errorf("verify = %+v", v)
+	}
+
+	f, err := os.Open(e.output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, err := archive.Extract(f, []age.Identity{e.identity}, t.TempDir(), archive.DefaultLimits())
+	_ = f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, a := range x.Manifest.Artifacts() {
+		paths = append(paths, a.Path)
+	}
+	want := []string{"RESTORE.md", "resources/database-main/dump.bin", "resources/runtime-app/runtime.json"}
+	if !slices.Equal(paths, want) || x.Manifest.Project.Name != "app" {
+		t.Errorf("artifacts = %q, want %q", paths, want)
+	}
+	doc, _ := os.ReadFile(filepath.Join(x.Dir, "RESTORE.md"))
+	if !strings.Contains(string(doc), "`database:main` (db.fake)") || !strings.Contains(string(doc), rep.SnapshotID) {
+		t.Errorf("RESTORE.md:\n%s", doc)
+	}
+
+	tg := newTarget()
+	dir := filepath.Join(t.TempDir(), "restored")
+	r := e.restore(tg, dir, func(in *RestoreInput) { in.Interactive, in.Confirm = true, func(planner.Plan) bool { return true } })
+	status(t, r, reporting.StatusPassed)
+	if data, _ := tg.db.Data("database:main"); string(data) != "rows" {
+		t.Errorf("restored %q", data)
+	}
+	if tg.runtime.cleanups != 1 || r.Cleanup != reporting.ItemPassed {
+		t.Errorf("cleanups = %d, report cleanup %s", tg.runtime.cleanups, r.Cleanup)
+	}
+	if op, _, err := journal.Read(filepath.Join(dir, StateDir)); op != nil || err != nil {
+		t.Errorf("journal left: %v, %v", op, err)
+	}
+}
+
+func TestSnapshotDryRunWritesNothing(t *testing.T) {
+	e := newEnv(t)
+	rep := e.snapshot(true)
+	status(t, rep, reporting.StatusPassed)
+	if rep.PlanID == "" {
+		t.Error("no plan_id")
+	}
+	for _, p := range []string{e.output, filepath.Join(e.project, StateDir)} {
+		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s exists after a dry run", p)
+		}
+	}
+}
+
+func TestSnapshotBlockedByMissingAdapter(t *testing.T) {
+	e := newEnv(t)
+	rep := e.snapshot(false, domain.Resource{ID: "database:other", Kind: domain.KindDatabase, AdapterID: "db.missing", Required: true})
+	status(t, rep, reporting.StatusBlocked, registry.CodeAdapterNotFound)
+	if _, err := os.Lstat(e.output); !errors.Is(err, os.ErrNotExist) {
+		t.Error("an archive was written")
+	}
+}
+
+func TestSnapshotFailureLeavesNoArchive(t *testing.T) {
+	e := newEnv(t)
+	// Declared, but the fake has no such database to capture.
+	rep := e.snapshot(false, domain.Resource{ID: "database:ghost", Kind: domain.KindDatabase, AdapterID: "db.fake", Required: true})
+	status(t, rep, reporting.StatusFailed, fake.CodeNotFound)
+	entries, _ := os.ReadDir(filepath.Dir(e.output))
+	for _, en := range entries {
+		if en.Name() != "project" {
+			t.Errorf("left %s next to the archive", en.Name())
+		}
+	}
+	if op, _, _ := journal.Read(filepath.Join(e.project, StateDir)); op != nil {
+		t.Error("the journal of a handled failure was kept")
+	}
+}
+
+func TestSnapshotRefusesUnfinishedOperation(t *testing.T) {
+	e := newEnv(t)
+	state := filepath.Join(e.project, StateDir)
+	if _, err := journal.Begin(state, journal.Operation{ID: "x", Command: "restore", StartedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	status(t, e.snapshot(false), reporting.StatusBlocked, journal.CodeUnfinished)
+}
+
+func TestRestoreApproval(t *testing.T) {
+	e := newEnv(t)
+	status(t, e.snapshot(false), reporting.StatusPassed)
+
+	dry := e.restore(newTarget(), filepath.Join(t.TempDir(), "dry"), func(in *RestoreInput) { in.DryRun = true })
+	status(t, dry, reporting.StatusPassed)
+
+	cases := map[string]struct {
+		mutate func(*RestoreInput)
+		want   reporting.Status
+		codes  []domain.Code
+	}{
+		"no terminal":  {func(*RestoreInput) {}, reporting.StatusBlocked, []domain.Code{planner.CodeApprovalRequired}},
+		"stale":        {func(in *RestoreInput) { in.Approve = strings.Repeat("0", 64) }, reporting.StatusBlocked, []domain.Code{planner.CodeStale}},
+		"declined":     {func(in *RestoreInput) { in.Interactive, in.Confirm = true, func(planner.Plan) bool { return false } }, reporting.StatusBlocked, []domain.Code{planner.CodeApprovalRequired}},
+		"approved":     {func(in *RestoreInput) { in.Approve = dry.PlanID }, reporting.StatusPassed, nil},
+		"--json alone": {func(in *RestoreInput) { in.Interactive = false }, reporting.StatusBlocked, []domain.Code{planner.CodeApprovalRequired}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "restored")
+			status(t, e.restore(newTarget(), dir, c.mutate), c.want, c.codes...)
+			_, err := os.Lstat(dir)
+			if created := err == nil; created != (c.want == reporting.StatusPassed) {
+				t.Errorf("target created = %v", created)
+			}
+		})
+	}
+}
+
+func TestRestoreRefusesUsedTarget(t *testing.T) {
+	e := newEnv(t)
+	status(t, e.snapshot(false), reporting.StatusPassed)
+	approve := func(in *RestoreInput) { in.Interactive, in.Confirm = true, func(planner.Plan) bool { return true } }
+
+	full := t.TempDir()
+	if err := os.WriteFile(filepath.Join(full, "keep"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status(t, e.restore(newTarget(), full, approve), reporting.StatusBlocked, CodeTargetNotEmpty)
+
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Fatal(err)
+	}
+	status(t, e.restore(newTarget(), link, approve), reporting.StatusBlocked, CodeTargetNotEmpty)
+
+	// An empty directory is a valid target.
+	status(t, e.restore(newTarget(), t.TempDir(), approve), reporting.StatusPassed)
+}
+
+type failingDB struct {
+	*fake.Database
+	code domain.Code
+}
+
+func (f failingDB) Restore(context.Context, contracts.RestoreInput, contracts.ArtifactReader) (contracts.RestoreResult, error) {
+	return contracts.RestoreResult{}, &domain.Error{Code: f.code, Resource: "database:main", Message: "boom"}
+}
+
+func TestRestoreFailureStillCleansUp(t *testing.T) {
+	for _, tc := range []struct {
+		code     domain.Code
+		want     reporting.Status
+		resource reporting.ItemStatus
+	}{
+		{fake.CodeNotFound, reporting.StatusFailed, reporting.ItemFailed},
+		{CodeTargetNotEmpty, reporting.StatusBlocked, reporting.ItemBlocked},
+	} {
+		t.Run(string(tc.code), func(t *testing.T) {
+			e := newEnv(t)
+			status(t, e.snapshot(false), reporting.StatusPassed)
+			tg := newTarget()
+			dir := filepath.Join(t.TempDir(), "restored")
+			rep := e.restore(tg, dir, func(in *RestoreInput) {
+				in.Interactive, in.Confirm = true, func(planner.Plan) bool { return true }
+				in.Adapters = func(*manifest.Manifest, string) (*registry.Registry, error) {
+					return register(t, failingDB{tg.db, tc.code}, tg.runtime), nil
+				}
+			})
+			status(t, rep, tc.want, tc.code)
+			if tg.runtime.cleanups != 1 || rep.Cleanup != reporting.ItemPassed || len(rep.ManualActions) != 1 {
+				t.Errorf("cleanups %d, cleanup %s, manual actions %v", tg.runtime.cleanups, rep.Cleanup, rep.ManualActions)
+			}
+			i := slices.IndexFunc(rep.Resources, func(r reporting.ResourceResult) bool { return r.ID == "database:main" })
+			if i < 0 || rep.Resources[i].Status != tc.resource {
+				t.Errorf("resources = %+v", rep.Resources)
+			}
+		})
+	}
+}
+
+func TestVerify(t *testing.T) {
+	e := newEnv(t)
+	status(t, e.snapshot(false), reporting.StatusPassed)
+	other, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	verify := func(path string, id age.Identity, level reporting.Level) *reporting.Report {
+		return Verify(VerifyInput{Archive: path, Identities: []age.Identity{id}, Level: level,
+			StagingParent: t.TempDir(), Limits: archive.DefaultLimits()})
+	}
+	status(t, verify(e.output, other, reporting.LevelIntegrity), reporting.StatusFailed, archive.CodeDecryptFailed)
+	status(t, verify(e.output, e.identity, reporting.LevelBoot), reporting.StatusBlocked, CodeUnsupportedLevel)
+	status(t, verify(e.output+".missing", e.identity, reporting.LevelIntegrity), reporting.StatusFailed, CodeUnreadable)
+}
+
+func TestDiscoverPutsTheDatabaseInTheRuntime(t *testing.T) {
+	db := func() contracts.Adapter {
+		return fake.NewDatabase("db.fake", map[domain.ResourceID][]byte{"database:main": nil})
+	}
+	for name, tc := range map[string]struct {
+		runtime contracts.Adapter
+		want    []domain.ResourceID
+	}{
+		"independent runtime":          {fake.NewRuntime(nil), []domain.ResourceID{"runtime:app"}},
+		"runtime needing the database": {fake.NewRuntime(nil, "database:main"), nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := discover(context.Background(), register(t, db(), tc.runtime), t.TempDir(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(got, func(r domain.Resource) bool { return r.ID == "database:main" })
+			if i < 0 || !slices.Equal(got[i].DependsOn, tc.want) {
+				t.Errorf("resources = %+v", got)
+			}
+		})
+	}
+}
+
+func TestCodesAreDocumented(t *testing.T) {
+	b, err := os.ReadFile("../../docs/error-codes.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []domain.Code{CodeUnreadable, CodeTargetNotEmpty, CodeUnsupportedLevel} {
+		if !strings.Contains(string(b), "\n| `"+string(c)+"` |") {
+			t.Errorf("%s is not in docs/error-codes.md", c)
+		}
+	}
+}

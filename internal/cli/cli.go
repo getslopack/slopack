@@ -1,0 +1,284 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"filippo.io/age"
+
+	"github.com/getslopack/slopack/internal/application"
+	"github.com/getslopack/slopack/internal/archive"
+	"github.com/getslopack/slopack/internal/config"
+	"github.com/getslopack/slopack/internal/domain"
+	"github.com/getslopack/slopack/internal/manifest"
+	"github.com/getslopack/slopack/internal/planner"
+	"github.com/getslopack/slopack/internal/policy"
+	"github.com/getslopack/slopack/internal/registry"
+	"github.com/getslopack/slopack/internal/reporting"
+)
+
+const CodeUsage domain.Code = "input.usage"
+
+// Wiring builds adapters. It lives in cmd/slopack, the only package that
+// may import them.
+type Wiring interface {
+	// Snapshot returns the adapters for a project and the resources its config declares.
+	Snapshot(projectDir string, cfg *config.Config) (*registry.Registry, []domain.Resource, error)
+	// Restore returns the adapters for an archive's resources, restoring into target.
+	Restore(m *manifest.Manifest, target string) (*registry.Registry, error)
+}
+
+type IO struct {
+	Stdin          io.Reader
+	Stdout, Stderr io.Writer
+	// Interactive is set when stdin and stderr are a terminal.
+	Interactive bool
+	Redactor    *policy.Redactor
+}
+
+const usage = `usage:
+  slopack snapshot --output FILE.slopack (--recipient R | --recipients-file FILE)... [--project-dir DIR] [--dry-run] [--json]
+  slopack archive ...    same as snapshot
+  slopack restore ARCHIVE --target DIR --identity FILE [--dry-run] [--approve PLAN_ID] [--json]
+  slopack verify ARCHIVE --identity FILE [--level integrity] [--json]
+`
+
+// Run runs one command and returns its exit code.
+func Run(ctx context.Context, args []string, io IO, w Wiring, version string) int {
+	if len(args) == 0 {
+		_, _ = fmt.Fprint(io.Stderr, usage)
+		return reporting.ExitInput
+	}
+	var (
+		rep  *reporting.Report
+		json bool
+		err  error
+	)
+	switch args[0] {
+	case "snapshot", "archive":
+		rep, json, err = snapshot(ctx, args[1:], w, version)
+	case "restore":
+		rep, json, err = restore(ctx, args[1:], io, w)
+	case "verify":
+		rep, json, err = verify(args[1:])
+	case "version", "--version":
+		_, _ = fmt.Fprintln(io.Stdout, "slopack", version)
+		return reporting.ExitOK
+	case "help", "-h", "--help":
+		_, _ = fmt.Fprint(io.Stdout, usage)
+		return reporting.ExitOK
+	default:
+		err = usageError("unknown command %q", args[0])
+	}
+	if err != nil {
+		command := args[0]
+		if command == "archive" {
+			command = "snapshot"
+		}
+		rep = reporting.New(application.NewID(), command)
+		rep.Add(err)
+		// The flags may not have been parsed.
+		json = json || slices.Contains(args, "--json")
+	}
+	exit := rep.Finalize()
+	if json {
+		err = rep.WriteJSON(io.Stdout, io.Redactor)
+	} else {
+		err = rep.WriteText(io.Stdout, io.Redactor)
+	}
+	if err != nil {
+		return reporting.ExitFailed
+	}
+	return exit
+}
+
+func usageError(format string, args ...any) error {
+	return &domain.Error{Code: CodeUsage, Message: fmt.Sprintf(format, args...)}
+}
+
+// parse parses flags that may come before or after positional arguments.
+func parse(fs *flag.FlagSet, args []string) ([]string, error) {
+	fs.SetOutput(io.Discard)
+	var positional []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, usageError("%v", err)
+		}
+		args = fs.Args()
+		if len(args) == 0 {
+			return positional, nil
+		}
+		positional = append(positional, args[0])
+		args = args[1:]
+	}
+}
+
+type list []string
+
+func (l *list) String() string     { return strings.Join(*l, ",") }
+func (l *list) Set(v string) error { *l = append(*l, v); return nil }
+
+func snapshot(ctx context.Context, args []string, w Wiring, version string) (*reporting.Report, bool, error) {
+	fs := flag.NewFlagSet("snapshot", flag.ContinueOnError)
+	dir := fs.String("project-dir", ".", "")
+	output := fs.String("output", "", "")
+	dryRun := fs.Bool("dry-run", false, "")
+	json := fs.Bool("json", false, "")
+	var recipients, recipientFiles list
+	fs.Var(&recipients, "recipient", "")
+	fs.Var(&recipientFiles, "recipients-file", "")
+	positional, err := parse(fs, args)
+	switch {
+	case err != nil:
+		return nil, *json, err
+	case len(positional) > 0:
+		return nil, *json, usageError("snapshot takes no arguments, got %q", positional)
+	case *output == "":
+		return nil, *json, usageError("--output is required")
+	case filepath.Ext(*output) != ".slopack":
+		return nil, *json, usageError("--output must end in .slopack, so that the archive is never captured into itself")
+	}
+	var rs []age.Recipient
+	for _, r := range recipients {
+		parsed, err := archive.ParseRecipients(strings.NewReader(r))
+		if err != nil {
+			return nil, *json, err
+		}
+		rs = append(rs, parsed...)
+	}
+	for _, path := range recipientFiles {
+		parsed, err := readRecipients(path)
+		if err != nil {
+			return nil, *json, err
+		}
+		rs = append(rs, parsed...)
+	}
+	if len(rs) == 0 && !*dryRun {
+		return nil, *json, usageError("pass --recipient or --recipients-file; --passphrase is not available yet")
+	}
+
+	projectDir, err := filepath.Abs(*dir)
+	if err != nil {
+		return nil, *json, usageError("%v", err)
+	}
+	cfg, err := config.Load(projectDir)
+	if err != nil {
+		return nil, *json, err
+	}
+	reg, declared, err := w.Snapshot(projectDir, cfg)
+	if err != nil {
+		return nil, *json, err
+	}
+	name := filepath.Base(projectDir)
+	if cfg != nil {
+		name = cfg.Project
+	}
+	rep := application.Snapshot(ctx, application.SnapshotInput{
+		ProjectDir: projectDir, ProjectName: name, Output: *output, Recipients: rs,
+		Adapters: reg, Declared: declared, DryRun: *dryRun, Version: version,
+	})
+	return rep, *json, nil
+}
+
+func restore(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Report, bool, error) {
+	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
+	target := fs.String("target", "", "")
+	identity := fs.String("identity", "", "")
+	dryRun := fs.Bool("dry-run", false, "")
+	approve := fs.String("approve", "", "")
+	json := fs.Bool("json", false, "")
+	positional, err := parse(fs, args)
+	switch {
+	case err != nil:
+		return nil, *json, err
+	case len(positional) != 1:
+		return nil, *json, usageError("restore takes one archive")
+	case *target == "":
+		return nil, *json, usageError("--target is required")
+	}
+	ids, err := readIdentities(*identity)
+	if err != nil {
+		return nil, *json, err
+	}
+	abs, err := filepath.Abs(*target)
+	if err != nil {
+		return nil, *json, usageError("%v", err)
+	}
+	rep := application.Restore(ctx, application.RestoreInput{
+		Archive: positional[0], Identities: ids, Target: abs, Adapters: w.Restore,
+		DryRun: *dryRun, Approve: *approve, Interactive: io.Interactive,
+		Confirm: func(p planner.Plan) bool { return confirm(io, p) },
+		Limits:  archive.DefaultLimits(),
+	})
+	return rep, *json, nil
+}
+
+func verify(args []string) (*reporting.Report, bool, error) {
+	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
+	identity := fs.String("identity", "", "")
+	level := fs.String("level", string(reporting.LevelIntegrity), "")
+	json := fs.Bool("json", false, "")
+	positional, err := parse(fs, args)
+	switch {
+	case err != nil:
+		return nil, *json, err
+	case len(positional) != 1:
+		return nil, *json, usageError("verify takes one archive")
+	}
+	ids, err := readIdentities(*identity)
+	if err != nil {
+		return nil, *json, err
+	}
+	rep := application.Verify(application.VerifyInput{
+		Archive: positional[0], Identities: ids, Level: reporting.Level(*level), Limits: archive.DefaultLimits(),
+	})
+	return rep, *json, nil
+}
+
+func readRecipients(path string) ([]age.Recipient, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, &domain.Error{Code: application.CodeUnreadable, Message: fmt.Sprintf("cannot read recipients file: %v", err)}
+	}
+	defer func() { _ = f.Close() }()
+	return archive.ParseRecipients(f)
+}
+
+func readIdentities(path string) ([]age.Identity, error) {
+	if path == "" {
+		return nil, usageError("--identity is required; --passphrase is not available yet")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, &domain.Error{Code: application.CodeUnreadable, Message: fmt.Sprintf("cannot read identity file: %v", err)}
+	}
+	defer func() { _ = f.Close() }()
+	ids, err := age.ParseIdentities(f)
+	if err != nil {
+		// The parser's message may quote the file, which holds a private key.
+		return nil, usageError("%s is not an age identity file", path)
+	}
+	return ids, nil
+}
+
+// confirm shows the plan on stderr and asks on stdin.
+func confirm(io IO, p planner.Plan) bool {
+	_, _ = fmt.Fprintf(io.Stderr, "Plan %s (%s):\n", p.ID(), p.Operation)
+	for _, s := range p.Steps {
+		if s.Resource == "" {
+			continue
+		}
+		_, _ = fmt.Fprintf(io.Stderr, "  %s %s\n", s.Phase, s.Resource)
+	}
+	_, _ = fmt.Fprint(io.Stderr, "Proceed? [y/N] ")
+	line, _ := bufio.NewReader(io.Stdin).ReadString('\n')
+	answer := strings.ToLower(strings.TrimSpace(line))
+	return answer == "y" || answer == "yes"
+}

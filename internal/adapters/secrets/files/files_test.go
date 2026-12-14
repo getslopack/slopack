@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"testing"
 
 	"github.com/getslopack/slopack/internal/contracts"
@@ -140,4 +141,16 @@ func TestCodesAreDocumented(t *testing.T) {
 			t.Errorf("%s is not in docs/error-codes.md", c)
 		}
 	}
+}
+
+func TestPaths(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, ".env", "A=1", 0o600)
+	write(t, dir, "config/local.env", "B=2", 0o600)
+	got, err := adapter(t, dir, ".env", "config/local.env").Paths()
+	if err != nil || !slices.Equal(got, []string{".env", filepath.Join("config", "local.env")}) {
+		t.Errorf("Paths() = %q, %v", got, err)
+	}
+	_, err = adapter(t, dir, "missing.env").Paths()
+	code(t, err, CodeMissingFile)
 }

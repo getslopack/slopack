@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -18,20 +19,35 @@ import (
 	"github.com/getslopack/slopack/internal/contracts"
 	"github.com/getslopack/slopack/internal/contracts/contracttest"
 	"github.com/getslopack/slopack/internal/domain"
+	"github.com/getslopack/slopack/internal/manifest"
 	"github.com/getslopack/slopack/internal/platform"
 	"github.com/getslopack/slopack/internal/policy"
 )
 
-// recorder stands in for docker: it records commands and prints a config.
-type recorder struct{ cmds []platform.Command }
+// recorder stands in for docker: it records commands, prints a config, and
+// lists the objects in existing, keyed by the first argument.
+type recorder struct {
+	cmds     []platform.Command
+	name     string
+	existing map[string]string
+}
 
 func (r *recorder) Run(ctx context.Context, c platform.Command) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	r.cmds = append(r.cmds, c)
-	if c.Stdout != nil && slices.Contains(c.Args, "config") {
-		_, _ = io.WriteString(c.Stdout, `{"services":{"db":{}}}`)
+	if c.Stdout == nil {
+		return nil
+	}
+	if slices.Contains(c.Args, "config") {
+		name := r.name
+		if name == "" {
+			name = "restored"
+		}
+		_, _ = fmt.Fprintf(c.Stdout, `{"name":%q,"services":{"db":{}}}`, name)
+	} else {
+		_, _ = io.WriteString(c.Stdout, r.existing[c.Args[0]])
 	}
 	return nil
 }
@@ -136,6 +152,68 @@ func TestCommands(t *testing.T) {
 	}
 }
 
+func TestPrepareRuntime(t *testing.T) {
+	ctx := context.Background()
+	dir := project(t, "compose.yaml")
+	c, rec := newCompose(t, Options{ProjectDir: dir})
+	if err := c.PrepareRuntime(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, cmd := range rec.cmds[1:] {
+		got = append(got, strings.Join(cmd.Args, " "))
+	}
+	label := " --quiet --filter label=com.docker.compose.project=restored"
+	want := []string{"ps --all" + label, "volume ls" + label, "network ls" + label}
+	if !slices.Equal(got, want) {
+		t.Errorf("checks = %q\nwant %q", got, want)
+	}
+
+	for _, kind := range []string{"ps", "volume", "network"} {
+		c, rec := newCompose(t, Options{ProjectDir: dir})
+		rec.existing = map[string]string{kind: "abc123\n"}
+		code(t, c.PrepareRuntime(ctx), CodeProjectExists)
+		n := len(rec.cmds)
+		if err := c.Cleanup(ctx, contracts.CleanupInput{}); err != nil || len(rec.cmds) != n {
+			t.Errorf("cleanup of another project's name ran %q, %v", rec.cmds[n:], err)
+		}
+	}
+	c, rec = newCompose(t, Options{ProjectDir: dir})
+	rec.name = "x --filter y"
+	code(t, c.PrepareRuntime(ctx), CodeInvalidArgument)
+}
+
+func TestRestoreUsesCapturedFiles(t *testing.T) {
+	ctx := context.Background()
+	src := project(t, "compose.yaml", "compose.prod.yaml")
+	c, _ := newCompose(t, Options{ProjectDir: src, Files: []string{"compose.yaml", "compose.prod.yaml"}, ProjectName: "orig"})
+	res, err := c.Capture(ctx, contracts.CaptureInput{}, &memory{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta manifest.Metadata
+	if err := meta.Set(res.Metadata); err != nil {
+		t.Fatal(err)
+	}
+	dst := project(t, "compose.yaml", "compose.prod.yaml")
+	rec := &recorder{}
+	r, err := ForRestore(dst, rec, meta.Decode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.PrepareRuntime(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Cleanup(ctx, contracts.CleanupInput{}); err != nil {
+		t.Fatal(err)
+	}
+	want := "compose --project-directory " + dst + " -f " + filepath.Join(dst, "compose.yaml") +
+		" -f " + filepath.Join(dst, "compose.prod.yaml") + " stop"
+	if got := strings.Join(rec.cmds[len(rec.cmds)-1].Args, " "); got != want {
+		t.Errorf("cleanup ran %s\nwant %s", got, want)
+	}
+}
+
 func TestRejectsUnsafeInput(t *testing.T) {
 	dir := project(t, "compose.yaml")
 	c, rec := newCompose(t, Options{ProjectDir: dir})
@@ -161,7 +239,7 @@ func TestCodesAreDocumented(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []domain.Code{CodeAmbiguousFiles, CodeInvalidArgument} {
+	for _, c := range []domain.Code{CodeAmbiguousFiles, CodeInvalidArgument, CodeProjectExists} {
 		if !regexp.MustCompile("(?m)^\\| `" + regexp.QuoteMeta(string(c)) + "` \\|").Match(b) {
 			t.Errorf("%s is not in docs/error-codes.md", c)
 		}

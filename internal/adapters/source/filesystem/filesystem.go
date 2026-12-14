@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/getslopack/slopack/internal/contracts"
@@ -34,6 +35,9 @@ type Options struct {
 	// matches a name at any depth; one with a slash matches the path from
 	// the project root. Syntax is that of path.Match.
 	Exclude []string
+	// Skip are exact paths, relative to ProjectDir, that other resources
+	// capture, such as secret files.
+	Skip []string
 }
 
 type Filesystem struct {
@@ -44,6 +48,11 @@ func New(opt Options) (*Filesystem, error) {
 	for _, p := range opt.Exclude {
 		if _, err := path.Match(p, ""); err != nil || p == "" || strings.HasPrefix(p, "/") {
 			return nil, invalid("exclude pattern %q is not valid", p)
+		}
+	}
+	for _, p := range opt.Skip {
+		if !filepath.IsLocal(p) || filepath.Clean(p) != p {
+			return nil, invalid("skipped path %q must be a clean path inside the project", p)
 		}
 	}
 	opt.Exclude = append(append([]string(nil), defaultExclude...), opt.Exclude...)
@@ -75,6 +84,9 @@ func (f *Filesystem) Discover(ctx context.Context, _ contracts.DiscoveryInput) (
 }
 
 func (f *Filesystem) excluded(rel string) bool {
+	if slices.Contains(f.opt.Skip, rel) {
+		return true
+	}
 	slashed := filepath.ToSlash(rel)
 	for _, p := range f.opt.Exclude {
 		target := path.Base(slashed)

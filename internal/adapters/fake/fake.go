@@ -202,6 +202,8 @@ func (r *Runtime) Execs() []string {
 	return slices.Clone(r.execs)
 }
 
+func (r *Runtime) PrepareRuntime(ctx context.Context) error { return ctx.Err() }
+
 func (r *Runtime) StartServices(ctx context.Context, _ ...string) error {
 	if err := ctx.Err(); err != nil {
 		return err

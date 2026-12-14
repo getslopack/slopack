@@ -2,6 +2,7 @@ package registry
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -25,7 +26,7 @@ var phaseContracts = map[domain.Phase]func(contracts.Adapter) bool{
 	domain.PhaseQuiesce:        implements[contracts.Quiescer],
 	domain.PhaseResume:         implements[contracts.Quiescer],
 	domain.PhaseCapture:        implements[contracts.Capturer],
-	domain.PhasePrepareRuntime: implements[contracts.RuntimeController],
+	domain.PhasePrepareRuntime: implements[contracts.RuntimePreparer],
 	domain.PhaseImportData:     implements[contracts.Restorer],
 	domain.PhaseStartApp:       implements[contracts.RuntimeController],
 	domain.PhaseCheck:          implements[contracts.Verifier],
@@ -71,6 +72,15 @@ func (r *Registry) Register(a contracts.Adapter) error {
 	}
 	r.byID[d.ID] = a
 	return nil
+}
+
+// Adapters returns the registered adapters ordered by ID.
+func (r *Registry) Adapters() []contracts.Adapter {
+	out := make([]contracts.Adapter, 0, len(r.byID))
+	for _, id := range slices.Sorted(maps.Keys(r.byID)) {
+		out = append(out, r.byID[id])
+	}
+	return out
 }
 
 // ForResource returns the adapter named by the resource and checks that it handles its kind.

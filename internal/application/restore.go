@@ -1,0 +1,227 @@
+package application
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"time"
+
+	"filippo.io/age"
+
+	"github.com/getslopack/slopack/internal/archive"
+	"github.com/getslopack/slopack/internal/contracts"
+	"github.com/getslopack/slopack/internal/domain"
+	"github.com/getslopack/slopack/internal/manifest"
+	"github.com/getslopack/slopack/internal/planner"
+	"github.com/getslopack/slopack/internal/registry"
+	"github.com/getslopack/slopack/internal/reporting"
+)
+
+type RestoreInput struct {
+	Archive    string
+	Identities []age.Identity
+	// Target is a new or empty directory.
+	Target string
+	// Adapters returns the adapters for the archive's resources, set up to
+	// restore into target.
+	Adapters func(m *manifest.Manifest, target string) (*registry.Registry, error)
+	DryRun   bool
+	// Approve is the plan_id approved with --approve.
+	Approve     string
+	Interactive bool
+	// Confirm asks the user to confirm the plan. It is called only when
+	// Interactive is set and Approve is empty.
+	Confirm       func(planner.Plan) bool
+	StagingParent string
+	Limits        archive.Limits
+}
+
+// Restore restores an archive into a new directory. Services started to
+// import data are stopped at the end; the application is not started.
+func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
+	start := time.Now()
+	rep := reporting.New(NewID(), "restore")
+	defer finish(rep, start)
+
+	if err := checkTarget(in.Target); err != nil {
+		rep.Add(err)
+		return rep
+	}
+	x, err := extract(in.Archive, in.Identities, in.StagingParent, in.Limits)
+	if err != nil {
+		rep.Add(err)
+		return rep
+	}
+	defer func() { _ = x.Remove() }()
+	m := x.Manifest
+	rep.SnapshotID = m.SnapshotID
+
+	reg, err := in.Adapters(m, in.Target)
+	if err != nil {
+		rep.Add(err)
+		return rep
+	}
+	g, err := graphOf(m)
+	if err != nil {
+		rep.Add(err)
+		return rep
+	}
+	plan, err := planner.Build(planner.Input{Operation: planner.Restore, Graph: g, Adapters: reg})
+	if err != nil {
+		rep.Add(err)
+		return rep
+	}
+	addPlan(rep, plan)
+	if !plan.Executable() || in.DryRun {
+		return rep
+	}
+	approval, err := planner.Approve(plan, in.Approve, in.Interactive)
+	if err != nil {
+		rep.Add(err)
+		return rep
+	}
+	if approval == planner.Prompt && !in.Confirm(plan) {
+		rep.Add(&domain.Error{Code: planner.CodeApprovalRequired, Message: "the plan was not confirmed"})
+		return rep
+	}
+
+	// The target is checked again: time passed while the archive was read.
+	if err := checkTarget(in.Target); err != nil {
+		rep.Add(err)
+		return rep
+	}
+	if err := os.MkdirAll(in.Target, 0o755); err != nil {
+		rep.Add(err)
+		return rep
+	}
+	lock, j, err := begin(in.Target, rep.OperationID, rep.Command)
+	if err != nil {
+		rep.Add(err)
+		return rep
+	}
+	defer func() { _ = lock.Release() }()
+	defer func() { _ = j.Finish() }()
+
+	resources := map[domain.ResourceID]manifest.Resource{}
+	for _, r := range m.Resources {
+		resources[r.ID] = r
+	}
+	var cleanups []planner.Step
+	failed := false
+	for _, s := range plan.Steps {
+		if s.Phase == domain.PhaseCleanup {
+			cleanups = append(cleanups, s)
+			continue
+		}
+		if failed {
+			continue
+		}
+		err := restoreStep(ctx, reg, g, x.Dir, resources, s)
+		if rerr := record(j, s, err); err == nil {
+			err = rerr
+		}
+		if err != nil {
+			failed = true
+			blockers := len(rep.Blockers)
+			rep.Add(err)
+			if s.Resource != "" {
+				status := reporting.ItemFailed
+				if len(rep.Blockers) > blockers {
+					status = reporting.ItemBlocked
+				}
+				rep.Resources = append(rep.Resources, reporting.ResourceResult{ID: s.Resource, Status: status})
+			}
+			rep.ManualActions = append(rep.ManualActions, reporting.ManualAction{Message: fmt.Sprintf(
+				"%s holds a partial restore; remove it, and anything the report says was created, before restoring again", in.Target)})
+			continue
+		}
+		if s.Phase == domain.PhaseImportData {
+			rep.Resources = append(rep.Resources, reporting.ResourceResult{ID: s.Resource, Status: reporting.ItemPassed})
+		}
+	}
+
+	rep.Cleanup = reporting.ItemNotApplicable
+	if len(cleanups) > 0 {
+		rep.Cleanup = reporting.ItemPassed
+	}
+	// Cleanup runs even if the operation was canceled.
+	cctx := context.WithoutCancel(ctx)
+	for _, s := range cleanups {
+		err := cleanup(cctx, reg, g, s.Resource)
+		if rerr := record(j, s, err); err == nil {
+			err = rerr
+		}
+		if err != nil {
+			rep.Cleanup = reporting.ItemFailed
+			rep.Add(err)
+		}
+	}
+	return rep
+}
+
+func restoreStep(ctx context.Context, reg *registry.Registry, g *domain.Graph, staging string, resources map[domain.ResourceID]manifest.Resource, s planner.Step) error {
+	switch s.Phase {
+	case domain.PhaseExtract:
+		return nil
+	case domain.PhaseImportData:
+		r, a, err := adapterFor(reg, g, s.Resource)
+		if err != nil {
+			return err
+		}
+		mr := resources[s.Resource]
+		_, err = a.(contracts.Restorer).Restore(ctx, contracts.RestoreInput{
+			Resource: r, Runtime: runtimeFor(r, g, reg), DecodeMetadata: mr.AdapterMetadata.Decode,
+		}, stagedArtifacts(staging, mr))
+		return err
+	case domain.PhasePrepareRuntime:
+		_, a, err := adapterFor(reg, g, s.Resource)
+		if err != nil {
+			return err
+		}
+		return a.(contracts.RuntimePreparer).PrepareRuntime(ctx)
+	}
+	return fmt.Errorf("%s: %w", s.Phase, errUnexpectedPhase)
+}
+
+func cleanup(ctx context.Context, reg *registry.Registry, g *domain.Graph, id domain.ResourceID) error {
+	r, a, err := adapterFor(reg, g, id)
+	if err != nil {
+		return err
+	}
+	return a.(contracts.Cleaner).Cleanup(ctx, contracts.CleanupInput{Resource: r})
+}
+
+// checkTarget accepts a missing directory or an empty one. A symbolic link
+// is refused even if it points to an empty directory.
+func checkTarget(dir string) error {
+	info, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return &domain.Error{Code: CodeTargetNotEmpty, Message: fmt.Sprintf("target %s exists and is not a directory", dir)}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	if len(entries) > 0 {
+		return &domain.Error{Code: CodeTargetNotEmpty, Message: fmt.Sprintf("target %s is not empty; restore never merges into an existing directory", dir)}
+	}
+	return nil
+}
+
+// extract checks the archive (L1) and unpacks it into a private staging directory.
+func extract(path string, ids []age.Identity, stagingParent string, lim archive.Limits) (*archive.Extracted, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, unreadable("archive", path, err)
+	}
+	defer func() { _ = f.Close() }()
+	return archive.Extract(f, ids, stagingParent, lim)
+}

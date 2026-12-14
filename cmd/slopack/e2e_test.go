@@ -1,0 +1,203 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"filippo.io/age"
+
+	"github.com/getslopack/slopack/internal/cli"
+	"github.com/getslopack/slopack/internal/platform"
+	"github.com/getslopack/slopack/internal/policy"
+	"github.com/getslopack/slopack/internal/reporting"
+)
+
+const fixture = "../../tests/fixtures/compose-postgres"
+
+type result struct {
+	exit   int
+	report struct {
+		Status     string `json:"status"`
+		PlanID     string `json:"plan_id"`
+		SnapshotID string `json:"snapshot_id"`
+		Blockers   []struct {
+			Code string `json:"code"`
+		} `json:"blockers"`
+	}
+	raw string
+}
+
+func slopack(t *testing.T, args ...string) result {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	r := result{exit: run(context.Background(), append(args, "--json"), cli.IO{
+		Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut,
+	})}
+	r.raw = out.String()
+	if err := json.Unmarshal(out.Bytes(), &r.report); err != nil {
+		t.Fatalf("slopack %v printed %q: %v", args, r.raw, err)
+	}
+	return r
+}
+
+func unique(t *testing.T, prefix string) string {
+	t.Helper()
+	b := make([]byte, 4)
+	_, _ = rand.Read(b)
+	return filepath.Join(t.TempDir(), prefix+hex.EncodeToString(b))
+}
+
+// copyFixture copies the fixture to dir and creates .env, as a user would.
+func copyFixture(t *testing.T, dir string) {
+	t.Helper()
+	err := filepath.WalkDir(fixture, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(fixture, p)
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return os.MkdirAll(filepath.Join(dir, rel), info.Mode().Perm())
+		}
+		if rel == ".env" {
+			return nil
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dir, rel), b, info.Mode().Perm())
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, ".env.example"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".env"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// dockerCompose runs docker compose in dir under its default project name, as a
+// user would.
+func dockerCompose(t *testing.T, dir string, stdin string, args ...string) string {
+	t.Helper()
+	var out bytes.Buffer
+	cmd := platform.Command{Path: "docker", Args: append([]string{"compose", "--project-directory", dir}, args...), Stdout: &out}
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	if err := (platform.Exec{Redactor: &policy.Redactor{}}).Run(context.Background(), cmd); err != nil {
+		t.Fatalf("docker compose %v: %v", args, err)
+	}
+	return strings.TrimSpace(out.String())
+}
+
+func down(t *testing.T, dir string) {
+	t.Cleanup(func() {
+		_ = (platform.Exec{Redactor: &policy.Redactor{}}).Run(context.Background(), platform.Command{
+			Path: "docker", Args: []string{"compose", "--project-directory", dir, "down", "--volumes", "--timeout", "0"}})
+	})
+}
+
+// TestEndToEnd snapshots the Compose + PostgreSQL fixture, verifies the
+// archive, restores it into a new directory, and starts the restored project
+// by hand. It needs the postgres:17-alpine image and SLOPACK_DOCKER_TESTS=1.
+func TestEndToEnd(t *testing.T) {
+	if os.Getenv("SLOPACK_DOCKER_TESTS") != "1" {
+		t.Skip("set SLOPACK_DOCKER_TESTS=1 to run against Docker")
+	}
+	src := unique(t, "slopack-e2e-")
+	copyFixture(t, src)
+	down(t, src)
+	dockerCompose(t, src, "", "up", "--detach", "--wait", "db")
+	seed, err := os.ReadFile(filepath.Join(src, "seed.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dockerCompose(t, src, string(seed), "exec", "-T", "db", "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "app", "-d", "app", "-f", "-")
+	dockerCompose(t, src, "", "up", "--detach", "--wait")
+
+	keys := t.TempDir()
+	id, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, recipients := filepath.Join(keys, "key.txt"), filepath.Join(keys, "recipients.txt")
+	if err := os.WriteFile(identity, []byte(id.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recipients, []byte(id.Recipient().String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archivePath := filepath.Join(t.TempDir(), "app.slopack")
+
+	snap := slopack(t, "snapshot", "--project-dir", src, "--output", archivePath, "--recipients-file", recipients)
+	if snap.exit != reporting.ExitOK || snap.report.SnapshotID == "" {
+		t.Fatalf("snapshot exit %d: %s", snap.exit, snap.raw)
+	}
+	if v := slopack(t, "verify", archivePath, "--identity", identity); v.exit != reporting.ExitOK || v.report.SnapshotID != snap.report.SnapshotID {
+		t.Fatalf("verify exit %d: %s", v.exit, v.raw)
+	}
+
+	dst := unique(t, "slopack-e2e-restored-")
+	down(t, dst)
+	if r := slopack(t, "restore", archivePath, "--target", dst, "--identity", identity); r.exit != reporting.ExitBlocked {
+		t.Fatalf("restore without approval exit %d: %s", r.exit, r.raw)
+	}
+	dry := slopack(t, "restore", archivePath, "--target", dst, "--identity", identity, "--dry-run")
+	if dry.exit != reporting.ExitOK || dry.report.PlanID == "" {
+		t.Fatalf("dry run exit %d: %s", dry.exit, dry.raw)
+	}
+	if _, err := os.Lstat(dst); err == nil {
+		t.Fatal("the dry run created the target")
+	}
+	r := slopack(t, "restore", archivePath, "--target", dst, "--identity", identity, "--approve", dry.report.PlanID)
+	if r.exit != reporting.ExitOK {
+		t.Fatalf("restore exit %d: %s", r.exit, r.raw)
+	}
+
+	for name, mode := range map[string]fs.FileMode{".env": 0o600, "scripts/seed.sh": 0o755, "compose.yaml": 0o644, ".slopack.yaml": 0o644} {
+		info, err := os.Stat(filepath.Join(dst, name))
+		if err != nil || info.Mode().Perm() != mode {
+			t.Errorf("%s: %v, %v; want mode %v", name, info, err, mode)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dst, ".slopack", "operation.jsonl")); err == nil {
+		t.Error("the journal was left behind")
+	}
+	if running := dockerCompose(t, dst, "", "ps", "--status", "running", "--quiet"); running != "" {
+		t.Errorf("restore left services running: %s", running)
+	}
+
+	// Started by hand, the restored project sees the restored data.
+	dockerCompose(t, dst, "", "up", "--detach", "--wait")
+	names := dockerCompose(t, dst, "", "exec", "-T", "db", "psql", "-U", "app", "-d", "app", "-tAc", "select string_agg(name, ',' order by id) from items")
+	if names != "tea,café,чай" {
+		t.Errorf("restored rows = %q", names)
+	}
+
+	// A target named like the source would share its Compose project.
+	clash := filepath.Join(t.TempDir(), filepath.Base(src))
+	dry = slopack(t, "restore", archivePath, "--target", clash, "--identity", identity, "--dry-run")
+	c := slopack(t, "restore", archivePath, "--target", clash, "--identity", identity, "--approve", dry.report.PlanID)
+	if c.exit != reporting.ExitBlocked || len(c.report.Blockers) != 1 || c.report.Blockers[0].Code != "compose.project_exists" {
+		t.Fatalf("restore over the source project exit %d: %s", c.exit, c.raw)
+	}
+	if got := dockerCompose(t, src, "", "exec", "-T", "db", "psql", "-U", "app", "-d", "app", "-tAc", "select count(*) from items"); got != "3" {
+		t.Errorf("the source database changed: %q rows", got)
+	}
+}

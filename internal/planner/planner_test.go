@@ -89,7 +89,7 @@ func TestSnapshotQuiescesDependentsFirst(t *testing.T) {
 	l := runtimeAndDBAdapters(t)
 	l["runtime.worker"] = l["runtime.fake"]
 	rs := append(runtimeAndDB(), resource("runtime:worker", domain.KindRuntime, "runtime.worker", true, "runtime:app"))
-	plan, err := Build(Input{Operation: Snapshot, Graph: graph(t, rs...), Adapters: l})
+	plan, err := Build(Input{Operation: Snapshot, Graph: graph(t, rs...), Adapters: l, Quiesce: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,6 +103,39 @@ func TestSnapshotQuiescesDependentsFirst(t *testing.T) {
 		{Phase: domain.PhaseResume, Resource: "runtime:app"},
 		{Phase: domain.PhaseResume, Resource: "runtime:worker"},
 		{Phase: domain.PhasePack},
+	}
+	if !slices.Equal(plan.Steps, want) {
+		t.Fatalf("steps = %v\nwant %v", plan.Steps, want)
+	}
+
+	live, err := Build(Input{Operation: Snapshot, Graph: graph(t, rs...), Adapters: l})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(live.Steps, func(s Step) bool { return s.Phase == domain.PhaseQuiesce || s.Phase == domain.PhaseResume }) {
+		t.Fatalf("a live snapshot quiesces: %v", live.Steps)
+	}
+}
+
+// The runtime reads its configuration from the restored source, so files come
+// back before the runtime is prepared and data is imported after.
+func TestRestoreRestoresFilesBeforeRuntime(t *testing.T) {
+	l := runtimeAndDBAdapters(t)
+	l["source.fake"] = adapter(t, "source.fake", []domain.Phase{domain.PhaseCapture, domain.PhaseImportData})
+	rs := append(runtimeAndDB(),
+		resource("source:worktree", domain.KindSource, "source.fake", true),
+		resource("secrets:main", domain.KindSecrets, "source.fake", true))
+	plan, err := Build(Input{Operation: Restore, Graph: graph(t, rs...), Adapters: l})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Step{
+		{Phase: domain.PhaseExtract},
+		{Phase: domain.PhaseImportData, Resource: "secrets:main"},
+		{Phase: domain.PhaseImportData, Resource: "source:worktree"},
+		{Phase: domain.PhasePrepareRuntime, Resource: "runtime:app"},
+		{Phase: domain.PhaseImportData, Resource: "database:main"},
+		{Phase: domain.PhaseCleanup, Resource: "runtime:app"},
 	}
 	if !slices.Equal(plan.Steps, want) {
 		t.Fatalf("steps = %v\nwant %v", plan.Steps, want)
@@ -188,9 +221,10 @@ func TestRequiredFeature(t *testing.T) {
 func TestInvalidInput(t *testing.T) {
 	g := graph(t)
 	for name, in := range map[string]Input{
-		"no graph":          {Operation: Snapshot, Adapters: lookup{}},
-		"unknown operation": {Operation: "deploy", Graph: g, Adapters: lookup{}},
-		"start on snapshot": {Operation: Snapshot, Graph: g, Adapters: lookup{}, Start: true},
+		"no graph":           {Operation: Snapshot, Adapters: lookup{}},
+		"unknown operation":  {Operation: "deploy", Graph: g, Adapters: lookup{}},
+		"start on snapshot":  {Operation: Snapshot, Graph: g, Adapters: lookup{}, Start: true},
+		"quiesce on restore": {Operation: Restore, Graph: g, Adapters: lookup{}, Quiesce: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := Build(in); err == nil {

@@ -250,6 +250,22 @@ func TestNeverOverwrites(t *testing.T) {
 	}
 }
 
+func TestCloseChecksTheFileWritten(t *testing.T) {
+	dir := t.TempDir()
+	w, err := Create(filepath.Join(dir, "app.slopack"), []age.Recipient{newIdentity(t).Recipient()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Bytes that reach the file but not the writer, as a faulty disk would.
+	if _, err := w.f.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	code(t, w.Close(baseManifest()), CodeCorrupt)
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Error("a corrupt archive was published or left behind")
+	}
+}
+
 func TestCloseRequiresExactManifest(t *testing.T) {
 	dir := t.TempDir()
 	w, err := Create(filepath.Join(dir, "app.slopack"), []age.Recipient{newIdentity(t).Recipient()})

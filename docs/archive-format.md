@@ -50,11 +50,15 @@ Every file in the archive other than the manifest is an **artifact** with a path
 
 Parts let slopack write a stream of unknown length, such as a database dump, while holding at most one part in memory, without first writing it to disk unencrypted. Tar needs each entry's size before its content.
 
-The manifest lists every artifact with its path, total size, and SHA-256 over the joined content: `files` for artifacts outside `resources/`, and each resource's `artifacts` for its own namespace `resources/<namespace>/`. A namespace belongs to one resource.
+The manifest lists every artifact with its path, total size, and SHA-256 over the joined content: `files` for artifacts outside `resources/`, and each resource's `artifacts` for its own namespace `resources/<namespace>/`. A namespace belongs to one resource. It is the resource ID with `:` replaced by `-`, for example `resources/database-main/` for `database:main`.
+
+`RESTORE.md` is plain Markdown for a person who has the archive and nothing else: the resources it holds and the commands to verify and restore it. It never contains secret values.
 
 ### Writing
 
 The archive is written to a temporary file in the target directory, synced, and published with a hard link, which fails if the target exists. An existing archive is never replaced. On any error the temporary file is removed.
+
+The writer cannot decrypt what it wrote, since it holds only recipients. Before publishing, it reads the synced file back and compares its SHA-256 with the hash of the ciphertext it produced, so a disk or filesystem that changed the bytes leaves no archive (`archive.corrupt`).
 
 Go's `archive/tar` reader returns `../` paths, absolute paths, links to host paths, devices, and duplicate names without error. slopack validates every header itself before writing anything.
 

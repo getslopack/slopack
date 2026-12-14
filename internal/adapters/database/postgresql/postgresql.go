@@ -58,6 +58,16 @@ func New(opt Options) (*PostgreSQL, error) {
 	return &PostgreSQL{opt: opt}, nil
 }
 
+// ForRestore returns the adapter configured as it was at capture, from the
+// resource's adapter metadata.
+func ForRestore(decodeMetadata func(v any) error) (*PostgreSQL, error) {
+	var meta Metadata
+	if err := decodeMetadata(&meta); err != nil {
+		return nil, invalid("", "adapter metadata: %v", err)
+	}
+	return New(Options{Service: meta.Service, Database: meta.Database, User: meta.User})
+}
+
 func invalid(id domain.ResourceID, format string, args ...any) error {
 	return &domain.Error{Code: CodeInvalidArgument, Resource: id, Message: fmt.Sprintf(format, args...)}
 }
@@ -75,7 +85,10 @@ func (p *PostgreSQL) Descriptor() contracts.AdapterDescriptor {
 
 // Metadata is the adapter_metadata of payload version 1.
 type Metadata struct {
+	// Service, Database and User configure the adapter at restore.
+	Service          string `yaml:"service"`
 	Database         string `yaml:"database"`
+	User             string `yaml:"user"`
 	ServerVersionNum int    `yaml:"server_version_num"`
 	Encoding         string `yaml:"encoding"`
 	Collate          string `yaml:"collate"`
@@ -120,7 +133,7 @@ func (p *PostgreSQL) Capture(ctx context.Context, in contracts.CaptureInput, out
 	if err != nil {
 		return contracts.CaptureResult{}, &domain.Error{Code: CodeInvalidArgument, Resource: id, Message: err.Error()}
 	}
-	meta.Database, meta.DumpFormat = p.opt.Database, "custom"
+	meta.Service, meta.Database, meta.User, meta.DumpFormat = p.opt.Service, p.opt.Database, p.opt.User, "custom"
 
 	w, err := out.Create(dumpName, true)
 	if err != nil {
@@ -212,13 +225,19 @@ func (p *PostgreSQL) Restore(ctx context.Context, in contracts.RestoreInput, art
 		return contracts.RestoreResult{}, invalid(id, "the dump is missing: %v", err)
 	}
 	defer func() { _ = dump.Close() }()
+	if in.Runtime == nil {
+		return contracts.RestoreResult{}, invalid(id, "the database needs a runtime to run in")
+	}
+	if err := in.Runtime.StartServices(ctx, p.opt.Service); err != nil {
+		return contracts.RestoreResult{}, err
+	}
 
-	exists, err := p.query(ctx, in.Exec, id, "postgres", existsSQL, "name="+p.opt.Database)
+	exists, err := p.query(ctx, in.Runtime, id, "postgres", existsSQL, "name="+p.opt.Database)
 	if err != nil {
 		return contracts.RestoreResult{}, err
 	}
 	if exists == "1" {
-		n, err := p.query(ctx, in.Exec, id, p.opt.Database, relationsSQL)
+		n, err := p.query(ctx, in.Runtime, id, p.opt.Database, relationsSQL)
 		if err != nil {
 			return contracts.RestoreResult{}, err
 		}
@@ -226,11 +245,11 @@ func (p *PostgreSQL) Restore(ctx context.Context, in contracts.RestoreInput, art
 			return contracts.RestoreResult{}, &domain.Error{Code: CodeTargetNotEmpty, Resource: id,
 				Message: fmt.Sprintf("database %s already holds %s relations; restore needs an empty database", p.opt.Database, n)}
 		}
-	} else if err := p.create(ctx, in.Exec, id, meta); err != nil {
+	} else if err := p.create(ctx, in.Runtime, id, meta); err != nil {
 		return contracts.RestoreResult{}, err
 	}
 
-	err = p.exec(ctx, in.Exec, id, contracts.ServiceCommand{
+	err = p.exec(ctx, in.Runtime, id, contracts.ServiceCommand{
 		Args: []string{"pg_restore", "--exit-on-error", "--single-transaction", "--no-password",
 			"-U", p.opt.User, "-d", p.opt.Database},
 		Stdin: dump,

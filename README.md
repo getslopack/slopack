@@ -4,7 +4,7 @@ Git saves your code. slopack saves your entire project.
 
 slopack is a local-first CLI for portable, encrypted, verifiable snapshots of a software project: source, data, configuration, secrets, and the execution environment, with an explicit report of what can and cannot be restored.
 
-**Status:** bootstrap. The `slopack` command is a stub. `inspect`, `snapshot`, `verify`, and `restore` are not implemented. Documents in [docs/](docs/) describe planned contracts, not the current binary.
+**Status:** early development. `snapshot`, `verify --level integrity`, and `restore` work for a Docker Compose project with one PostgreSQL database, files, and secret files. `inspect`, passphrases, and starting the restored application are not implemented. Some documents in [docs/](docs/) describe planned contracts.
 
 ## Module
 
@@ -14,7 +14,7 @@ Releases are not published yet. Build from a checkout.
 
 ## Requirements
 
-Go 1.27 or newer. Docker is not required to build or test this stub.
+Go 1.27 or newer to build. Docker with Compose v2 to snapshot and restore a project, and [age](https://github.com/FiloSottile/age) v1.3 or newer to create keys.
 
 ## Build
 
@@ -23,10 +23,41 @@ go build -o slopack ./cmd/slopack
 ./slopack
 ```
 
+## Use
+
+Archives are encrypted to post-quantum age recipients. Keep the identity file outside the project:
+
+```bash
+age-keygen -pq -o ~/keys/app.agekey
+age-keygen -y ~/keys/app.agekey > ~/keys/app.recipients
+```
+
+With the project's services running:
+
+```bash
+slopack snapshot --project-dir . --output ../app.slopack --recipients-file ~/keys/app.recipients
+slopack verify ../app.slopack --identity ~/keys/app.agekey
+```
+
+Restore into a missing or empty directory. Without a terminal, a restore runs only with `--approve` and the `plan_id` of a dry run, so that an agent approves exactly the plan it was shown:
+
+```bash
+slopack restore ../app.slopack --target ../app-restored --identity ~/keys/app.agekey --dry-run --json
+slopack restore ../app.slopack --target ../app-restored --identity ~/keys/app.agekey --approve <plan_id>
+cd ../app-restored && docker compose up --detach
+```
+
+The Compose project name of the restore comes from the target directory's name, or from `name:` in the compose file. Restore refuses a name Docker already uses, so restore next to the original under another directory name.
+
+`.slopack.yaml` configures the project; see [docs/config.md](docs/config.md). slopack keeps its lock and operation journal in `.slopack/` in the project and never puts it in an archive. Add `.slopack/` to the project's `.gitignore`.
+
+Every command prints a report, or JSON with `--json`, and exits with 0 (passed), 1 (failed), 2 (bad input), 3 (blocked, nothing changed), or 4 (partial). See [docs/error-codes.md](docs/error-codes.md).
+
 ## Test
 
 ```bash
 go test -race ./...
+SLOPACK_DOCKER_TESTS=1 go test ./...   # also against Docker; needs the postgres:17-alpine image
 ```
 
 ## License

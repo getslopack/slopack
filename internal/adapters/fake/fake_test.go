@@ -63,7 +63,7 @@ func mixedProject(t *testing.T) (*registry.Registry, *domain.Graph) {
 
 func TestMixedProjectSnapshot(t *testing.T) {
 	reg, g := mixedProject(t)
-	plan, err := planner.Build(planner.Input{Operation: planner.Snapshot, Graph: g, Adapters: reg})
+	plan, err := planner.Build(planner.Input{Operation: planner.Snapshot, Graph: g, Adapters: reg, Quiesce: true})
 	if err != nil {
 		t.Fatal(err)
 	}

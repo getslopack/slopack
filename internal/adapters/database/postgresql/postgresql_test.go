@@ -48,6 +48,15 @@ func failed(format string, a ...any) error {
 	return &domain.Error{Code: platform.CodeCommandFailed, Message: fmt.Sprintf(format, a...)}
 }
 
+func (s *server) StartServices(ctx context.Context, services ...string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cmds = append(s.cmds, "start "+strings.Join(services, " "))
+	return ctx.Err()
+}
+
+func (s *server) StopServices(ctx context.Context, _ ...string) error { return ctx.Err() }
+
 func (s *server) Exec(ctx context.Context, cmd contracts.ServiceCommand) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -132,10 +141,10 @@ func TestContract(t *testing.T) {
 	src := newServer(map[string][]byte{"app": []byte("rows")})
 	dst := newServer(map[string][]byte{})
 	contracttest.Run(t, contracttest.Case{
-		New:        func(t *testing.T) contracts.Adapter { return adapter(t) },
-		Resource:   resource,
-		Exec:       src,
-		TargetExec: dst,
+		New:      func(t *testing.T) contracts.Adapter { return adapter(t) },
+		Resource: resource,
+		Exec:     src,
+		Target:   dst,
 		Restored: func(t *testing.T, _ contracts.Adapter, _ domain.Resource) {
 			if string(dst.dbs["app"]) != "rows" {
 				t.Errorf("target holds %q", dst.dbs["app"])
@@ -143,9 +152,30 @@ func TestContract(t *testing.T) {
 		},
 	})
 	want := "db: createdb --no-password -U app -T template0 -E UTF8 --lc-collate=en_US.utf8 --lc-ctype=en_US.utf8 -- app"
-	if !slices.Contains(dst.cmds, want) {
-		t.Errorf("target commands = %q\nwant %q", dst.cmds, want)
+	if !slices.Contains(dst.cmds, want) || dst.cmds[0] != "start db" {
+		t.Errorf("target commands = %q\nwant %q after start db", dst.cmds, want)
 	}
+}
+
+func TestForRestoreUsesCapturedOptions(t *testing.T) {
+	src, err := New(Options{Service: "postgres", Database: "shop", User: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, meta, err := capture(t, src, newServer(map[string][]byte{"shop": []byte("rows")}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := ForRestore(meta.Decode)
+	if err != nil || p.opt != src.opt {
+		t.Fatalf("options = %+v, %v; want %+v", p, err, src.opt)
+	}
+	var bad manifest.Metadata
+	if err := bad.Set(Metadata{Service: "-p", Database: "shop", User: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = ForRestore(bad.Decode)
+	code(t, err, CodeInvalidArgument)
 }
 
 // memory holds artifacts for one capture and restore.
@@ -184,8 +214,8 @@ func capture(t *testing.T, p *PostgreSQL, exec contracts.CommandExecutor) (*memo
 	return store, meta, err
 }
 
-func restore(p *PostgreSQL, exec contracts.CommandExecutor, store *memory, meta manifest.Metadata) error {
-	_, err := p.Restore(context.Background(), contracts.RestoreInput{Resource: resource, Exec: exec, DecodeMetadata: meta.Decode}, store)
+func restore(p *PostgreSQL, exec contracts.RuntimeController, store *memory, meta manifest.Metadata) error {
+	_, err := p.Restore(context.Background(), contracts.RestoreInput{Resource: resource, Runtime: exec, DecodeMetadata: meta.Decode}, store)
 	return err
 }
 
@@ -322,7 +352,7 @@ func stack(t *testing.T, database string) *compose.Compose {
       POSTGRES_PASSWORD: example
       POSTGRES_DB: %s
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "app", "-d", "%s"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "app", "-d", "%s"]
       interval: 1s
       retries: 30
 `, database, database)
