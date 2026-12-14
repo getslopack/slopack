@@ -108,6 +108,20 @@ These come from discovery and adapters, not from the user: the configuration rej
 | `manifest.invalid` | error | 1 | The manifest does not match the schema of its format version. |
 | `manifest.unsupported_format` | blocker | 3 | The archive has a `format_version` this slopack does not read. The message names the version. |
 
+### Platform
+
+| Code | Severity | Exit | Meaning |
+|---|---|---|---|
+| `platform.command_not_found` | blocker | 3 | A required program, such as `docker`, is not installed or not in `PATH`. |
+| `platform.command_failed` | error | 1 | A program exited with an error. The message ends with the redacted tail of its error output. |
+
+### Compose runtime
+
+| Code | Severity | Exit | Meaning |
+|---|---|---|---|
+| `compose.ambiguous_files` | blocker | 3 | The project has more than one default compose file. Name the files in `.slopack.yaml`. |
+| `compose.invalid_argument` | error | 2 | A project name, compose file, service, or variable name is not valid, or a variable would change how `docker` itself runs. |
+
 ### Internal
 
 | Code | Severity | Exit | Meaning |

@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/getslopack/slopack/internal/contracts"
@@ -141,20 +142,22 @@ func (d *Database) Verify(ctx context.Context, in contracts.VerifyInput) (contra
 	return contracts.CheckResult{}, nil
 }
 
-// Runtime is a runtime that runs the application. It captures its
-// configuration and can be stopped for a consistent capture, but it cannot
-// restore offline.
+// Runtime is a runtime that runs the application. Like runtime.compose, it
+// captures its configuration, starts and stops services, and runs commands in
+// them; its files come back with the source, so it restores no data itself.
+// It cannot restore offline.
 type Runtime struct {
 	resource domain.Resource
 	mu       sync.Mutex
 	config   []byte
 	stopped  bool
+	execs    []string
 }
 
 const configName = "runtime.json"
 
 // NewRuntime returns a runtime adapter that discovers runtime:app depending on
-// deps, with the given configuration. A nil configuration means nothing was restored yet.
+// deps, with the given configuration.
 func NewRuntime(config []byte, deps ...domain.ResourceID) *Runtime {
 	return &Runtime{config: slices.Clone(config), resource: domain.Resource{
 		ID: "runtime:app", Kind: domain.KindRuntime, AdapterID: "runtime.fake", Required: true, DependsOn: deps,
@@ -182,23 +185,41 @@ func (r *Runtime) Capture(ctx context.Context, _ contracts.CaptureInput, out con
 	return contracts.CaptureResult{}, w.Close()
 }
 
-func (r *Runtime) Restore(ctx context.Context, in contracts.RestoreInput, artifacts contracts.ArtifactReader) (contracts.RestoreResult, error) {
+// Exec records the command and runs nothing.
+func (r *Runtime) Exec(ctx context.Context, cmd contracts.ServiceCommand) error {
 	if err := ctx.Err(); err != nil {
-		return contracts.RestoreResult{}, err
-	}
-	f, err := artifacts.Open(configName)
-	if err != nil {
-		return contracts.RestoreResult{}, notFound(in.Resource.ID, "configuration is missing: %v", err)
-	}
-	defer func() { _ = f.Close() }()
-	b, err := io.ReadAll(f)
-	if err != nil {
-		return contracts.RestoreResult{}, err
+		return err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.config = b
-	return contracts.RestoreResult{}, nil
+	r.execs = append(r.execs, cmd.Service+" "+strings.Join(cmd.Args, " "))
+	return nil
+}
+
+func (r *Runtime) Execs() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.execs)
+}
+
+func (r *Runtime) StartServices(ctx context.Context, _ ...string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stopped = false
+	return nil
+}
+
+func (r *Runtime) StopServices(ctx context.Context, _ ...string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stopped = true
+	return nil
 }
 
 func (r *Runtime) Descriptor() contracts.AdapterDescriptor {
@@ -209,7 +230,7 @@ func (r *Runtime) Descriptor() contracts.AdapterDescriptor {
 		PayloadVersion: 1,
 		Capabilities: capabilities([]domain.Phase{
 			domain.PhaseDiscover, domain.PhaseQuiesce, domain.PhaseCapture, domain.PhaseResume,
-			domain.PhaseImportData, domain.PhaseCheck, domain.PhaseCleanup,
+			domain.PhasePrepareRuntime, domain.PhaseStartApp, domain.PhaseCheck, domain.PhaseCleanup,
 		}),
 	}
 }

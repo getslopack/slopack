@@ -26,11 +26,14 @@ The core defines the phases. An adapter declares the phases it takes part in and
 | `plan` | `Planner` |
 | `quiesce`, `resume` | `Quiescer` |
 | `capture` | `Capturer` |
+| `prepare_runtime`, `start_app` | `RuntimeController` |
 | `import_data` | `Restorer` |
 | `check` | `Verifier` |
 | `cleanup` | `Cleaner` |
 
-`preflight`, `pack`, and `extract` are run by the core, and an adapter cannot declare them. `prepare_runtime` and `start_app` belong to a runtime contract that does not exist yet; until it does, declaring them is rejected.
+`preflight`, `pack`, and `extract` are run by the core, and an adapter cannot declare them.
+
+`prepare_runtime` and `start_app` are both implemented by `RuntimeController`, so a runtime declares both or neither. In `prepare_runtime` the core starts only the services that data is imported into, such as the database; in `start_app` it starts the rest. `RuntimeController` also embeds `CommandExecutor`, which database adapters use to run their tools inside a service, for example `pg_dump`. Command arguments must not contain secrets: values go in `ServiceCommand.Env`, which reaches the service through the environment.
 
 Registration fails if an adapter declares a phase without implementing its interface, or implements an interface without declaring its phase.
 
@@ -86,7 +89,7 @@ func TestContract(t *testing.T) {
 
 - The descriptor registers.
 - Discovery and planning leave the project directory unchanged. Discovered resources are valid and name this adapter, and the plan uses only declared phases.
-- Every method returns `context.Canceled` when its context is canceled.
+- Every method, including the `RuntimeController` methods, returns `context.Canceled` when its context is canceled.
 - Capture closes every artifact and uses names that follow the archive naming rules. What it writes restores into the empty adapter and passes `Verify`.
 - Restore without its artifacts fails with a `*domain.Error`.
 - Resume accepts a copy of the quiesce token, as it would after reading it back from the journal.

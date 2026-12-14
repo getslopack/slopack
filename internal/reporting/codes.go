@@ -7,6 +7,7 @@ import (
 	"github.com/getslopack/slopack/internal/journal"
 	"github.com/getslopack/slopack/internal/manifest"
 	"github.com/getslopack/slopack/internal/planner"
+	"github.com/getslopack/slopack/internal/platform"
 	"github.com/getslopack/slopack/internal/policy"
 	"github.com/getslopack/slopack/internal/registry"
 )
@@ -73,6 +74,14 @@ var codes = map[domain.Code]codeInfo{
 
 	manifest.CodeInvalid:           {SeverityError, ExitFailed},
 	manifest.CodeUnsupportedFormat: {SeverityBlocker, ExitBlocked},
+
+	platform.CodeCommandNotFound: {SeverityBlocker, ExitBlocked},
+	platform.CodeCommandFailed:   {SeverityError, ExitFailed},
+
+	// Adapter codes are literals: the core must not import adapters. Each
+	// adapter's tests check that its codes are documented.
+	"compose.ambiguous_files":  {SeverityBlocker, ExitBlocked},
+	"compose.invalid_argument": {SeverityError, ExitInput},
 
 	CodeUnexpected: {SeverityError, ExitFailed},
 }

@@ -29,13 +29,7 @@ func TestDatabaseContract(t *testing.T) {
 
 func TestRuntimeContract(t *testing.T) {
 	contracttest.Run(t, contracttest.Case{
-		New:   func(*testing.T) contracts.Adapter { return NewRuntime([]byte(`{"services":["web"]}`)) },
-		Empty: func(*testing.T) contracts.Adapter { return NewRuntime(nil) },
-		Restored: func(t *testing.T, target contracts.Adapter, _ domain.Resource) {
-			if got := string(target.(*Runtime).Config()); got != `{"services":["web"]}` {
-				t.Errorf("restored config %q", got)
-			}
-		},
+		New: func(*testing.T) contracts.Adapter { return NewRuntime([]byte(`{"services":["web"]}`)) },
 	})
 }
 
