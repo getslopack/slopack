@@ -1,6 +1,6 @@
 # Adapters
 
-**Status:** draft. The contracts change as the first adapters are built. No adapter is implemented yet.
+**Status:** draft. The contracts change as adapters are built.
 
 An adapter teaches slopack one way to handle one kind of resource: a database engine, a runtime, a storage type, a source. The core plans and runs operations; adapters do the resource-specific work behind interfaces in `internal/contracts`.
 
@@ -26,14 +26,21 @@ The core defines the phases. An adapter declares the phases it takes part in and
 | `plan` | `Planner` |
 | `quiesce`, `resume` | `Quiescer` |
 | `capture` | `Capturer` |
-| `prepare_runtime`, `start_app` | `RuntimeController` |
+| `prepare_runtime` | `RuntimePreparer` |
+| `start_app` | `RuntimeController` |
 | `import_data` | `Restorer` |
 | `check` | `Verifier` |
 | `cleanup` | `Cleaner` |
 
 `preflight`, `pack`, and `extract` are run by the core, and an adapter cannot declare them.
 
-`prepare_runtime` and `start_app` are both implemented by `RuntimeController`, so a runtime declares both or neither. In `prepare_runtime` the core starts only the services that data is imported into, such as the database; in `start_app` it starts the rest. `RuntimeController` also embeds `CommandExecutor`, which database adapters use to run their tools inside a service, for example `pg_dump`. Command arguments must not contain secrets: values go in `ServiceCommand.Env`, which reaches the service through the environment.
+A restore runs the phases in this order: `extract`; `import_data` for `source` and `secrets` resources, so the project files, such as `compose.yaml`, are in the target; `prepare_runtime`, where a runtime checks that the target is safe to create; `import_data` for the other resources; `start_app` and `check` only when the application is started; `cleanup`, which runs even after a failure or cancellation.
+
+A runtime does not know which services a restore needs. A database adapter starts its own service through `RestoreInput.Runtime`, the runtime it depends on, and the runtime stops what was started in `cleanup`. A runtime's `cleanup` must not touch services it did not create: if `prepare_runtime` failed, the project name may belong to another project.
+
+`RuntimeController` embeds `CommandExecutor`, which database adapters use to run their tools inside a service, for example `pg_dump`. Command arguments must not contain secrets: values go in `ServiceCommand.Env`, which reaches the service through the environment.
+
+An adapter stores the options it needs for a restore in its resource's `adapter_metadata`, and the composition root builds the restoring adapter from them, for example with `postgresql.ForRestore`. The target machine needs no `.slopack.yaml`.
 
 Registration fails if an adapter declares a phase without implementing its interface, or implements an interface without declaring its phase.
 

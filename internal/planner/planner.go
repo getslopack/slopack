@@ -36,6 +36,8 @@ type Input struct {
 	Features []domain.Feature
 	// Start activates the application on restore. Verify always starts it.
 	Start bool
+	// Quiesce stops writers around capture; without it a snapshot is live.
+	Quiesce bool
 }
 
 // Step is one phase of one resource. An empty Resource means the core runs the phase.
@@ -62,23 +64,35 @@ type phaseSpec struct {
 	core  bool
 	// reverse runs dependents before their dependencies, as when stopping or cleaning up.
 	reverse bool
+	// kinds limits the phase to resources whose kind it accepts. Nil accepts all.
+	kinds func(domain.Kind) bool
 }
 
-func sequence(op Operation, start bool) ([]phaseSpec, []domain.Phase, error) {
+// fileKind: source and secrets are restored before the runtime is prepared,
+// because the runtime reads its configuration from the restored files.
+func fileKind(k domain.Kind) bool { return k == domain.KindSource || k == domain.KindSecrets }
+
+func notFileKind(k domain.Kind) bool { return !fileKind(k) }
+
+func sequence(op Operation, start, quiesce bool) ([]phaseSpec, []domain.Phase, error) {
 	switch op {
 	case Snapshot:
-		return []phaseSpec{
-			{phase: domain.PhasePreflight, core: true},
-			{phase: domain.PhaseQuiesce, reverse: true},
-			{phase: domain.PhaseCapture},
-			{phase: domain.PhaseResume},
-			{phase: domain.PhasePack, core: true},
-		}, []domain.Phase{domain.PhaseCapture}, nil
+		seq := []phaseSpec{{phase: domain.PhasePreflight, core: true}}
+		if quiesce {
+			seq = append(seq, phaseSpec{phase: domain.PhaseQuiesce, reverse: true})
+		}
+		seq = append(seq, phaseSpec{phase: domain.PhaseCapture})
+		if quiesce {
+			seq = append(seq, phaseSpec{phase: domain.PhaseResume})
+		}
+		seq = append(seq, phaseSpec{phase: domain.PhasePack, core: true})
+		return seq, []domain.Phase{domain.PhaseCapture}, nil
 	case Restore, Verify:
 		seq := []phaseSpec{
 			{phase: domain.PhaseExtract, core: true},
+			{phase: domain.PhaseImportData, kinds: fileKind},
 			{phase: domain.PhasePrepareRuntime},
-			{phase: domain.PhaseImportData},
+			{phase: domain.PhaseImportData, kinds: notFileKind},
 		}
 		if op == Verify || start {
 			seq = append(seq, phaseSpec{phase: domain.PhaseStartApp}, phaseSpec{phase: domain.PhaseCheck})
@@ -100,7 +114,10 @@ func Build(in Input) (Plan, error) {
 	if in.Start && in.Operation != Restore {
 		return Plan{}, fmt.Errorf("planner: start applies only to %s", Restore)
 	}
-	seq, essential, err := sequence(in.Operation, in.Start)
+	if in.Quiesce && in.Operation != Snapshot {
+		return Plan{}, fmt.Errorf("planner: quiesce applies only to %s", Snapshot)
+	}
+	seq, essential, err := sequence(in.Operation, in.Start, in.Quiesce)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -108,6 +125,7 @@ func Build(in Input) (Plan, error) {
 	plan := Plan{Operation: in.Operation}
 	order := in.Graph.Order()
 	planned := make(map[domain.ResourceID]domain.Capabilities, len(order))
+	kinds := make(map[domain.ResourceID]domain.Kind, len(order))
 	var ids []domain.ResourceID
 	for _, r := range order {
 		caps, issue := admit(r, in, essential, planned)
@@ -120,6 +138,7 @@ func Build(in Input) (Plan, error) {
 			continue
 		}
 		planned[r.ID] = caps
+		kinds[r.ID] = r.Kind
 		ids = append(ids, r.ID)
 	}
 
@@ -135,7 +154,7 @@ func Build(in Input) (Plan, error) {
 			list = reversed
 		}
 		for _, id := range list {
-			if planned[id].SupportsPhase(s.phase) {
+			if planned[id].SupportsPhase(s.phase) && (s.kinds == nil || s.kinds(kinds[id])) {
 				plan.Steps = append(plan.Steps, Step{Phase: s.phase, Resource: id})
 			}
 		}

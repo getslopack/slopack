@@ -36,9 +36,10 @@ type Case struct {
 	Resource domain.Resource
 	// Restored checks the target after a restore of the resource captured from New. Optional.
 	Restored func(t *testing.T, target contracts.Adapter, r domain.Resource)
-	// Exec is passed to capture, and TargetExec to restore and verify.
-	// TargetExec defaults to Exec. Both are optional.
-	Exec, TargetExec contracts.CommandExecutor
+	// Exec is passed to capture, and Target to restore and verify. Target
+	// defaults to Exec when Exec is a RuntimeController. Both are optional.
+	Exec   contracts.CommandExecutor
+	Target contracts.RuntimeController
 }
 
 // Run runs the contract suite.
@@ -50,8 +51,8 @@ func Run(t *testing.T, c Case) {
 	if c.Empty == nil {
 		c.Empty = c.New
 	}
-	if c.TargetExec == nil {
-		c.TargetExec = c.Exec
+	if rc, ok := c.Exec.(contracts.RuntimeController); ok && c.Target == nil {
+		c.Target = rc
 	}
 	t.Run("descriptor", func(t *testing.T) { descriptor(t, c) })
 	t.Run("discover is read-only and valid", func(t *testing.T) { discover(t, c) })
@@ -182,18 +183,21 @@ func cancellation(t *testing.T, c Case) {
 	}
 	if rs, ok := a.(contracts.Restorer); ok {
 		calls["Restore"] = func() error {
-			_, err := rs.Restore(ctx, contracts.RestoreInput{Resource: r, Exec: c.TargetExec, DecodeMetadata: noMetadata}, newStore())
+			_, err := rs.Restore(ctx, contracts.RestoreInput{Resource: r, Runtime: c.Target, DecodeMetadata: noMetadata}, newStore())
 			return err
 		}
 	}
 	if v, ok := a.(contracts.Verifier); ok {
 		calls["Verify"] = func() error {
-			_, err := v.Verify(ctx, contracts.VerifyInput{Resource: r, Exec: c.TargetExec})
+			_, err := v.Verify(ctx, contracts.VerifyInput{Resource: r, Exec: target(c)})
 			return err
 		}
 	}
 	if q, ok := a.(contracts.Quiescer); ok {
 		calls["Quiesce"] = func() error { _, err := q.Quiesce(ctx, contracts.QuiesceInput{Resource: r}); return err }
+	}
+	if rp, ok := a.(contracts.RuntimePreparer); ok {
+		calls["PrepareRuntime"] = func() error { return rp.PrepareRuntime(ctx) }
 	}
 	if rc, ok := a.(contracts.RuntimeController); ok {
 		calls["Exec"] = func() error { return rc.Exec(ctx, contracts.ServiceCommand{Service: "db", Args: []string{"true"}}) }
@@ -241,7 +245,7 @@ func roundTrip(t *testing.T, c Case) {
 	if !ok {
 		return
 	}
-	in := contracts.RestoreInput{Resource: r, Exec: c.TargetExec, DecodeMetadata: meta.Decode}
+	in := contracts.RestoreInput{Resource: r, Runtime: c.Target, DecodeMetadata: meta.Decode}
 	if _, err := rs.Restore(context.Background(), in, store); err != nil {
 		t.Fatalf("Restore: %v", err)
 	}
@@ -249,7 +253,7 @@ func roundTrip(t *testing.T, c Case) {
 		t.Errorf("Restore left %d artifacts open", store.reading)
 	}
 	if v, ok := dst.(contracts.Verifier); ok {
-		if _, err := v.Verify(context.Background(), contracts.VerifyInput{Resource: r, Exec: c.TargetExec}); err != nil {
+		if _, err := v.Verify(context.Background(), contracts.VerifyInput{Resource: r, Exec: target(c)}); err != nil {
 			t.Errorf("Verify after restore: %v", err)
 		}
 	}
@@ -265,7 +269,7 @@ func missingArtifacts(t *testing.T, c Case) {
 	if !ok {
 		t.Skip("not a Restorer")
 	}
-	_, err := rs.Restore(context.Background(), contracts.RestoreInput{Resource: r, Exec: c.TargetExec, DecodeMetadata: noMetadata}, newStore())
+	_, err := rs.Restore(context.Background(), contracts.RestoreInput{Resource: r, Runtime: c.Target, DecodeMetadata: noMetadata}, newStore())
 	var de *domain.Error
 	if !errors.As(err, &de) {
 		t.Errorf("Restore without artifacts returned %v, want a *domain.Error", err)
@@ -304,6 +308,14 @@ func cleanup(t *testing.T, c Case) {
 }
 
 func noMetadata(any) error { return nil }
+
+// target returns Case.Target as an executor, keeping a missing one nil.
+func target(c Case) contracts.CommandExecutor {
+	if c.Target == nil {
+		return nil
+	}
+	return c.Target
+}
 
 // tree records every entry under dir so that changes can be detected.
 func tree(t *testing.T, dir string) map[string]string {

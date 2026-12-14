@@ -1,0 +1,40 @@
+package application
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/getslopack/slopack/internal/manifest"
+)
+
+const restoreDoc = "RESTORE.md"
+
+// restoreText is the RESTORE.md of an archive. It is generated from the
+// manifest alone and holds no secrets: resources are named by ID.
+func restoreText(m *manifest.Manifest) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Restore %s\n\n", m.Project.Name)
+	fmt.Fprintf(&b, "Snapshot %s, created %s by slopack %s on %s/%s.\n\n",
+		m.SnapshotID, m.CreatedAt, m.Producer.Version, m.Project.Platform.OS, m.Project.Platform.Architecture)
+	b.WriteString("## Resources\n\n")
+	for _, r := range m.Resources {
+		fmt.Fprintf(&b, "- `%s` (%s)\n", r.ID, r.AdapterID)
+	}
+	b.WriteString(`
+## Steps
+
+1. Install slopack and Docker with Compose. Make sure the images the project uses are available: restore does not pull or build.
+2. Check the archive with the age identity whose recipient it was written for:
+
+       slopack verify ARCHIVE --identity FILE
+
+3. Restore into a new directory. Its name becomes the Compose project name, so it must not be the name of a project that still exists:
+
+       slopack restore ARCHIVE --target DIR --identity FILE
+
+4. Restore leaves the services stopped. Start the project in DIR as usual, for example with ` + "`docker compose up`" + `.
+
+Secret files, such as ` + "`.env`" + `, are restored with their permissions. Anything outside the archive, such as external services, needs to be restored by hand.
+`)
+	return b.String()
+}

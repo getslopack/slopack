@@ -1,0 +1,180 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"filippo.io/age"
+
+	"github.com/getslopack/slopack/internal/adapters/fake"
+	"github.com/getslopack/slopack/internal/config"
+	"github.com/getslopack/slopack/internal/contracts"
+	"github.com/getslopack/slopack/internal/domain"
+	"github.com/getslopack/slopack/internal/manifest"
+	"github.com/getslopack/slopack/internal/policy"
+	"github.com/getslopack/slopack/internal/registry"
+	"github.com/getslopack/slopack/internal/reporting"
+)
+
+type wiring struct{}
+
+func register(adapters ...contracts.Adapter) (*registry.Registry, error) {
+	reg := registry.New()
+	for _, a := range adapters {
+		if err := reg.Register(a); err != nil {
+			return nil, err
+		}
+	}
+	return reg, nil
+}
+
+func (wiring) Snapshot(string, *config.Config) (*registry.Registry, []domain.Resource, error) {
+	reg, err := register(
+		fake.NewDatabase("db.fake", map[domain.ResourceID][]byte{"database:main": []byte("rows")}),
+		fake.NewRuntime([]byte(`{}`), "database:main"))
+	return reg, nil, err
+}
+
+func (wiring) Restore(*manifest.Manifest, string) (*registry.Registry, error) {
+	return register(fake.NewDatabase("db.fake", nil), fake.NewRuntime(nil, "database:main"))
+}
+
+type run struct {
+	exit   int
+	out    string
+	stderr string
+	report struct {
+		Status string `json:"status"`
+		PlanID string `json:"plan_id"`
+		Errors []struct {
+			Code string `json:"code"`
+		} `json:"errors"`
+		Blockers []struct {
+			Code string `json:"code"`
+		} `json:"blockers"`
+	}
+}
+
+func cli(t *testing.T, stdin string, interactive bool, args ...string) run {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	r := run{exit: Run(context.Background(), args, IO{
+		Stdin: strings.NewReader(stdin), Stdout: &out, Stderr: &errOut,
+		Interactive: interactive, Redactor: &policy.Redactor{},
+	}, wiring{}, "0.0.0-test")}
+	r.out, r.stderr = out.String(), errOut.String()
+	if strings.HasPrefix(r.out, "{") {
+		if err := json.Unmarshal(out.Bytes(), &r.report); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return r
+}
+
+func (r run) code() string {
+	for _, list := range [][]struct {
+		Code string `json:"code"`
+	}{r.report.Errors, r.report.Blockers} {
+		if len(list) > 0 {
+			return list[0].Code
+		}
+	}
+	return ""
+}
+
+func TestUsageErrors(t *testing.T) {
+	dir := t.TempDir()
+	for _, args := range [][]string{
+		{"frobnicate"},
+		{"snapshot", "--output", filepath.Join(dir, "app.tar")},
+		{"snapshot", "--output", filepath.Join(dir, "app.slopack")},
+		{"snapshot", "--output", filepath.Join(dir, "app.slopack"), "--recipient", "age1notpq"},
+		{"snapshot", "--output", filepath.Join(dir, "app.slopack"), "--no-such-flag"},
+		{"restore", "app.slopack", "--identity", "key.txt"},
+		{"verify", "--identity", "key.txt"},
+	} {
+		r := cli(t, "", false, append(args, "--json")...)
+		if r.exit != reporting.ExitInput || r.report.Status != string(reporting.StatusFailed) {
+			t.Errorf("%q: exit %d, %s", args, r.exit, r.out)
+		}
+	}
+	if r := cli(t, "", false); r.exit != reporting.ExitInput || !strings.Contains(r.stderr, "usage:") {
+		t.Errorf("no arguments: exit %d, %q", r.exit, r.stderr)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Errorf("usage errors wrote %d files", len(entries))
+	}
+}
+
+func TestFlagsAfterArguments(t *testing.T) {
+	r := cli(t, "", false, "verify", "--json", "app.slopack", "--identity", filepath.Join(t.TempDir(), "missing"))
+	if r.code() != "input.unreadable" {
+		t.Errorf("verify: %s", r.out)
+	}
+}
+
+type keys struct{ identity, recipient string }
+
+func newKeys(t *testing.T) keys {
+	id, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := keys{identity: filepath.Join(t.TempDir(), "key.txt"), recipient: id.Recipient().String()}
+	if err := os.WriteFile(k.identity, []byte(id.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func TestSnapshotThenRestore(t *testing.T) {
+	k := newKeys(t)
+	archive := filepath.Join(t.TempDir(), "app.slopack")
+	if r := cli(t, "", false, "archive", "--project-dir", t.TempDir(), "--output", archive, "--recipient", k.recipient); r.exit != 0 {
+		t.Fatalf("snapshot: exit %d, %s", r.exit, r.out)
+	}
+	if r := cli(t, "", false, "verify", archive, "--identity", k.identity); r.exit != 0 || !strings.Contains(r.out, "verify: PASSED") {
+		t.Fatalf("verify: exit %d, %s", r.exit, r.out)
+	}
+
+	target := filepath.Join(t.TempDir(), "restored")
+	if r := cli(t, "", false, "restore", archive, "--target", target, "--identity", k.identity, "--json"); r.code() != "plan.approval_required" {
+		t.Fatalf("restore without approval: %s", r.out)
+	}
+	dry := cli(t, "", false, "restore", archive, "--target", target, "--identity", k.identity, "--dry-run", "--json")
+	if dry.exit != 0 || dry.report.PlanID == "" {
+		t.Fatalf("dry run: exit %d, %s", dry.exit, dry.out)
+	}
+	if r := cli(t, "", false, "restore", archive, "--target", target, "--identity", k.identity, "--approve", dry.report.PlanID, "--json"); r.exit != 0 {
+		t.Fatalf("restore: exit %d, %s", r.exit, r.out)
+	}
+}
+
+func TestRestoreAsksOnATerminal(t *testing.T) {
+	k := newKeys(t)
+	archive := filepath.Join(t.TempDir(), "app.slopack")
+	if r := cli(t, "", false, "snapshot", "--output", archive, "--recipient", k.recipient, "--project-dir", t.TempDir()); r.exit != 0 {
+		t.Fatalf("snapshot: exit %d, %s", r.exit, r.out)
+	}
+	for answer, want := range map[string]int{"y\n": reporting.ExitOK, "\n": reporting.ExitBlocked, "no\n": reporting.ExitBlocked, "": reporting.ExitBlocked} {
+		r := cli(t, answer, true, "restore", archive, "--target", filepath.Join(t.TempDir(), "restored"), "--identity", k.identity)
+		if r.exit != want || !strings.Contains(r.stderr, "Proceed? [y/N]") {
+			t.Errorf("answer %q: exit %d, stderr %q", answer, r.exit, r.stderr)
+		}
+	}
+}
+
+func TestCodesAreDocumented(t *testing.T) {
+	b, err := os.ReadFile("../../docs/error-codes.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "\n| `"+string(CodeUsage)+"` |") {
+		t.Errorf("%s is not in docs/error-codes.md", CodeUsage)
+	}
+}

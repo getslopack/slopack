@@ -82,10 +82,18 @@ var codes = map[domain.Code]codeInfo{
 	platform.CodeFileExists:      {SeverityBlocker, ExitBlocked},
 	platform.CodeInvalidTree:     {SeverityError, ExitFailed},
 
+	// Codes of packages that import reporting are literals; their tests
+	// check that they are documented.
+	"input.usage":              {SeverityError, ExitInput},
+	"input.unreadable":         {SeverityError, ExitInput},
+	"restore.target_not_empty": {SeverityBlocker, ExitBlocked},
+	"verify.unsupported_level": {SeverityBlocker, ExitBlocked},
+
 	// Adapter codes are literals: the core must not import adapters. Each
 	// adapter's tests check that its codes are documented.
 	"compose.ambiguous_files":  {SeverityBlocker, ExitBlocked},
 	"compose.invalid_argument": {SeverityError, ExitInput},
+	"compose.project_exists":   {SeverityBlocker, ExitBlocked},
 
 	"source.invalid_argument": {SeverityError, ExitInput},
 

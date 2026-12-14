@@ -132,6 +132,32 @@ func TestExclude(t *testing.T) {
 	}
 }
 
+func TestSkipIsExact(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, ".env", "secret")
+	write(t, dir, "sub/.env", "not the secret file")
+	store := memory{}
+	f, err := New(Options{ProjectDir: dir, Skip: []string{".env"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Capture(context.Background(), contracts.CaptureInput{}, store); err != nil {
+		t.Fatal(err)
+	}
+	dst := t.TempDir()
+	if _, err := adapter(t, dst).Restore(context.Background(), contracts.RestoreInput{}, store); err != nil {
+		t.Fatal(err)
+	}
+	if got := listing(t, dst); !slices.Equal(got, []string{"sub", "sub/.env"}) {
+		t.Errorf("restored %q", got)
+	}
+	_, err = New(Options{ProjectDir: dir, Skip: []string{"../x"}})
+	var de *domain.Error
+	if !errors.As(err, &de) || de.Code != CodeInvalidArgument {
+		t.Errorf("error = %v", err)
+	}
+}
+
 func TestCaptureRefusesSymlinks(t *testing.T) {
 	dir := project(t)
 	if err := os.Symlink("/etc", filepath.Join(dir, "src", "etc")); err != nil {

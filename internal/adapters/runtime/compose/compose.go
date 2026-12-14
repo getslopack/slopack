@@ -3,7 +3,9 @@
 package compose
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -23,6 +25,7 @@ const (
 
 	CodeAmbiguousFiles  domain.Code = "compose.ambiguous_files"
 	CodeInvalidArgument domain.Code = "compose.invalid_argument"
+	CodeProjectExists   domain.Code = "compose.project_exists"
 )
 
 const resourceID domain.ResourceID = "runtime:main"
@@ -51,6 +54,9 @@ type Options struct {
 
 type Compose struct {
 	opt Options
+	// prepared is set once PrepareRuntime has found the project name unused,
+	// so the project Cleanup stops is the restored one.
+	prepared bool
 }
 
 func New(opt Options) (*Compose, error) {
@@ -65,13 +71,30 @@ func New(opt Options) (*Compose, error) {
 	return &Compose{opt: opt}, nil
 }
 
+// Metadata is the runtime's adapter metadata.
+type Metadata struct {
+	// Files are the compose files used at capture, relative to the project.
+	Files []string `yaml:"files"`
+}
+
+// ForRestore returns the adapter for a project restored into dir, with the
+// compose files used at capture. The project name is left to Compose, so that
+// docker compose run by hand in dir finds the restored project.
+func ForRestore(dir string, runner platform.Runner, decodeMetadata func(v any) error) (*Compose, error) {
+	var meta Metadata
+	if err := decodeMetadata(&meta); err != nil {
+		return nil, invalid("adapter metadata: %v", err)
+	}
+	return New(Options{ProjectDir: dir, Files: meta.Files, Runner: runner})
+}
+
 func invalid(format string, args ...any) error {
 	return &domain.Error{Code: CodeInvalidArgument, Resource: resourceID, Message: fmt.Sprintf(format, args...)}
 }
 
 func (c *Compose) Descriptor() contracts.AdapterDescriptor {
 	caps, err := domain.NewCapabilities([]domain.Phase{
-		domain.PhaseDiscover, domain.PhaseCapture, domain.PhasePrepareRuntime, domain.PhaseStartApp,
+		domain.PhaseDiscover, domain.PhaseCapture, domain.PhasePrepareRuntime, domain.PhaseStartApp, domain.PhaseCleanup,
 	}, nil)
 	if err != nil {
 		panic(err)
@@ -146,6 +169,10 @@ func (c *Compose) Capture(ctx context.Context, _ contracts.CaptureInput, out con
 	if err := ctx.Err(); err != nil {
 		return contracts.CaptureResult{}, err
 	}
+	files, err := c.files(c.opt.ProjectDir)
+	if err != nil {
+		return contracts.CaptureResult{}, err
+	}
 	w, err := out.Create(configName, true)
 	if err != nil {
 		return contracts.CaptureResult{}, err
@@ -154,7 +181,54 @@ func (c *Compose) Capture(ctx context.Context, _ contracts.CaptureInput, out con
 		_ = w.Close()
 		return contracts.CaptureResult{}, err
 	}
-	return contracts.CaptureResult{}, w.Close()
+	return contracts.CaptureResult{Metadata: Metadata{Files: files}}, w.Close()
+}
+
+// PrepareRuntime refuses a project name that Docker already knows: the
+// restored project must not share containers, volumes, or networks with
+// another one, such as the project the snapshot was taken from.
+func (c *Compose) PrepareRuntime(ctx context.Context) error {
+	var cfg bytes.Buffer
+	if err := c.run(ctx, platform.Command{Stdout: &cfg}, "config", "--format", "json"); err != nil {
+		return err
+	}
+	var parsed struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(cfg.Bytes(), &parsed); err != nil || !projectName.MatchString(parsed.Name) {
+		return invalid("cannot read the project name from the compose configuration")
+	}
+	label := "label=com.docker.compose.project=" + parsed.Name
+	for _, check := range []struct {
+		what string
+		args []string
+	}{
+		{"containers", []string{"ps", "--all", "--quiet", "--filter", label}},
+		{"volumes", []string{"volume", "ls", "--quiet", "--filter", label}},
+		{"networks", []string{"network", "ls", "--quiet", "--filter", label}},
+	} {
+		var out bytes.Buffer
+		if err := c.opt.Runner.Run(ctx, platform.Command{Path: "docker", Args: check.args, Stdout: &out}); err != nil {
+			return err
+		}
+		if strings.TrimSpace(out.String()) != "" {
+			return &domain.Error{Code: CodeProjectExists, Resource: resourceID, Message: fmt.Sprintf(
+				"Docker already has %s of Compose project %q; restore into a directory with another name",
+				check.what, parsed.Name)}
+		}
+	}
+	c.prepared = true
+	return nil
+}
+
+// Cleanup stops the services started for the restore, keeping their data.
+// Without a successful PrepareRuntime the name may belong to another
+// project, so it does nothing.
+func (c *Compose) Cleanup(ctx context.Context, _ contracts.CleanupInput) error {
+	if !c.prepared {
+		return ctx.Err()
+	}
+	return c.StopServices(ctx)
 }
 
 func (c *Compose) Exec(ctx context.Context, cmd contracts.ServiceCommand) error {

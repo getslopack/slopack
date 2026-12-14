@@ -35,6 +35,13 @@ If a run has several issues, the exit code is the first that applies, in this or
 
 Each code has a default exit code. A blocker always exits with 3. A warning alone leads to 4 only when it means part of the requested scope was not covered.
 
+### Input
+
+| Code | Severity | Exit | Meaning |
+|---|---|---|---|
+| `input.usage` | error | 2 | The command line is not valid: an unknown command or flag, a missing argument, or an identity file that is not an age identity file. |
+| `input.unreadable` | error | 2 | A file named on the command line, such as the archive, an identity file, or a recipients file, cannot be read. |
+
 ### Configuration
 
 | Code | Severity | Exit | Meaning |
@@ -79,6 +86,8 @@ These come from discovery and adapters, not from the user: the configuration rej
 
 | Code | Severity | Exit | Meaning |
 |---|---|---|---|
+| `restore.target_not_empty` | blocker | 3 | The restore target exists and is not an empty directory. Restore only writes to a missing or empty directory. |
+| `verify.unsupported_level` | blocker | 3 | The requested verification level is not available yet. Only `integrity` is. |
 | `operation.locked` | blocker | 3 | Another slopack operation holds the project lock. |
 | `operation.unfinished` | blocker | 3 | A previous operation did not finish. Its journal must be resumed or cleaned up first. |
 | `journal.corrupt` | error | 1 | The operation journal cannot be read. |
@@ -125,12 +134,13 @@ These come from discovery and adapters, not from the user: the configuration rej
 |---|---|---|---|
 | `compose.ambiguous_files` | blocker | 3 | The project has more than one default compose file. Name the files in `.slopack.yaml`. |
 | `compose.invalid_argument` | error | 2 | A project name, compose file, service, or variable name is not valid, or a variable would change how `docker` itself runs. |
+| `compose.project_exists` | blocker | 3 | Docker already has containers, volumes, or networks of the Compose project a restore would create. The project name comes from the target directory's name or from `name:` in the compose file. Restore into a directory with another name. |
 
 ### Filesystem source
 
 | Code | Severity | Exit | Meaning |
 |---|---|---|---|
-| `source.invalid_argument` | error | 2 | An exclude pattern is not valid, or the worktree is missing from the archive. |
+| `source.invalid_argument` | error | 2 | An exclude pattern or skipped path is not valid, or the worktree is missing from the archive. |
 
 ### Secret files
 

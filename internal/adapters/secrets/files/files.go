@@ -59,6 +59,10 @@ func (s *Files) Descriptor() contracts.AdapterDescriptor {
 	return contracts.AdapterDescriptor{ID: ID, Version: "0.1.0", Kind: domain.KindSecrets, PayloadVersion: 1, Capabilities: caps}
 }
 
+// Paths returns the files a capture of ProjectDir takes, so that the source
+// can leave them out.
+func (s *Files) Paths() ([]string, error) { return s.files(s.opt.ProjectDir) }
+
 // files returns the files to capture from dir. Named files must exist; the
 // default may be absent.
 func (s *Files) files(dir string) ([]string, error) {

@@ -67,7 +67,10 @@ type Capturer interface {
 
 type RestoreInput struct {
 	Resource domain.Resource
-	Exec     CommandExecutor
+	// Runtime reaches the services of the resource's runtime. The adapter
+	// starts the services it needs; the core stops them at cleanup. Nil if
+	// the resource does not run inside one.
+	Runtime RuntimeController
 	// DecodeMetadata strictly decodes the metadata returned at capture.
 	DecodeMetadata func(v any) error
 }
@@ -126,9 +129,15 @@ type CommandExecutor interface {
 	Exec(ctx context.Context, cmd ServiceCommand) error
 }
 
+// RuntimePreparer covers the prepare_runtime phase: it checks that the target
+// can hold a new runtime, for example that no project of the same name
+// exists, before anything is started.
+type RuntimePreparer interface {
+	PrepareRuntime(ctx context.Context) error
+}
+
 // RuntimeController starts and stops the services of a runtime. It covers the
-// prepare_runtime and start_app phases: the core starts the services data is
-// imported into, then the application.
+// start_app phase; adapters that import data start their own services.
 type RuntimeController interface {
 	CommandExecutor
 	// StartServices starts the named services, or all services if none are

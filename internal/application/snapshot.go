@@ -1,0 +1,219 @@
+package application
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"maps"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"filippo.io/age"
+
+	"github.com/getslopack/slopack/internal/archive"
+	"github.com/getslopack/slopack/internal/contracts"
+	"github.com/getslopack/slopack/internal/domain"
+	"github.com/getslopack/slopack/internal/manifest"
+	"github.com/getslopack/slopack/internal/planner"
+	"github.com/getslopack/slopack/internal/registry"
+	"github.com/getslopack/slopack/internal/reporting"
+)
+
+type SnapshotInput struct {
+	ProjectDir  string
+	ProjectName string
+	Output      string
+	Recipients  []age.Recipient
+	// Adapters are set up to read ProjectDir.
+	Adapters *registry.Registry
+	// Declared are the resources of the config; discovery finds the rest.
+	Declared []domain.Resource
+	DryRun   bool
+	// Version is the slopack version recorded as the producer.
+	Version string
+}
+
+// Snapshot captures the project into a new archive. A snapshot is live: no
+// service is stopped. It changes nothing in the project except slopack's
+// state directory.
+func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
+	start := time.Now()
+	rep := reporting.New(NewID(), "snapshot")
+	defer finish(rep, start)
+
+	resources, err := discover(ctx, in.Adapters, in.ProjectDir, in.Declared)
+	if err != nil {
+		rep.Add(err)
+		return rep
+	}
+	g, err := domain.NewGraph(resources)
+	if err != nil {
+		rep.Add(err)
+		return rep
+	}
+	plan, err := planner.Build(planner.Input{Operation: planner.Snapshot, Graph: g, Adapters: in.Adapters})
+	if err != nil {
+		rep.Add(err)
+		return rep
+	}
+	addPlan(rep, plan)
+	if !plan.Executable() || in.DryRun {
+		return rep
+	}
+	if len(in.Recipients) == 0 {
+		rep.Add(&domain.Error{Code: archive.CodeInvalidRecipient, Message: "no recipient: pass --recipient or --recipients-file"})
+		return rep
+	}
+
+	lock, j, err := begin(in.ProjectDir, rep.OperationID, rep.Command)
+	if err != nil {
+		rep.Add(err)
+		return rep
+	}
+	defer func() { _ = lock.Release() }()
+	defer func() { _ = j.Finish() }()
+
+	w, err := archive.Create(in.Output, in.Recipients)
+	if err != nil {
+		rep.Add(err)
+		return rep
+	}
+	m := &manifest.Manifest{
+		FormatVersion: manifest.FormatVersion,
+		SnapshotID:    NewID(),
+		CreatedAt:     time.Now().UTC().Format(time.RFC3339),
+		Producer:      manifest.Producer{Name: "slopack", Version: in.Version},
+		Project: manifest.Project{Name: in.ProjectName, Platform: manifest.Platform{
+			OS: runtime.GOOS, Architecture: runtime.GOARCH}},
+	}
+	for _, s := range plan.Steps {
+		err := snapshotStep(ctx, in.Adapters, g, w, m, s)
+		if rerr := record(j, s, err); err == nil {
+			err = rerr
+		}
+		if err != nil {
+			w.Abort()
+			rep.Add(err)
+			if s.Resource != "" {
+				rep.Resources = append(rep.Resources, reporting.ResourceResult{ID: s.Resource, Status: reporting.ItemFailed})
+			}
+			return rep
+		}
+		if s.Phase == domain.PhaseCapture {
+			rep.Resources = append(rep.Resources, reporting.ResourceResult{ID: s.Resource, Status: reporting.ItemPassed})
+		}
+	}
+	rep.SnapshotID = m.SnapshotID
+	return rep
+}
+
+func snapshotStep(ctx context.Context, reg *registry.Registry, g *domain.Graph, w *archive.Writer, m *manifest.Manifest, s planner.Step) error {
+	switch s.Phase {
+	case domain.PhasePreflight:
+		return nil
+	case domain.PhaseCapture:
+		return capture(ctx, reg, g, w, m, s.Resource)
+	case domain.PhasePack:
+		return pack(w, m)
+	}
+	return fmt.Errorf("%s: %w", s.Phase, errUnexpectedPhase)
+}
+
+func capture(ctx context.Context, reg *registry.Registry, g *domain.Graph, w *archive.Writer, m *manifest.Manifest, id domain.ResourceID) error {
+	r, a, err := adapterFor(reg, g, id)
+	if err != nil {
+		return err
+	}
+	prefix := "resources/" + namespace(id) + "/"
+	in := contracts.CaptureInput{Resource: r}
+	if rc := runtimeFor(r, g, reg); rc != nil {
+		in.Exec = rc
+	}
+	res, err := a.(contracts.Capturer).Capture(ctx, in, prefixed{w, prefix})
+	if err != nil {
+		return err
+	}
+	d := a.Descriptor()
+	mr := manifest.Resource{
+		ID: r.ID, Kind: r.Kind, AdapterID: r.AdapterID, AdapterVersion: d.Version, PayloadVersion: d.PayloadVersion,
+		Required: r.Required, DependsOn: r.DependsOn,
+	}
+	written := w.Written()
+	for _, p := range slices.Sorted(maps.Keys(written)) {
+		if strings.HasPrefix(p, prefix) {
+			mr.Artifacts = append(mr.Artifacts, written[p])
+		}
+	}
+	if res.Metadata != nil {
+		if err := mr.AdapterMetadata.Set(res.Metadata); err != nil {
+			return fmt.Errorf("%s: adapter metadata: %w", id, err)
+		}
+	}
+	m.Resources = append(m.Resources, mr)
+	return nil
+}
+
+// prefixed places a resource's artifacts in its namespace.
+type prefixed struct {
+	w      *archive.Writer
+	prefix string
+}
+
+func (p prefixed) Create(name string, sensitive bool) (io.WriteCloser, error) {
+	return p.w.Create(p.prefix+name, sensitive)
+}
+
+// pack writes RESTORE.md and the manifest, and publishes the archive.
+func pack(w *archive.Writer, m *manifest.Manifest) error {
+	doc, err := w.Create(restoreDoc, false)
+	if err != nil {
+		return err
+	}
+	if _, err := doc.Write([]byte(restoreText(m))); err != nil {
+		_ = doc.Close()
+		return err
+	}
+	if err := doc.Close(); err != nil {
+		return err
+	}
+	m.Files = []manifest.Artifact{w.Written()[restoreDoc]}
+	return w.Close(m)
+}
+
+// discover returns the declared resources and those the adapters find. When
+// the project has one runtime, each database runs inside it.
+func discover(ctx context.Context, reg *registry.Registry, dir string, declared []domain.Resource) ([]domain.Resource, error) {
+	out := slices.Clone(declared)
+	for _, a := range reg.Adapters() {
+		d, ok := a.(contracts.Discoverer)
+		if !ok {
+			continue
+		}
+		res, err := d.Discover(ctx, contracts.DiscoveryInput{ProjectDir: dir})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, res.Resources...)
+	}
+	var runtimes []domain.ResourceID
+	for _, r := range out {
+		if r.Kind == domain.KindRuntime {
+			runtimes = append(runtimes, r.ID)
+		}
+	}
+	if len(runtimes) == 1 {
+		for i, r := range out {
+			if r.Kind != domain.KindDatabase || len(r.DependsOn) > 0 {
+				continue
+			}
+			out[i].DependsOn = slices.Clone(runtimes)
+			// A runtime that depends on the database is not where it runs.
+			if _, err := domain.NewGraph(out); err != nil {
+				out[i].DependsOn = nil
+			}
+		}
+	}
+	return out, nil
+}

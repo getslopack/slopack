@@ -2,6 +2,7 @@ package archive
 
 import (
 	"archive/tar"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -25,9 +26,11 @@ import (
 type Writer struct {
 	target string
 	f      *os.File
-	enc    io.WriteCloser
-	zw     *zstd.Encoder
-	tw     *tar.Writer
+	// sum hashes the encrypted bytes as written, to check the file read back.
+	sum hash.Hash
+	enc io.WriteCloser
+	zw  *zstd.Encoder
+	tw  *tar.Writer
 
 	buf     []byte
 	written map[string]manifest.Artifact
@@ -49,8 +52,8 @@ func Create(target string, recipients []age.Recipient) (*Writer, error) {
 	if err != nil {
 		return nil, err
 	}
-	w := &Writer{target: target, f: f, written: map[string]manifest.Artifact{}, folded: map[string]bool{}}
-	if w.enc, err = age.Encrypt(f, recipients...); err != nil {
+	w := &Writer{target: target, f: f, sum: sha256.New(), written: map[string]manifest.Artifact{}, folded: map[string]bool{}}
+	if w.enc, err = age.Encrypt(io.MultiWriter(f, w.sum), recipients...); err != nil {
 		w.Abort()
 		return nil, err
 	}
@@ -213,6 +216,9 @@ func (w *Writer) Close(m *manifest.Manifest) (err error) {
 	if err := w.f.Sync(); err != nil {
 		return err
 	}
+	if err := w.checkWritten(); err != nil {
+		return err
+	}
 	tmp := w.f.Name()
 	if err := w.f.Close(); err != nil {
 		return err
@@ -230,6 +236,23 @@ func (w *Writer) Close(m *manifest.Manifest) (err error) {
 		return err
 	}
 	return syncDir(filepath.Dir(w.target))
+}
+
+// checkWritten reads the file back and compares it with what was written.
+// Without an identity the archive cannot be decrypted here, so this catches
+// storage errors, not encryption errors.
+func (w *Writer) checkWritten() error {
+	if _, err := w.f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, w.f); err != nil {
+		return err
+	}
+	if !bytes.Equal(h.Sum(nil), w.sum.Sum(nil)) {
+		return errorf(CodeCorrupt, "%s differs from what was written; check the disk", w.f.Name())
+	}
+	return nil
 }
 
 // Abort removes the temporary file. It is safe to call more than once.

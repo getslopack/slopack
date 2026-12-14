@@ -31,6 +31,8 @@ The file must be one YAML document of at most 1 MiB. Unknown fields, duplicate k
 
 Paths in `source` and `secrets` are relative to the project root and cannot leave it.
 
+The current binary supports `runtime.adapter: runtime.compose` with `runtime.config.files`, and one `db.postgresql` resource with `config.service`, `config.database`, and `config.user`. A non-empty `source.include` is a `config.invalid` error. `checks` and `external_dependencies` are parsed but not used yet.
+
 ## Example
 
 ```yaml
