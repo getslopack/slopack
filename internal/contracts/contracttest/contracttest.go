@@ -185,6 +185,11 @@ func cancellation(t *testing.T, c Case) {
 	if q, ok := a.(contracts.Quiescer); ok {
 		calls["Quiesce"] = func() error { _, err := q.Quiesce(ctx, contracts.QuiesceInput{Resource: r}); return err }
 	}
+	if rc, ok := a.(contracts.RuntimeController); ok {
+		calls["Exec"] = func() error { return rc.Exec(ctx, contracts.ServiceCommand{Service: "db", Args: []string{"true"}}) }
+		calls["StartServices"] = func() error { return rc.StartServices(ctx) }
+		calls["StopServices"] = func() error { return rc.StopServices(ctx) }
+	}
 	if cl, ok := a.(contracts.Cleaner); ok {
 		calls["Cleanup"] = func() error { return cl.Cleanup(ctx, contracts.CleanupInput{Resource: r}) }
 	}

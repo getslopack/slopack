@@ -20,14 +20,16 @@ const (
 // phaseContracts maps each phase an adapter may declare to the interface that
 // implements it. Phases not listed here are run by the core.
 var phaseContracts = map[domain.Phase]func(contracts.Adapter) bool{
-	domain.PhaseDiscover:   implements[contracts.Discoverer],
-	domain.PhasePlan:       implements[contracts.Planner],
-	domain.PhaseQuiesce:    implements[contracts.Quiescer],
-	domain.PhaseResume:     implements[contracts.Quiescer],
-	domain.PhaseCapture:    implements[contracts.Capturer],
-	domain.PhaseImportData: implements[contracts.Restorer],
-	domain.PhaseCheck:      implements[contracts.Verifier],
-	domain.PhaseCleanup:    implements[contracts.Cleaner],
+	domain.PhaseDiscover:       implements[contracts.Discoverer],
+	domain.PhasePlan:           implements[contracts.Planner],
+	domain.PhaseQuiesce:        implements[contracts.Quiescer],
+	domain.PhaseResume:         implements[contracts.Quiescer],
+	domain.PhaseCapture:        implements[contracts.Capturer],
+	domain.PhasePrepareRuntime: implements[contracts.RuntimeController],
+	domain.PhaseImportData:     implements[contracts.Restorer],
+	domain.PhaseStartApp:       implements[contracts.RuntimeController],
+	domain.PhaseCheck:          implements[contracts.Verifier],
+	domain.PhaseCleanup:        implements[contracts.Cleaner],
 }
 
 func implements[T any](a contracts.Adapter) bool {

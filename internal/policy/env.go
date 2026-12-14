@@ -12,6 +12,9 @@ var inheritedEnv = []string{
 	"DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY",
 }
 
+// Inherited reports whether a child process inherits the variable from slopack.
+func Inherited(name string) bool { return slices.Contains(inheritedEnv, name) }
+
 // ChildEnv builds the environment of a child process from the allowed part of
 // parent plus extra variables set explicitly by the caller. Extra wins on conflict.
 func ChildEnv(parent []string, extra map[string]string) []string {

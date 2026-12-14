@@ -98,6 +98,35 @@ type Cleaner interface {
 	Cleanup(ctx context.Context, in CleanupInput) error
 }
 
+// ServiceCommand is a command run inside a service of a runtime.
+type ServiceCommand struct {
+	Service string
+	Args    []string
+	// Env sets variables inside the service. Values are passed through the
+	// environment, never as arguments, so they may be secrets.
+	Env    map[string]string
+	Stdin  io.Reader
+	Stdout io.Writer
+}
+
+// CommandExecutor runs commands inside runtime services. A database adapter
+// uses it to reach its server without a published port.
+type CommandExecutor interface {
+	Exec(ctx context.Context, cmd ServiceCommand) error
+}
+
+// RuntimeController starts and stops the services of a runtime. It covers the
+// prepare_runtime and start_app phases: the core starts the services data is
+// imported into, then the application.
+type RuntimeController interface {
+	CommandExecutor
+	// StartServices starts the named services, or all services if none are
+	// named, and waits until they are running and healthy.
+	StartServices(ctx context.Context, services ...string) error
+	// StopServices stops the named services, or all of them, keeping their data.
+	StopServices(ctx context.Context, services ...string) error
+}
+
 // ArtifactWriter stores payload files of one resource. The core decides where
 // they live in the archive; name is relative to the resource namespace.
 type ArtifactWriter interface {
