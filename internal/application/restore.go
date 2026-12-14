@@ -58,6 +58,10 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 	defer func() { _ = x.Remove() }()
 	m := x.Manifest
 	rep.SnapshotID = m.SnapshotID
+	if err := platformCheck(m); err != nil {
+		rep.Add(err)
+		return rep
+	}
 
 	reg, err := in.Adapters(m, in.Target)
 	if err != nil {

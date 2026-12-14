@@ -54,6 +54,27 @@ The manifest lists every artifact with its path, total size, and SHA-256 over th
 
 `RESTORE.md` is plain Markdown for a person who has the archive and nothing else: the resources it holds and the commands to verify and restore it. It never contains secret values.
 
+### Restore platforms
+
+`project.platform` is the system the snapshot was taken on. An archive that can be restored only on some systems also has `project.restore_platforms`:
+
+```yaml
+project:
+  name: app
+  platform: {os: windows, architecture: amd64}
+  restore_platforms:
+    os: [windows]
+    reasons:
+      - code: snapshot.declared_platform
+        message: .slopack.yaml lists windows
+    omitted: 0
+```
+
+- `os` lists the systems by Go name (`darwin`, `linux`, `windows`), sorted. It always includes the system the snapshot was taken on, and never lists all of them: such an archive has no `restore_platforms`.
+- `reasons` holds up to 20 reasons, each a code and a one-line message; `omitted` counts the rest.
+
+The snapshot warns with `snapshot.platform_bound`, and RESTORE.md lists the systems and reasons. On any other system, restore stops with `restore.platform_unsupported` before it writes anything, and verify reports the same code as a warning. The field is a statement by the producer, not a defense: an archive that claims to be portable is still checked entry by entry when it is restored.
+
 ### Writing
 
 The archive is written to a temporary file in the target directory, synced, and published with a hard link, which fails if the target exists. An existing archive is never replaced. On any error the temporary file is removed.

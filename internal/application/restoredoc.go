@@ -20,6 +20,16 @@ func restoreText(m *manifest.Manifest) string {
 	for _, r := range m.Resources {
 		fmt.Fprintf(&b, "- `%s` (%s)\n", r.ID, r.AdapterID)
 	}
+	if rp := m.Project.RestorePlatforms; rp != nil {
+		fmt.Fprintf(&b, "\n## Platforms\n\nThis archive can be restored only on %s. On other systems restore stops before it writes anything, because:\n\n",
+			strings.Join(rp.OS, ", "))
+		for _, r := range rp.Reasons {
+			fmt.Fprintf(&b, "- %s (`%s`)\n", r.Message, r.Code)
+		}
+		if rp.Omitted > 0 {
+			fmt.Fprintf(&b, "- and %d more\n", rp.Omitted)
+		}
+	}
 	b.WriteString(`
 ## Steps
 

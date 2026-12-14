@@ -3,8 +3,11 @@ package manifest
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"go.yaml.in/yaml/v4"
 
@@ -25,7 +28,12 @@ const (
 	// PartSuffixLen is the length of ".part-000000", appended to every
 	// artifact path to name its tar entries.
 	PartSuffixLen = len(".part-000000")
+	// MaxReasons bounds the reasons kept for restore_platforms.
+	MaxReasons = 20
 )
+
+// OperatingSystems are the systems slopack runs on, by GOOS name, sorted.
+var OperatingSystems = []string{"darwin", "linux", "windows"}
 
 type Manifest struct {
 	FormatVersion int        `yaml:"format_version"`
@@ -45,6 +53,23 @@ type Producer struct {
 type Project struct {
 	Name     string   `yaml:"name"`
 	Platform Platform `yaml:"platform"`
+	// RestorePlatforms, if set, limits the systems the archive can be
+	// restored on.
+	RestorePlatforms *RestorePlatforms `yaml:"restore_platforms,omitempty"`
+}
+
+type RestorePlatforms struct {
+	// OS are the systems, sorted; the one the snapshot was taken on is one.
+	OS      []string         `yaml:"os"`
+	Reasons []PlatformReason `yaml:"reasons"`
+	// Omitted counts reasons left out to bound the manifest.
+	Omitted int `yaml:"omitted"`
+}
+
+// PlatformReason is why an archive cannot be restored on some systems.
+type PlatformReason struct {
+	Code    domain.Code `yaml:"code"`
+	Message string      `yaml:"message"`
 }
 
 type Platform struct {
@@ -203,6 +228,11 @@ func (m *Manifest) Validate() error {
 	if m.Project.Name == "" || m.Project.Platform.OS == "" || m.Project.Platform.Architecture == "" {
 		return invalid("project name and platform are required")
 	}
+	if rp := m.Project.RestorePlatforms; rp != nil {
+		if err := rp.validate(m.Project.Platform.OS); err != nil {
+			return err
+		}
+	}
 
 	seen := map[string]bool{}
 	check := func(a Artifact) error {
@@ -258,4 +288,29 @@ func (m *Manifest) Validate() error {
 		return invalid("%v", err)
 	}
 	return nil
+}
+
+func (rp *RestorePlatforms) validate(taken string) error {
+	if len(rp.OS) == 0 || len(rp.OS) == len(OperatingSystems) || !slices.IsSorted(rp.OS) || !slices.Contains(rp.OS, taken) {
+		return invalid("restore_platforms.os must be a sorted list of some systems, including %s, where the snapshot was taken", taken)
+	}
+	for i, os := range rp.OS {
+		if !slices.Contains(OperatingSystems, os) || i > 0 && rp.OS[i-1] == os {
+			return invalid("restore_platforms.os: %q is not a known system or is listed twice", os)
+		}
+	}
+	if len(rp.Reasons) == 0 || len(rp.Reasons) > MaxReasons || rp.Omitted < 0 {
+		return invalid("restore_platforms needs 1 to %d reasons and a count of the others", MaxReasons)
+	}
+	for _, r := range rp.Reasons {
+		if r.Code == "" || !printable(r.Message) {
+			return invalid("restore_platforms: every reason needs a code and a printable message")
+		}
+	}
+	return nil
+}
+
+// printable reports whether s is non-empty UTF-8 text on one line.
+func printable(s string) bool {
+	return s != "" && utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl)
 }

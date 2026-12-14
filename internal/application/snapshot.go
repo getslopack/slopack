@@ -33,6 +33,8 @@ type SnapshotInput struct {
 	DryRun   bool
 	// Version is the slopack version recorded as the producer.
 	Version string
+	// Platforms limit the systems the archive can be restored on.
+	Platforms []PlatformLimit
 }
 
 // Snapshot captures the project into a new archive. A snapshot is live: no
@@ -59,6 +61,14 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 		return rep
 	}
 	addPlan(rep, plan)
+	platforms, err := restorePlatforms(in.Platforms)
+	if err != nil {
+		rep.Add(err)
+		return rep
+	}
+	if platforms != nil {
+		rep.Add(&domain.Error{Code: CodePlatformBound, Message: "the archive can be restored " + because(platforms)})
+	}
 	if hostOS == "windows" {
 		if err := modesDerived(g, "Windows keeps no permission bits: files are recorded as 0644, or 0600 if only you can access them or they are secrets, "+
 			"directories as 0755 or 0700, and executable bits are lost"); err != nil {
@@ -92,7 +102,7 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 		CreatedAt:     time.Now().UTC().Format(time.RFC3339),
 		Producer:      manifest.Producer{Name: "slopack", Version: in.Version},
 		Project: manifest.Project{Name: in.ProjectName, Platform: manifest.Platform{
-			OS: hostOS, Architecture: runtime.GOARCH}},
+			OS: hostOS, Architecture: runtime.GOARCH}, RestorePlatforms: platforms},
 	}
 	for _, s := range plan.Steps {
 		err := snapshotStep(ctx, in.Adapters, g, w, m, s)

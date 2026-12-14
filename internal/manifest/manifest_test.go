@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -91,6 +92,55 @@ func TestParseRejects(t *testing.T) {
 		var de *domain.Error
 		if !errors.As(err, &de) || de.Code != tt.code {
 			t.Errorf("%s: error = %v, want %s", name, err, tt.code)
+		}
+	}
+}
+
+func bound() *Manifest {
+	m := valid()
+	m.Project.Platform.OS = "windows"
+	m.Project.RestorePlatforms = &RestorePlatforms{
+		OS:      []string{"windows"},
+		Reasons: []PlatformReason{{Code: "snapshot.declared_platform", Message: ".slopack.yaml lists windows"}},
+	}
+	return m
+}
+
+func TestRestorePlatforms(t *testing.T) {
+	b, err := bound().Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Parse(b)
+	if err != nil || got.Project.RestorePlatforms == nil || got.Project.RestorePlatforms.OS[0] != "windows" {
+		t.Fatalf("Parse = %+v, %v\n%s", got, err, b)
+	}
+	if b, _ := valid().Encode(); strings.Contains(string(b), "restore_platforms") {
+		t.Errorf("an archive for any system lists restore_platforms:\n%s", b)
+	}
+
+	tests := map[string]func(*RestorePlatforms){
+		"no systems":       func(rp *RestorePlatforms) { rp.OS = nil },
+		"every system":     func(rp *RestorePlatforms) { rp.OS = OperatingSystems },
+		"not where taken":  func(rp *RestorePlatforms) { rp.OS = []string{"linux"} },
+		"unsorted":         func(rp *RestorePlatforms) { rp.OS = []string{"windows", "linux"} },
+		"twice":            func(rp *RestorePlatforms) { rp.OS = []string{"windows", "windows"} },
+		"unknown system":   func(rp *RestorePlatforms) { rp.OS = []string{"plan9", "windows"} },
+		"no reasons":       func(rp *RestorePlatforms) { rp.Reasons = nil },
+		"too many reasons": func(rp *RestorePlatforms) { rp.Reasons = slices.Repeat(rp.Reasons, MaxReasons+1) },
+		"negative omitted": func(rp *RestorePlatforms) { rp.Omitted = -1 },
+		"no code":          func(rp *RestorePlatforms) { rp.Reasons[0].Code = "" },
+		"no message":       func(rp *RestorePlatforms) { rp.Reasons[0].Message = "" },
+		"escape":           func(rp *RestorePlatforms) { rp.Reasons[0].Message = "a\x1b[2Jb" },
+		"not utf-8":        func(rp *RestorePlatforms) { rp.Reasons[0].Message = "a\xffb" },
+	}
+	for name, change := range tests {
+		m := bound()
+		change(m.Project.RestorePlatforms)
+		if err := m.Validate(); err == nil {
+			t.Errorf("%s: Validate accepted the manifest", name)
+		} else {
+			wantCode(t, err, CodeInvalid)
 		}
 	}
 }

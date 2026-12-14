@@ -9,6 +9,14 @@ project:
     platform:
         os: linux
         architecture: amd64
+    restore_platforms:
+        os:
+            - darwin
+            - linux
+        reasons:
+            - code: snapshot.name_not_portable
+              message: 'src/aux.c: aux is a reserved name on Windows'
+        omitted: 0
 files:
     - path: RESTORE.md
       size_bytes: 1
