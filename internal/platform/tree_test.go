@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 
@@ -96,13 +95,11 @@ func TestTreeRoundTrip(t *testing.T) {
 
 func TestWriteTreeRejectsSpecialFiles(t *testing.T) {
 	dir := t.TempDir()
+	special := specialFiles(t, dir)
 	if err := os.Symlink("/etc/passwd", filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Mkfifo(filepath.Join(dir, "fifo"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range []string{"link", "fifo"} {
+	for _, p := range append(special, "link") {
 		var buf bytes.Buffer
 		wantCode(t, WriteTree(context.Background(), dir, []string{p}, &buf), CodeUnsupportedFile)
 	}

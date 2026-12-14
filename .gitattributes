@@ -1,0 +1,3 @@
+# Check out LF on every platform: golden files are compared byte for byte,
+# and fixture scripts and compose files run inside Linux containers.
+* text=auto eol=lf
