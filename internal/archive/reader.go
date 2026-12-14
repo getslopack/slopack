@@ -91,7 +91,7 @@ func (x *extractor) run(src io.Reader, identities []age.Identity) (*manifest.Man
 	if err != nil {
 		var noMatch *age.NoIdentityMatchError
 		if errors.As(err, &noMatch) {
-			return nil, errorf(CodeDecryptFailed, "no identity matches this archive")
+			return nil, errorf(CodeDecryptFailed, "no given identity opens this archive: it was encrypted to other keys, or its header is damaged")
 		}
 		return nil, errorf(CodeCorrupt, "not a readable age file: %v", err)
 	}

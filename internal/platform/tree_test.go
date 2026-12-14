@@ -125,6 +125,8 @@ func TestExtractTreeRejectsHostileEntries(t *testing.T) {
 		"symlink":    {Name: "link", Typeflag: tar.TypeSymlink, Linkname: "/etc"},
 		"hardlink":   {Name: "hard", Typeflag: tar.TypeLink, Linkname: "/etc/passwd"},
 		"device":     {Name: "dev", Typeflag: tar.TypeChar, Devmajor: 1, Devminor: 3},
+		"block":      {Name: "blk", Typeflag: tar.TypeBlock, Devmajor: 8},
+		"fifo":       {Name: "fifo", Typeflag: tar.TypeFifo},
 	}
 	for name, hdr := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -179,4 +181,53 @@ func TestExtractTreeRejectsTruncatedStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantCode(t, ExtractTree(context.Background(), t.TempDir(), bytes.NewReader(buf.Bytes()[:5000])), CodeInvalidTree)
+}
+
+func tarOf(t *testing.T, entries ...tar.Header) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, hdr := range entries {
+		if err := tw.WriteHeader(&hdr); err != nil {
+			t.Fatal(err)
+		}
+		if hdr.Size > 0 {
+			_, _ = tw.Write(bytes.Repeat([]byte("x"), int(hdr.Size)))
+		}
+	}
+	_ = tw.Close()
+	return &buf
+}
+
+func TestExtractTreeRejectsConflictingEntries(t *testing.T) {
+	file := func(name string) tar.Header {
+		return tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o644, Size: 1}
+	}
+	for name, tc := range map[string]struct {
+		entries []tar.Header
+		want    domain.Code
+	}{
+		"duplicate file":      {[]tar.Header{file("a"), file("a")}, CodeFileExists},
+		"file under a file":   {[]tar.Header{file("a"), file("a/b")}, CodeInvalidTree},
+		"directory as a file": {[]tar.Header{file("a"), {Name: "a/", Typeflag: tar.TypeDir, Mode: 0o755}}, CodeInvalidTree},
+	} {
+		t.Run(name, func(t *testing.T) {
+			wantCode(t, ExtractTree(context.Background(), t.TempDir(), tarOf(t, tc.entries...)), tc.want)
+		})
+	}
+}
+
+func TestExtractTreeDropsSpecialModeBits(t *testing.T) {
+	dst := t.TempDir()
+	err := ExtractTree(context.Background(), dst, tarOf(t,
+		tar.Header{Name: "d/", Typeflag: tar.TypeDir, Mode: 0o1777},
+		tar.Header{Name: "d/run", Typeflag: tar.TypeReg, Mode: 0o6755, Size: 1}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]fs.FileMode{"d": fs.ModeDir | 0o777, "d/run": 0o755} {
+		if info, err := os.Stat(filepath.Join(dst, name)); err != nil || info.Mode() != want {
+			t.Errorf("%s: %v, %v; want %v", name, info.Mode(), err, want)
+		}
+	}
 }

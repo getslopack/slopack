@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/getslopack/slopack/internal/domain"
 )
@@ -146,7 +147,7 @@ func ExtractTree(ctx context.Context, dir string, r io.Reader) error {
 		mode := fs.FileMode(hdr.Mode).Perm()
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := root.MkdirAll(native, 0o700); err != nil {
+			if err := mkdirAll(root, native, hdr.Name); err != nil {
 				return err
 			}
 			dirs = append(dirs, dirMode{native, mode})
@@ -169,7 +170,7 @@ func ExtractTree(ctx context.Context, dir string, r io.Reader) error {
 
 func extractFile(root *os.Root, name string, mode fs.FileMode, hdr *tar.Header, r io.Reader) error {
 	if parent := filepath.Dir(name); parent != "." {
-		if err := root.MkdirAll(parent, 0o700); err != nil {
+		if err := mkdirAll(root, parent, hdr.Name); err != nil {
 			return err
 		}
 	}
@@ -192,6 +193,14 @@ func extractFile(root *os.Root, name string, mode fs.FileMode, hdr *tar.Header, 
 		return err
 	}
 	return root.Chtimes(name, hdr.ModTime, hdr.ModTime)
+}
+
+func mkdirAll(root *os.Root, dir, entry string) error {
+	err := root.MkdirAll(dir, 0o700)
+	if errors.Is(err, fs.ErrExist) || errors.Is(err, syscall.ENOTDIR) {
+		return invalidTree("entry %q needs the directory %s, which is a file", entry, filepath.ToSlash(dir))
+	}
+	return err
 }
 
 func invalidTree(format string, args ...any) error {

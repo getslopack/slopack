@@ -36,9 +36,11 @@ This means someone who can make the user open an archive, including one encrypte
 - **Path tricks.** The tar layer allows only regular files with names slopack itself would write. Absolute paths, `..`, links, devices, and duplicate entries are rejected.
 - **Resource exhaustion.** The zstd window is capped at 8 MiB. The number of entries, total size, compression ratio, and manifest size are limited, and free disk space is checked.
 - **Parser attacks.** YAML is parsed strictly, with size limits and without anchors or aliases.
+- **File trees inside the archive.** `files.tar` of the source and secrets is checked again while it is restored: only regular files and directories with clean relative paths, written through an `os.Root` so that a symbolic link in the target cannot redirect them. Setuid, setgid, and sticky bits are dropped. A duplicate file, or a file where a directory is needed, stops the restore.
+- **Adapter payloads.** An adapter reads its own artifacts as untrusted input: names that become paths are validated, and metadata is decoded strictly.
 - **Premature use.** Everything goes into a private staging directory (mode 0700) and stays there until the whole stream is read, authenticated, and checked against the manifest. Nothing is published, run, or imported before that.
 
-The limits are listed in [archive-format.md](archive-format.md).
+The limits are listed in [archive-format.md](archive-format.md). A damaged or truncated archive, or one encrypted to other keys, stops a restore before the target directory is created; the tests are `TestMaliciousArchives` and `TestDamagedArchive` in `internal/archive`, `TestExtractTree*` in `internal/platform`, and `TestDamagedArchiveChangesNothing` in `internal/application`.
 
 ### Malicious code or images in a restored project
 
