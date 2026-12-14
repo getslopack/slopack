@@ -162,12 +162,12 @@ func TestPaths(t *testing.T) {
 	code(t, err, CodeMissingFile)
 }
 
-// wantMode checks mode where the system keeps it, and on Windows that a
-// file without group and other bits is private.
+// wantMode checks mode where the system keeps it, and on Windows, where
+// secrets are captured as private, that the file is private.
 func wantMode(t *testing.T, path string, mode os.FileMode) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
-		if ok, err := platform.IsPrivate(path); mode&0o077 == 0 && (!ok || err != nil) {
+		if ok, err := platform.IsPrivate(path); !ok || err != nil {
 			t.Errorf("%s is not private: %v", path, err)
 		}
 		return

@@ -1,0 +1,90 @@
+package application
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"filippo.io/age"
+
+	"github.com/getslopack/slopack/internal/adapters/source/filesystem"
+	"github.com/getslopack/slopack/internal/archive"
+	"github.com/getslopack/slopack/internal/manifest"
+	"github.com/getslopack/slopack/internal/planner"
+	"github.com/getslopack/slopack/internal/registry"
+	"github.com/getslopack/slopack/internal/reporting"
+)
+
+// TestModesDerivedOnWindows checks that a snapshot taken on Windows, whose
+// permission bits are derived, says so when it is taken and wherever its
+// executable bits would matter on restore.
+func TestModesDerivedOnWindows(t *testing.T) {
+	for name, tc := range map[string]struct {
+		from, to          string
+		snapshot, restore bool
+	}{
+		"windows to linux":   {"windows", "linux", true, true},
+		"windows to windows": {"windows", "windows", true, false},
+		"linux to linux":     {"linux", "linux", false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Cleanup(func(old string) func() { return func() { hostOS = old } }(hostOS))
+			e := newEnv(t)
+			if err := os.MkdirAll(e.project, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(e.project, "seed.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			files := func(dir string) *registry.Registry {
+				fs, err := filesystem.New(filesystem.Options{ProjectDir: dir, Skip: []string{StateDir}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return register(t, fs)
+			}
+
+			hostOS = tc.from
+			rep := Snapshot(context.Background(), SnapshotInput{
+				ProjectDir: e.project, ProjectName: "app", Output: e.output,
+				Recipients: []age.Recipient{e.identity.Recipient()}, Adapters: files(e.project), Version: "0.0.0-test",
+			})
+			status(t, rep, reporting.StatusPassed)
+			warned(t, "snapshot", rep, tc.snapshot)
+
+			f, err := os.Open(e.output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			x, err := archive.Extract(f, []age.Identity{e.identity}, t.TempDir(), archive.DefaultLimits())
+			_ = f.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc, _ := os.ReadFile(filepath.Join(x.Dir, "RESTORE.md"))
+			_ = x.Remove()
+			if strings.Contains(string(doc), "chmod +x") != (tc.from == "windows") {
+				t.Errorf("RESTORE.md:\n%s", doc)
+			}
+
+			hostOS = tc.to
+			res := e.restore(nil, filepath.Join(t.TempDir(), "restored"), func(in *RestoreInput) {
+				in.Interactive, in.Confirm = true, func(planner.Plan) bool { return true }
+				in.Adapters = func(_ *manifest.Manifest, target string) (*registry.Registry, error) { return files(target), nil }
+			})
+			status(t, res, reporting.StatusPassed)
+			warned(t, "restore", res, tc.restore)
+		})
+	}
+}
+
+func warned(t *testing.T, op string, rep *reporting.Report, want bool) {
+	t.Helper()
+	got := slices.ContainsFunc(rep.Warnings, func(is reporting.Issue) bool { return is.Code == CodeModesDerived })
+	if got != want {
+		t.Errorf("%s warned of derived modes: %v, want %v; warnings %+v", op, got, want, rep.Warnings)
+	}
+}

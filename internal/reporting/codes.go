@@ -89,6 +89,7 @@ var codes = map[domain.Code]codeInfo{
 	"restore.target_not_empty":    {SeverityBlocker, ExitBlocked},
 	"verify.unsupported_level":    {SeverityBlocker, ExitBlocked},
 	"restore.unsupported_payload": {SeverityBlocker, ExitBlocked},
+	"snapshot.modes_derived":      {SeverityWarning, ExitOK},
 
 	// Adapter codes are literals: the core must not import adapters. Each
 	// adapter's tests check that its codes are documented.
