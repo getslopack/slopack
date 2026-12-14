@@ -92,6 +92,7 @@ var codes = map[domain.Code]codeInfo{
 	"snapshot.modes_derived":       {SeverityWarning, ExitOK},
 	"snapshot.platform_bound":      {SeverityWarning, ExitOK},
 	"snapshot.platform_excluded":   {SeverityError, ExitInput},
+	"snapshot.not_portable":        {SeverityBlocker, ExitBlocked},
 	"restore.platform_unsupported": {SeverityBlocker, ExitBlocked},
 
 	// Adapter codes are literals: the core must not import adapters. Each

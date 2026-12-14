@@ -35,6 +35,8 @@ type SnapshotInput struct {
 	Version string
 	// Platforms limit the systems the archive can be restored on.
 	Platforms []domain.PlatformLimit
+	// RequirePortable refuses an archive that some systems could not restore.
+	RequirePortable bool
 }
 
 // Snapshot captures the project into a new archive. A snapshot is live: no
@@ -64,6 +66,9 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 	// The declared limits are checked before anything is written; those of
 	// file names are known only after the capture.
 	declared, err := restorePlatforms(in.Platforms)
+	if err == nil && in.RequirePortable && declared != nil {
+		err = notPortable(declared)
+	}
 	if err != nil {
 		rep.Add(err)
 		return rep
@@ -109,7 +114,11 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 		var err error
 		if s.Phase == domain.PhasePack {
 			m.Project.RestorePlatforms, err = restorePlatforms(limits)
-			bound(rep, m.Project.RestorePlatforms)
+			if rp := m.Project.RestorePlatforms; err == nil && in.RequirePortable && rp != nil {
+				err = notPortable(rp)
+			} else {
+				bound(rep, rp)
+			}
 		}
 		if err == nil {
 			err = snapshotStep(ctx, in.Adapters, g, w, m, s, &limits)

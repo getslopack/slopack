@@ -44,7 +44,7 @@ type IO struct {
 }
 
 const usage = `usage:
-  slopack snapshot --output FILE.slopack (--recipient R | --recipients-file FILE)... [--project-dir DIR] [--dry-run] [--json]
+  slopack snapshot --output FILE.slopack (--recipient R | --recipients-file FILE)... [--project-dir DIR] [--require-portable] [--dry-run] [--json]
   slopack archive ...    same as snapshot
   slopack restore ARCHIVE --target DIR --identity FILE [--dry-run] [--approve PLAN_ID] [--json]
   slopack verify ARCHIVE --identity FILE [--level integrity] [--json]
@@ -130,6 +130,7 @@ func snapshot(ctx context.Context, args []string, w Wiring, version string) (*re
 	dir := fs.String("project-dir", ".", "")
 	output := fs.String("output", "", "")
 	dryRun := fs.Bool("dry-run", false, "")
+	portable := fs.Bool("require-portable", false, "")
 	json := fs.Bool("json", false, "")
 	var recipients, recipientFiles list
 	fs.Var(&recipients, "recipient", "")
@@ -187,7 +188,7 @@ func snapshot(ctx context.Context, args []string, w Wiring, version string) (*re
 	}
 	rep := application.Snapshot(ctx, application.SnapshotInput{
 		ProjectDir: projectDir, ProjectName: name, Output: *output, Recipients: rs,
-		Adapters: reg, Declared: declared, DryRun: *dryRun, Version: version, Platforms: platforms,
+		Adapters: reg, Declared: declared, DryRun: *dryRun, Version: version, Platforms: platforms, RequirePortable: *portable,
 	})
 	return rep, *json, nil
 }

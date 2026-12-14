@@ -13,6 +13,25 @@
 
 Docker Compose v2 is not tested. The current Compose line is v5.
 
+## Operating systems
+
+slopack is built for Linux, macOS, and Windows on amd64 and arm64. CI runs every test that does not need Docker on `ubuntu-latest`, `macos-latest`, and `windows-latest`. The Docker tests (`SLOPACK_DOCKER_TESTS=1`) do not run in CI yet.
+
+| | Linux | macOS | Windows |
+|---|---|---|---|
+| Unit and adapter tests | CI | CI | CI |
+| Snapshot and restore against Docker | by hand | by hand (Docker Desktop) | not verified |
+| Permission bits | kept | kept | derived; see [archive-format.md](archive-format.md#file-trees) |
+| Private files (staging, journal, secrets) | mode 0600 and 0700 | mode 0600 and 0700 | access list for the user and the system |
+
+An archive moves between systems unless it holds `restore_platforms`: from `platforms` in `.slopack.yaml`, or from file names some systems cannot create. Restore elsewhere stops before it writes anything; `snapshot --require-portable` refuses to write such an archive. The rules are in [archive-format.md](archive-format.md#restore-platforms).
+
+| Archive from | to Linux | to macOS | to Windows |
+|---|---|---|---|
+| Linux | yes | unless names differ only in case | unless names differ only in case, or Windows does not allow them |
+| macOS | yes | yes | unless Windows does not allow the names |
+| Windows | yes, without executable bits (`snapshot.modes_derived`) | the same | yes |
+
 ## Format versions
 
 slopack versions four formats separately. Each version is a whole number starting at 1. The version of the slopack binary never stands in for any of them.

@@ -13,6 +13,7 @@ import (
 
 	"github.com/getslopack/slopack/internal/adapters/source/filesystem"
 	"github.com/getslopack/slopack/internal/archive"
+	"github.com/getslopack/slopack/internal/journal"
 	"github.com/getslopack/slopack/internal/manifest"
 	"github.com/getslopack/slopack/internal/planner"
 	"github.com/getslopack/slopack/internal/registry"
@@ -111,6 +112,18 @@ func TestNamesLimitPlatforms(t *testing.T) {
 		}
 		return register(t, fs)
 	}
+	strict := Snapshot(context.Background(), SnapshotInput{
+		ProjectDir: e.project, ProjectName: "app", Output: e.output, RequirePortable: true,
+		Recipients: []age.Recipient{e.identity.Recipient()}, Adapters: files(e.project), Version: "0.0.0-test",
+	})
+	status(t, strict, reporting.StatusBlocked, CodeNotPortable)
+	if _, err := os.Lstat(e.output); err == nil {
+		t.Error("--require-portable published the archive")
+	}
+	if op, _, err := journal.Read(filepath.Join(e.project, StateDir)); op != nil || err != nil {
+		t.Errorf("journal left: %v, %v", op, err)
+	}
+
 	rep := Snapshot(context.Background(), SnapshotInput{
 		ProjectDir: e.project, ProjectName: "app", Output: e.output,
 		Recipients: []age.Recipient{e.identity.Recipient()}, Adapters: files(e.project), Version: "0.0.0-test",

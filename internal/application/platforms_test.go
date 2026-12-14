@@ -152,3 +152,33 @@ func TestRestorePlatforms(t *testing.T) {
 		})
 	}
 }
+
+func TestRequirePortable(t *testing.T) {
+	for name, tc := range map[string]struct {
+		dryRun bool
+		limits []domain.PlatformLimit
+		want   reporting.Status
+		codes  []domain.Code
+	}{
+		"portable":        {false, nil, reporting.StatusPassed, nil},
+		"declared":        {false, []domain.PlatformLimit{limit("declared", hostOS)}, reporting.StatusBlocked, []domain.Code{CodeNotPortable}},
+		"declared, dry":   {true, []domain.PlatformLimit{limit("declared", hostOS)}, reporting.StatusBlocked, []domain.Code{CodeNotPortable}},
+		"excludes no one": {false, []domain.PlatformLimit{limit("any", domain.OperatingSystems...)}, reporting.StatusPassed, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			if err := os.MkdirAll(e.project, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			rep := Snapshot(context.Background(), SnapshotInput{
+				ProjectDir: e.project, ProjectName: "app", Output: e.output,
+				Recipients: []age.Recipient{e.identity.Recipient()}, Adapters: register(t, source()...),
+				Version: "0.0.0-test", Platforms: tc.limits, RequirePortable: true, DryRun: tc.dryRun,
+			})
+			status(t, rep, tc.want, tc.codes...)
+			if _, err := os.Lstat(e.output); (err == nil) != (tc.want == reporting.StatusPassed && !tc.dryRun) {
+				t.Errorf("archive written: %v", err == nil)
+			}
+		})
+	}
+}
