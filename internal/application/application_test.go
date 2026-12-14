@@ -370,3 +370,76 @@ func TestCodesAreDocumented(t *testing.T) {
 		}
 	}
 }
+
+// TestDamagedArchiveChangesNothing: a restore of an archive that fails to
+// decrypt or authenticate stops before the target exists and leaves no
+// staging behind, and verify reports the integrity check failed.
+func TestDamagedArchiveChangesNothing(t *testing.T) {
+	e := newEnv(t)
+	status(t, e.snapshot(false), reporting.StatusPassed)
+	data, err := os.ReadFile(e.output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	flip := func(i int) []byte {
+		b := slices.Clone(data)
+		b[i] ^= 1
+		return b
+	}
+	for name, tc := range map[string]struct {
+		data []byte
+		id   age.Identity
+		// codes are the acceptable codes. Which one a damaged header gives
+		// depends on the byte: it may break parsing or unwrapping.
+		codes []domain.Code
+	}{
+		"truncated":      {data[:len(data)-100], e.identity, []domain.Code{archive.CodeCorrupt}},
+		"damaged data":   {flip(len(data) - 50), e.identity, []domain.Code{archive.CodeCorrupt}},
+		"damaged header": {flip(100), e.identity, []domain.Code{archive.CodeCorrupt, archive.CodeDecryptFailed}},
+		"wrong key":      {data, other, []domain.Code{archive.CodeDecryptFailed}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "damaged.slopack")
+			if err := os.WriteFile(path, tc.data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			staging := t.TempDir()
+			dir := filepath.Join(t.TempDir(), "restored")
+			rep := e.restore(newTarget(), dir, func(in *RestoreInput) {
+				in.Archive, in.Identities, in.StagingParent = path, []age.Identity{tc.id}, staging
+				in.Interactive, in.Confirm = true, func(planner.Plan) bool { return true }
+			})
+			failed(t, rep, tc.codes)
+			if _, err := os.Lstat(dir); err == nil {
+				t.Error("the target was created")
+			}
+			v := Verify(VerifyInput{Archive: path, Identities: []age.Identity{tc.id}, Level: reporting.LevelIntegrity,
+				StagingParent: staging, Limits: archive.DefaultLimits()})
+			failed(t, v, tc.codes)
+			if len(v.Checks) != 1 || v.Checks[0].Status != reporting.ItemFailed || v.AchievedLevel != "" {
+				t.Errorf("verify = %+v", v)
+			}
+			if entries, _ := os.ReadDir(staging); len(entries) != 0 {
+				t.Errorf("staging holds %d entries", len(entries))
+			}
+		})
+	}
+}
+
+// failed checks that rep failed with a single error of one of codes, and
+// the exit code of that error.
+func failed(t *testing.T, rep *reporting.Report, codes []domain.Code) {
+	t.Helper()
+	exit := rep.Finalize()
+	if rep.Status != reporting.StatusFailed || len(rep.Errors) != 1 || len(rep.Blockers) != 0 || !slices.Contains(codes, rep.Errors[0].Code) {
+		t.Fatalf("status %s, errors %+v, blockers %+v; want one of %v", rep.Status, rep.Errors, rep.Blockers, codes)
+	}
+	want := map[domain.Code]int{archive.CodeCorrupt: reporting.ExitFailed, archive.CodeDecryptFailed: reporting.ExitInput}[rep.Errors[0].Code]
+	if exit != want {
+		t.Errorf("exit %d, want %d", exit, want)
+	}
+}

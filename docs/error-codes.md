@@ -105,7 +105,7 @@ These come from discovery and adapters, not from the user: the configuration rej
 |---|---|---|---|
 | `archive.exists` | error | 2 | The output file already exists. slopack never overwrites an archive. |
 | `archive.invalid_recipient` | error | 2 | A recipient is not post-quantum, or a passphrase is combined with other recipients. |
-| `archive.decrypt_failed` | error | 2 | No given identity or passphrase opens the archive. |
+| `archive.decrypt_failed` | error | 2 | No given identity or passphrase opens the archive. The archive was encrypted to other keys, or its encryption header is damaged; age cannot tell these apart. |
 | `archive.corrupt` | error | 1 | The archive is truncated or was changed. Nothing from it was kept. |
 | `archive.invalid` | error | 1 | The archive breaks the format: an unexpected entry, a bad name, parts out of order, data after the end, or content that does not match the manifest. |
 | `archive.limit_exceeded` | error | 1 | The archive exceeds an extraction limit, such as entries, total size, or expansion ratio. The message names the limit. |

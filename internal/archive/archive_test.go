@@ -381,6 +381,18 @@ func TestMaliciousArchives(t *testing.T) {
 		{"symlink", 0, nil, func(tw *tar.Writer, _ io.Writer) {
 			add(t, tw, &tar.Header{Name: "RESTORE.md.part-000000", Typeflag: tar.TypeSymlink, Linkname: "/etc/passwd"}, nil)
 		}, CodeInvalid},
+		{"hardlink", 0, nil, func(tw *tar.Writer, _ io.Writer) {
+			add(t, tw, &tar.Header{Name: "RESTORE.md.part-000000", Typeflag: tar.TypeLink, Linkname: "/etc/passwd"}, nil)
+		}, CodeInvalid},
+		{"directory", 0, nil, func(tw *tar.Writer, _ io.Writer) {
+			add(t, tw, &tar.Header{Name: "RESTORE.md.part-000000", Typeflag: tar.TypeDir}, nil)
+		}, CodeInvalid},
+		{"fifo", 0, nil, func(tw *tar.Writer, _ io.Writer) {
+			add(t, tw, &tar.Header{Name: "RESTORE.md.part-000000", Typeflag: tar.TypeFifo}, nil)
+		}, CodeInvalid},
+		{"device", 0, nil, func(tw *tar.Writer, _ io.Writer) {
+			add(t, tw, &tar.Header{Name: "RESTORE.md.part-000000", Typeflag: tar.TypeChar, Devmajor: 1, Devminor: 3}, nil)
+		}, CodeInvalid},
 		{"path traversal", 0, nil, func(tw *tar.Writer, _ io.Writer) {
 			add(t, tw, &tar.Header{Name: "../evil.part-000000"}, doc)
 		}, CodeInvalid},
