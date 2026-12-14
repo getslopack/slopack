@@ -40,6 +40,9 @@ func Verify(in VerifyInput) *reporting.Report {
 	}
 	defer func() { _ = x.Remove() }()
 	rep.SnapshotID = x.Manifest.SnapshotID
+	if err := platformCheck(x.Manifest); err != nil {
+		rep.Warn(err)
+	}
 	rep.AchievedLevel = reporting.LevelIntegrity
 	rep.Checks = append(rep.Checks, reporting.CheckResult{ID: "integrity", Status: reporting.ItemPassed})
 	return rep

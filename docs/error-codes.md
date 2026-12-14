@@ -86,9 +86,12 @@ These come from discovery and adapters, not from the user: the configuration rej
 
 | Code | Severity | Exit | Meaning |
 |---|---|---|---|
+| `restore.platform_unsupported` | blocker | 3 | The archive can be restored only on other systems, as its `restore_platforms` say; restore stops before it writes anything. Verify reports it as a warning: integrity does not depend on the system. |
 | `restore.target_not_empty` | blocker | 3 | The restore target exists and is not an empty directory. Restore only writes to a missing or empty directory. |
 | `restore.unsupported_payload` | blocker | 3 | The archive holds a `payload_version` newer than the resource's adapter in this slopack reads. Restore with a newer slopack. Integrity can still be verified. |
 | `snapshot.modes_derived` | warning | 0 | The snapshot was taken on Windows, which keeps no permission bits, so its files have derived ones and no executable bits. Reported by the snapshot, and by a restore on Linux or macOS; run `chmod +x` on scripts that need it. |
+| `snapshot.platform_bound` | warning | 0 | The archive can be restored only on some systems. The report and RESTORE.md say which and why. |
+| `snapshot.platform_excluded` | error | 2 | The snapshot is limited to systems that do not include the one it is taken on, so it could not be restored where it was made. |
 | `verify.unsupported_level` | blocker | 3 | The requested verification level is not available yet. Only `integrity` is. |
 | `operation.locked` | blocker | 3 | Another slopack operation holds the project lock. |
 | `operation.unfinished` | blocker | 3 | A previous operation did not finish. Its journal must be resumed or cleaned up first. |
