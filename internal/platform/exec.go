@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"strings"
@@ -29,10 +30,13 @@ type Command struct {
 	Args []string
 	// Env adds variables to the child's environment, which otherwise holds
 	// only the variables policy.ChildEnv allows. Values may be secrets.
-	Env    map[string]string
-	Dir    string
-	Stdin  io.Reader
-	Stdout io.Writer
+	Env map[string]string
+	// Settings adds variables that are not secret, such as GIT_CONFIG_NOSYSTEM=1,
+	// so their values may also appear in arguments. Env wins on conflict.
+	Settings map[string]string
+	Dir      string
+	Stdin    io.Reader
+	Stdout   io.Writer
 }
 
 type Runner interface {
@@ -52,7 +56,12 @@ func (e Exec) Run(ctx context.Context, c Command) error {
 		return err
 	}
 	cmd := exec.CommandContext(ctx, c.Path, c.Args...)
-	cmd.Env = policy.ChildEnv(os.Environ(), c.Env)
+	extra := maps.Clone(c.Settings)
+	if extra == nil {
+		extra = map[string]string{}
+	}
+	maps.Copy(extra, c.Env)
+	cmd.Env = policy.ChildEnv(os.Environ(), extra)
 	cmd.Dir = c.Dir
 	cmd.Stdin = c.Stdin
 	cmd.Stdout = c.Stdout

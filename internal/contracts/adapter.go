@@ -28,6 +28,8 @@ type DiscoveryInput struct {
 
 type DiscoveryResult struct {
 	Resources []domain.Resource
+	// Warnings say what the snapshot will leave out, as in CaptureResult.
+	Warnings []error
 }
 
 // Discoverer finds resources in a project. It must not mutate anything.

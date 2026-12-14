@@ -150,6 +150,19 @@ A pattern without a slash matches a name at any depth; one with a slash matches 
 
 What the default list drops is reported as the warning `source.excluded_by_default`. The compose files (`runtime.config.files`, or the default compose file found) must stay in the source: excluding one, or a directory above it, is the blocker `source.required_excluded`.
 
+## Git repository
+
+`source.git` captures a repository whose root is the project directory. Its artifacts:
+
+- `repo.bundle`: a Git bundle of the local branches, the tags, the latest stash entry, and HEAD, with every object they reach. A repository without commits has no bundle.
+- `staged.patch`: the staged changes, as `git diff --cached --binary` against HEAD, so it holds new, changed, deleted and binary files and mode changes. It is empty when nothing is staged.
+
+The adapter metadata records the object format, the branch HEAD points to or the commit of a detached HEAD, and the remotes. A remote keeps its first URL without credentials: an http or https URL loses its user, password, query and fragment; an ssh URL keeps its user but not a password. Other URLs, such as local paths, are dropped with the warning `git.remote_dropped`. Nothing else of `.git` is kept: not `.git/config`, hooks, credential helpers, remote-tracking branches, or reflogs.
+
+Unstaged changes and untracked files are in the worktree that `source.filesystem` captures. A restore runs `git init`, adds the bundle's objects and refs without fetching, sets HEAD, loads its tree into the index, and applies the staged patch to the index only. The worktree comes from `source.filesystem`, so `git status` in the target shows the same staged, unstaged, deleted and untracked files as in the project. A restore fails with `platform.file_exists` if the target already has `.git`.
+
+A snapshot is blocked with `git.unsupported_state` if a restore could not reproduce the repository: see [error-codes.md](error-codes.md#git-source). A project inside another repository, or a machine without git, gets a snapshot of the files only, with a warning.
+
 ## Versioning
 
 The archive's `format_version` lives in `manifest.yaml`. Because the manifest is last and encrypted, a reader learns the format version only after a full authenticated read. A reader that does not support the version stops without publishing anything and reports which slopack version it needs. Which versions are read and what counts as a breaking change is in [compatibility.md](compatibility.md#format-versions).

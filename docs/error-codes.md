@@ -150,6 +150,17 @@ These come from discovery and adapters, not from the user: the configuration rej
 | `source.invalid_argument` | error | 2 | An include or exclude pattern, or a skipped or required path, is not valid, or the worktree is missing from the archive. |
 | `source.required_excluded` | blocker | 3 | `source.exclude` or a default exclusion drops a compose file, or a directory above it. |
 
+### Git source
+
+| Code | Severity | Exit | Meaning |
+|---|---|---|---|
+| `git.invalid_argument` | error | 2 | The repository's metadata or artifacts in the archive are missing or not valid. |
+| `git.not_installed` | warning | 0 | The project has `.git`, but git is not installed. The snapshot keeps the files without the history, branches and index. |
+| `git.not_root` | warning | 0 | The project is a subdirectory of a Git repository. The snapshot keeps the files without the history. |
+| `git.remote_dropped` | warning | 0 | A remote is not kept, because its URL is not http, https, ssh or git, for example a local path. |
+| `git.stash_truncated` | warning | 0 | The repository has more than one stash entry; only the latest is kept. |
+| `git.unsupported_state` | blocker | 3 | The repository is in a state a restore cannot reproduce: an unfinished merge, rebase, cherry-pick, revert or bisect; merge conflicts; submodules, LFS, a sparse checkout, assume-unchanged entries, a shallow or partial clone, or a linked worktree. |
+
 ### Secret files
 
 | Code | Severity | Exit | Meaning |

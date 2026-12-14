@@ -105,6 +105,13 @@ var codes = map[domain.Code]codeInfo{
 	"source.excluded_by_default": {SeverityWarning, ExitOK},
 	"source.required_excluded":   {SeverityBlocker, ExitBlocked},
 
+	"git.invalid_argument":  {SeverityError, ExitInput},
+	"git.not_installed":     {SeverityWarning, ExitOK},
+	"git.not_root":          {SeverityWarning, ExitOK},
+	"git.remote_dropped":    {SeverityWarning, ExitOK},
+	"git.stash_truncated":   {SeverityWarning, ExitOK},
+	"git.unsupported_state": {SeverityBlocker, ExitBlocked},
+
 	"secrets.invalid_argument": {SeverityError, ExitInput},
 	"secrets.missing_file":     {SeverityBlocker, ExitBlocked},
 
