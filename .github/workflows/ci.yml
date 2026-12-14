@@ -41,3 +41,35 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.16.0
+
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.27.x
+          check-latest: true
+
+      - name: Test
+        run: |
+          set -o pipefail
+          go version
+          go vet ./...
+          go test -race ./... 2>&1 | tee test.log
+
+      # One annotation with every failure: annotations are readable on the
+      # run page without signing in, but only ten are kept per step.
+      - name: Report failures
+        if: failure()
+        run: |
+          msg=$(grep -E -- '--- FAIL|^FAIL|panic:|\.go:[0-9]+:' test.log | head -300 | awk '{printf "%s%%0A", $0}')
+          echo "::error::${msg}"

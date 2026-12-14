@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/getslopack/slopack/internal/domain"
+	"github.com/getslopack/slopack/internal/platform"
 )
 
 const (
@@ -63,6 +64,9 @@ func Begin(dir string, op Operation) (*Journal, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+	if err := platform.MakePrivate(dir); err != nil {
+		return nil, err
+	}
 	path := filepath.Join(dir, fileName)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if errors.Is(err, fs.ErrExist) {
@@ -79,7 +83,7 @@ func Begin(dir string, op Operation) (*Journal, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syncDir(dir); err != nil {
+	if err := platform.SyncDir(dir); err != nil {
 		_ = f.Close()
 		return nil, err
 	}
@@ -107,7 +111,7 @@ func (j *Journal) Finish() error {
 	if err := os.Remove(j.path); err != nil {
 		return err
 	}
-	return syncDir(filepath.Dir(j.path))
+	return platform.SyncDir(filepath.Dir(j.path))
 }
 
 func (j *Journal) write(r record) error {
@@ -168,13 +172,4 @@ func Read(dir string) (*Operation, []Entry, error) {
 
 func corrupt(format string, args ...any) error {
 	return &domain.Error{Code: CodeCorrupt, Message: fmt.Sprintf(format, args...)}
-}
-
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = d.Close() }()
-	return d.Sync()
 }

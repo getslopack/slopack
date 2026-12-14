@@ -106,6 +106,8 @@ The expansion ratio stops archive bombs early. In the spike, 8 GiB of zeros pack
 
 `source.filesystem` and `secrets.files` store files as one artifact, `files.tar`: an uncompressed PAX tar inside the archive's own tar. It holds regular files and directories only, with relative paths, permission bits, and file modification times. Ownership, setuid, setgid and sticky bits are not kept. Symbolic links, pipes, sockets and devices stop the capture.
 
+Windows keeps no permission bits, so a tree captured there records derived ones: 0644 for files and 0755 for directories, without group and other bits when the access list allows only the current user and the system, and without write bits when the file is read-only. Executable bits are lost. Restoring on Windows gives such private entries that access list and drops the other bits.
+
 Restoring a tree never replaces a file and writes nothing outside the target, even through a symbolic link already in the target. Directories may already exist, so the two trees can share them. A file that already exists stops the restore with `platform.file_exists`; an entry that is not a regular file or directory, or that needs a directory where a file is, with `platform.invalid_tree`.
 
 `source.filesystem` captures the whole project directory except `.git`, which belongs to `source.git`, and slopack archives, including one being written into the project. The full list of default exclusions is not fixed yet.

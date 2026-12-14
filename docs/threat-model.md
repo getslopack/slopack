@@ -50,7 +50,7 @@ Docker containers are not a VM. slopack does not claim protection against contai
 
 ### Other local users
 
-- Staging directories are 0700 and secret files are 0600.
+- Staging directories are 0700 and secret files are 0600. On Windows, which has no permission bits, they get an access list that is not inherited and allows only the current user and the system.
 - Secret values are never passed as process arguments, which other users can read. They go through the environment of the child process.
 - Child processes inherit only an allowlist of environment variables.
 - A project lock and an operation journal prevent two operations from racing on the same project.
@@ -80,4 +80,5 @@ An application that starts can still send email, charge cards, or call webhooks.
 - **macOS (Docker Desktop).** Containers run in a VM, and its networking differs from a Linux engine: host access goes through `host.docker.internal`. Isolation results from Linux do not carry over.
 - **Linux.** Rootful and rootless Docker differ in what a container escape would give an attacker.
 - **Both.** Deleting a file on an SSD or a copy-on-write filesystem does not erase it. slopack removes plaintext staging, but cannot guarantee it is unrecoverable; keep staging on an encrypted disk.
-- **Out of scope.** Windows and remote Docker contexts.
+- **Windows.** Private files are protected by access lists, as above. Running Compose and PostgreSQL through Docker Desktop on Windows is not verified yet.
+- **Out of scope.** Remote Docker contexts.

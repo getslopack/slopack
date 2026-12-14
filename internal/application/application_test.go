@@ -221,9 +221,12 @@ func TestSnapshotFailureLeavesNoArchive(t *testing.T) {
 func TestSnapshotRefusesUnfinishedOperation(t *testing.T) {
 	e := newEnv(t)
 	state := filepath.Join(e.project, StateDir)
-	if _, err := journal.Begin(state, journal.Operation{ID: "x", Command: "restore", StartedAt: time.Now()}); err != nil {
+	j, err := journal.Begin(state, journal.Operation{ID: "x", Command: "restore", StartedAt: time.Now()})
+	if err != nil {
 		t.Fatal(err)
 	}
+	// Windows cannot remove the directory while the file is open.
+	t.Cleanup(func() { _ = j.Finish() })
 	status(t, e.snapshot(false), reporting.StatusBlocked, journal.CodeUnfinished)
 }
 
