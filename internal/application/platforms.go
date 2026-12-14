@@ -13,6 +13,9 @@ const (
 	CodePlatformBound       domain.Code = "snapshot.platform_bound"
 	CodePlatformExcluded    domain.Code = "snapshot.platform_excluded"
 	CodePlatformUnsupported domain.Code = "restore.platform_unsupported"
+
+	// ReasonDeclared is the reason of a limit the project config declares.
+	ReasonDeclared domain.Code = "snapshot.declared_platform"
 )
 
 // PlatformLimit restricts the systems a snapshot can be restored on.

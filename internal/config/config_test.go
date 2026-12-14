@@ -80,8 +80,16 @@ func TestParseSpecExample(t *testing.T) {
 }
 
 func TestParseMinimal(t *testing.T) {
-	if _, err := Parse([]byte("config_version: 1\nproject: a\n")); err != nil {
-		t.Fatal(err)
+	c, err := Parse([]byte("config_version: 1\nproject: a\n"))
+	if err != nil || c.Platforms != nil {
+		t.Fatalf("config = %+v, %v", c, err)
+	}
+}
+
+func TestParsePlatforms(t *testing.T) {
+	c, err := Parse([]byte("config_version: 1\nproject: a\nplatforms: [windows, linux]\n"))
+	if err != nil || len(c.Platforms) != 2 {
+		t.Fatalf("config = %+v, %v", c, err)
 	}
 }
 
@@ -108,6 +116,10 @@ func TestParseRejects(t *testing.T) {
 		"check path":       head + "checks:\n  - {type: http, service: web, port: 80, path: health, expected_status: 200}\n",
 		"check status":     head + "checks:\n  - {type: http, service: web, port: 80, path: /}\n",
 		"oversized":        head + "# " + strings.Repeat("x", MaxSize) + "\n",
+		"no platforms":     head + "platforms: []\n",
+		"unknown platform": head + "platforms: [plan9]\n",
+		"go name only":     head + "platforms: [macos]\n",
+		"platform twice":   head + "platforms: [linux, linux]\n",
 	}
 	for name, src := range tests {
 		t.Run(name, func(t *testing.T) {

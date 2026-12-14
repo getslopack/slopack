@@ -177,12 +177,17 @@ func snapshot(ctx context.Context, args []string, w Wiring, version string) (*re
 		return nil, *json, err
 	}
 	name := filepath.Base(projectDir)
+	var platforms []application.PlatformLimit
 	if cfg != nil {
 		name = cfg.Project
+		if cfg.Platforms != nil {
+			platforms = append(platforms, application.PlatformLimit{OS: cfg.Platforms, Reason: manifest.PlatformReason{
+				Code: application.ReasonDeclared, Message: config.FileName + " lists platforms " + strings.Join(cfg.Platforms, ", ")}})
+		}
 	}
 	rep := application.Snapshot(ctx, application.SnapshotInput{
 		ProjectDir: projectDir, ProjectName: name, Output: *output, Recipients: rs,
-		Adapters: reg, Declared: declared, DryRun: *dryRun, Version: version,
+		Adapters: reg, Declared: declared, DryRun: *dryRun, Version: version, Platforms: platforms,
 	})
 	return rep, *json, nil
 }
