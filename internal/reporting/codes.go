@@ -84,10 +84,11 @@ var codes = map[domain.Code]codeInfo{
 
 	// Codes of packages that import reporting are literals; their tests
 	// check that they are documented.
-	"input.usage":              {SeverityError, ExitInput},
-	"input.unreadable":         {SeverityError, ExitInput},
-	"restore.target_not_empty": {SeverityBlocker, ExitBlocked},
-	"verify.unsupported_level": {SeverityBlocker, ExitBlocked},
+	"input.usage":                 {SeverityError, ExitInput},
+	"input.unreadable":            {SeverityError, ExitInput},
+	"restore.target_not_empty":    {SeverityBlocker, ExitBlocked},
+	"verify.unsupported_level":    {SeverityBlocker, ExitBlocked},
+	"restore.unsupported_payload": {SeverityBlocker, ExitBlocked},
 
 	// Adapter codes are literals: the core must not import adapters. Each
 	// adapter's tests check that its codes are documented.

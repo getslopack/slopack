@@ -1,7 +1,11 @@
 package manifest
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -128,5 +132,37 @@ func TestValidate(t *testing.T) {
 	}
 	if err := valid().Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestReadsEveryFormatVersion parses a manifest of each format_version a
+// release wrote. A new format version adds its file; none is ever removed.
+// The current version must also encode to the same bytes, so that its
+// schema cannot change without a new version.
+func TestReadsEveryFormatVersion(t *testing.T) {
+	files, err := filepath.Glob("testdata/format-*.yaml")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no golden manifests: %v", err)
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := Parse(b)
+		if err != nil {
+			t.Errorf("%s: %v", f, err)
+			continue
+		}
+		if f != fmt.Sprintf("testdata/format-%d.yaml", FormatVersion) {
+			continue
+		}
+		again, err := m.Encode()
+		if err != nil || !bytes.Equal(again, b) {
+			t.Errorf("%s encodes differently:\n%s", f, again)
+		}
+	}
+	if _, err := os.Stat(fmt.Sprintf("testdata/format-%d.yaml", FormatVersion)); err != nil {
+		t.Errorf("no golden manifest for the current format: %v", err)
 	}
 }

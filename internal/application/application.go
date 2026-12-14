@@ -21,9 +21,10 @@ import (
 )
 
 const (
-	CodeUnreadable       domain.Code = "input.unreadable"
-	CodeTargetNotEmpty   domain.Code = "restore.target_not_empty"
-	CodeUnsupportedLevel domain.Code = "verify.unsupported_level"
+	CodeUnreadable         domain.Code = "input.unreadable"
+	CodeTargetNotEmpty     domain.Code = "restore.target_not_empty"
+	CodeUnsupportedLevel   domain.Code = "verify.unsupported_level"
+	CodeUnsupportedPayload domain.Code = "restore.unsupported_payload"
 )
 
 // StateDir is the directory in a project that holds slopack's lock and

@@ -11,6 +11,8 @@ import (
 
 	"github.com/getslopack/slopack/internal/adapters/database/kvdir"
 	"github.com/getslopack/slopack/internal/archive"
+	"github.com/getslopack/slopack/internal/contracts"
+	"github.com/getslopack/slopack/internal/domain"
 	"github.com/getslopack/slopack/internal/manifest"
 	"github.com/getslopack/slopack/internal/planner"
 	"github.com/getslopack/slopack/internal/registry"
@@ -87,5 +89,98 @@ func TestAnotherDatabaseAdapter(t *testing.T) {
 	}
 	if data, _ := tg.db.Data("database:main"); string(data) != "rows" {
 		t.Errorf("the fake database restored %q", data)
+	}
+}
+
+// variant is kvdir writing a payload_version kvdir does not read, or
+// discovering its database as optional.
+type variant struct {
+	*kvdir.KVDir
+	newer, optional bool
+}
+
+func (v variant) Descriptor() contracts.AdapterDescriptor {
+	d := v.KVDir.Descriptor()
+	if v.newer {
+		d.PayloadVersion++
+	}
+	return d
+}
+
+func (v variant) Discover(ctx context.Context, in contracts.DiscoveryInput) (contracts.DiscoveryResult, error) {
+	res, err := v.KVDir.Discover(ctx, in)
+	for i := range res.Resources {
+		res.Resources[i].Required = !v.optional
+	}
+	return res, err
+}
+
+// TestRestoreWithoutTheAdapter restores archives this build cannot fully
+// read: integrity still verifies, a required resource blocks the restore
+// before anything is written, and an optional one is left out.
+func TestRestoreWithoutTheAdapter(t *testing.T) {
+	for name, tc := range map[string]struct {
+		newer, optional bool
+		// restore registers kvdir for the restore.
+		restore bool
+		want    reporting.Status
+		code    domain.Code
+	}{
+		"unknown adapter":          {false, false, false, reporting.StatusBlocked, registry.CodeAdapterNotFound},
+		"newer payload":            {true, false, true, reporting.StatusBlocked, CodeUnsupportedPayload},
+		"optional unknown adapter": {false, true, false, reporting.StatusPartial, registry.CodeAdapterNotFound},
+		"optional newer payload":   {true, true, true, reporting.StatusPartial, CodeUnsupportedPayload},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			if err := os.MkdirAll(e.project, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			kv := variant{newKV(t, t.TempDir()), tc.newer, tc.optional}
+			rep := Snapshot(context.Background(), SnapshotInput{
+				ProjectDir: e.project, ProjectName: "app", Output: e.output,
+				Recipients: []age.Recipient{e.identity.Recipient()},
+				Adapters:   register(t, append(source(), kv)...), Version: "0.0.0-test",
+			})
+			status(t, rep, reporting.StatusPassed)
+
+			v := Verify(VerifyInput{Archive: e.output, Identities: []age.Identity{e.identity}, Level: reporting.LevelIntegrity,
+				StagingParent: t.TempDir(), Limits: archive.DefaultLimits()})
+			status(t, v, reporting.StatusPassed)
+
+			restored := filepath.Join(t.TempDir(), "kv")
+			dir := filepath.Join(t.TempDir(), "restored")
+			tg := newTarget()
+			res := e.restore(tg, dir, func(in *RestoreInput) {
+				in.Interactive, in.Confirm = true, func(planner.Plan) bool { return true }
+				in.Adapters = func(*manifest.Manifest, string) (*registry.Registry, error) {
+					if tc.restore {
+						return register(t, tg.db, tg.runtime, newKV(t, restored)), nil
+					}
+					return register(t, tg.db, tg.runtime), nil
+				}
+			})
+			if _, err := os.Lstat(restored); err == nil {
+				t.Error("the database was restored")
+			}
+			if !tc.optional {
+				status(t, res, tc.want, tc.code)
+				if _, err := os.Lstat(dir); err == nil {
+					t.Error("a blocked restore created the target")
+				}
+				return
+			}
+			status(t, res, tc.want)
+			i := slices.IndexFunc(res.Resources, func(r reporting.ResourceResult) bool { return r.ID == "database:cache" })
+			if i < 0 || res.Resources[i].Status != reporting.ItemNotVerified {
+				t.Errorf("resources = %+v", res.Resources)
+			}
+			if len(res.Warnings) != 1 || res.Warnings[0].Code != tc.code {
+				t.Errorf("warnings = %+v", res.Warnings)
+			}
+			if data, _ := tg.db.Data("database:main"); string(data) != "rows" {
+				t.Errorf("the other database restored %q", data)
+			}
+		})
 	}
 }

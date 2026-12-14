@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 	"time"
 
 	"filippo.io/age"
@@ -68,12 +69,16 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 		rep.Add(err)
 		return rep
 	}
-	plan, err := planner.Build(planner.Input{Operation: planner.Restore, Graph: g, Adapters: reg})
+	plan, err := planner.Build(planner.Input{Operation: planner.Restore, Graph: g, Adapters: payloadCheck{reg, m}})
 	if err != nil {
 		rep.Add(err)
 		return rep
 	}
 	addPlan(rep, plan)
+	// The archive holds them, but they are not restored.
+	for _, e := range plan.Skipped {
+		rep.Resources = append(rep.Resources, reporting.ResourceResult{ID: e.Resource, Status: reporting.ItemNotVerified})
+	}
 	if !plan.Executable() || in.DryRun {
 		return rep
 	}
@@ -159,6 +164,27 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 		}
 	}
 	return rep
+}
+
+// payloadCheck refuses adapters that write an older payload_version than
+// the archive holds. An adapter reads every version up to the one it writes.
+type payloadCheck struct {
+	*registry.Registry
+	m *manifest.Manifest
+}
+
+func (p payloadCheck) ForResource(r domain.Resource) (contracts.Adapter, error) {
+	a, err := p.Registry.ForResource(r)
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(p.m.Resources, func(mr manifest.Resource) bool { return mr.ID == r.ID })
+	if d := a.Descriptor(); i >= 0 && p.m.Resources[i].PayloadVersion > d.PayloadVersion {
+		return nil, &domain.Error{Code: CodeUnsupportedPayload, Resource: r.ID, Message: fmt.Sprintf(
+			"the archive holds payload_version %d of %s, and this slopack reads up to %d; restore with a newer slopack",
+			p.m.Resources[i].PayloadVersion, d.ID, d.PayloadVersion)}
+	}
+	return a, nil
 }
 
 func restoreStep(ctx context.Context, reg *registry.Registry, g *domain.Graph, staging string, resources map[domain.ResourceID]manifest.Resource, s planner.Step) error {
