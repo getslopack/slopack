@@ -1,0 +1,261 @@
+// Package fake provides in-memory runtime and database adapters. They run the
+// core without Docker or a database server, and are not registered in the
+// binary.
+package fake
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"maps"
+	"slices"
+	"sync"
+
+	"github.com/getslopack/slopack/internal/contracts"
+	"github.com/getslopack/slopack/internal/domain"
+)
+
+const (
+	FeatureLogicalDump    domain.Feature = "logical_dump"
+	FeatureOfflineRestore domain.Feature = "offline_restore"
+
+	CodeNotFound domain.Code = "fake.not_found"
+)
+
+const dumpName = "dump.bin"
+
+func notFound(id domain.ResourceID, format string, args ...any) error {
+	return &domain.Error{Code: CodeNotFound, Resource: id, Message: fmt.Sprintf(format, args...)}
+}
+
+func capabilities(phases []domain.Phase, features ...domain.Feature) domain.Capabilities {
+	c, err := domain.NewCapabilities(phases, features)
+	if err != nil {
+		panic(err) // the phases below are core phases
+	}
+	return c
+}
+
+// Database keeps databases as byte strings keyed by resource ID. Several
+// instances with different IDs act as different adapters of one kind.
+type Database struct {
+	id   string
+	mu   sync.Mutex
+	data map[domain.ResourceID][]byte
+}
+
+// NewDatabase returns a database adapter that discovers the given databases.
+func NewDatabase(id string, data map[domain.ResourceID][]byte) *Database {
+	return &Database{id: id, data: maps.Clone(data)}
+}
+
+func (d *Database) Descriptor() contracts.AdapterDescriptor {
+	return contracts.AdapterDescriptor{
+		ID:             d.id,
+		Version:        "0.0.0",
+		Kind:           domain.KindDatabase,
+		PayloadVersion: 1,
+		Capabilities: capabilities(
+			[]domain.Phase{domain.PhaseDiscover, domain.PhasePlan, domain.PhaseCapture, domain.PhaseImportData, domain.PhaseCheck},
+			FeatureLogicalDump, FeatureOfflineRestore,
+		),
+	}
+}
+
+// Data returns the stored database, for example after a restore.
+func (d *Database) Data(id domain.ResourceID) ([]byte, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	b, ok := d.data[id]
+	return slices.Clone(b), ok
+}
+
+func (d *Database) Discover(ctx context.Context, _ contracts.DiscoveryInput) (contracts.DiscoveryResult, error) {
+	if err := ctx.Err(); err != nil {
+		return contracts.DiscoveryResult{}, err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var res contracts.DiscoveryResult
+	for _, id := range slices.Sorted(maps.Keys(d.data)) {
+		res.Resources = append(res.Resources, domain.Resource{ID: id, Kind: domain.KindDatabase, AdapterID: d.id, Required: true})
+	}
+	return res, nil
+}
+
+func (d *Database) Plan(ctx context.Context, _ contracts.PlanInput) (contracts.AdapterPlan, error) {
+	if err := ctx.Err(); err != nil {
+		return contracts.AdapterPlan{}, err
+	}
+	return contracts.AdapterPlan{Phases: []domain.Phase{domain.PhaseCapture, domain.PhaseImportData, domain.PhaseCheck}}, nil
+}
+
+func (d *Database) Capture(ctx context.Context, in contracts.CaptureInput, out contracts.ArtifactWriter) (contracts.CaptureResult, error) {
+	if err := ctx.Err(); err != nil {
+		return contracts.CaptureResult{}, err
+	}
+	b, ok := d.Data(in.Resource.ID)
+	if !ok {
+		return contracts.CaptureResult{}, notFound(in.Resource.ID, "no such database")
+	}
+	w, err := out.Create(dumpName, true)
+	if err != nil {
+		return contracts.CaptureResult{}, err
+	}
+	if _, err := w.Write(b); err != nil {
+		_ = w.Close()
+		return contracts.CaptureResult{}, err
+	}
+	return contracts.CaptureResult{}, w.Close()
+}
+
+func (d *Database) Restore(ctx context.Context, in contracts.RestoreInput, artifacts contracts.ArtifactReader) (contracts.RestoreResult, error) {
+	if err := ctx.Err(); err != nil {
+		return contracts.RestoreResult{}, err
+	}
+	r, err := artifacts.Open(dumpName)
+	if err != nil {
+		return contracts.RestoreResult{}, notFound(in.Resource.ID, "dump is missing: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return contracts.RestoreResult{}, err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.data == nil {
+		d.data = map[domain.ResourceID][]byte{}
+	}
+	d.data[in.Resource.ID] = b
+	return contracts.RestoreResult{}, nil
+}
+
+func (d *Database) Verify(ctx context.Context, in contracts.VerifyInput) (contracts.CheckResult, error) {
+	if err := ctx.Err(); err != nil {
+		return contracts.CheckResult{}, err
+	}
+	if _, ok := d.Data(in.Resource.ID); !ok {
+		return contracts.CheckResult{}, notFound(in.Resource.ID, "no such database")
+	}
+	return contracts.CheckResult{}, nil
+}
+
+// Runtime is a runtime that runs the application. It captures its
+// configuration and can be stopped for a consistent capture, but it cannot
+// restore offline.
+type Runtime struct {
+	resource domain.Resource
+	mu       sync.Mutex
+	config   []byte
+	stopped  bool
+}
+
+const configName = "runtime.json"
+
+// NewRuntime returns a runtime adapter that discovers runtime:app depending on
+// deps, with the given configuration. A nil configuration means nothing was restored yet.
+func NewRuntime(config []byte, deps ...domain.ResourceID) *Runtime {
+	return &Runtime{config: slices.Clone(config), resource: domain.Resource{
+		ID: "runtime:app", Kind: domain.KindRuntime, AdapterID: "runtime.fake", Required: true, DependsOn: deps,
+	}}
+}
+
+func (r *Runtime) Config() []byte {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.config)
+}
+
+func (r *Runtime) Capture(ctx context.Context, _ contracts.CaptureInput, out contracts.ArtifactWriter) (contracts.CaptureResult, error) {
+	if err := ctx.Err(); err != nil {
+		return contracts.CaptureResult{}, err
+	}
+	w, err := out.Create(configName, false)
+	if err != nil {
+		return contracts.CaptureResult{}, err
+	}
+	if _, err := w.Write(r.Config()); err != nil {
+		_ = w.Close()
+		return contracts.CaptureResult{}, err
+	}
+	return contracts.CaptureResult{}, w.Close()
+}
+
+func (r *Runtime) Restore(ctx context.Context, in contracts.RestoreInput, artifacts contracts.ArtifactReader) (contracts.RestoreResult, error) {
+	if err := ctx.Err(); err != nil {
+		return contracts.RestoreResult{}, err
+	}
+	f, err := artifacts.Open(configName)
+	if err != nil {
+		return contracts.RestoreResult{}, notFound(in.Resource.ID, "configuration is missing: %v", err)
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return contracts.RestoreResult{}, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.config = b
+	return contracts.RestoreResult{}, nil
+}
+
+func (r *Runtime) Descriptor() contracts.AdapterDescriptor {
+	return contracts.AdapterDescriptor{
+		ID:             "runtime.fake",
+		Version:        "0.0.0",
+		Kind:           domain.KindRuntime,
+		PayloadVersion: 1,
+		Capabilities: capabilities([]domain.Phase{
+			domain.PhaseDiscover, domain.PhaseQuiesce, domain.PhaseCapture, domain.PhaseResume,
+			domain.PhaseImportData, domain.PhaseCheck, domain.PhaseCleanup,
+		}),
+	}
+}
+
+func (r *Runtime) Stopped() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.stopped
+}
+
+func (r *Runtime) Discover(ctx context.Context, _ contracts.DiscoveryInput) (contracts.DiscoveryResult, error) {
+	if err := ctx.Err(); err != nil {
+		return contracts.DiscoveryResult{}, err
+	}
+	res := r.resource
+	res.DependsOn = slices.Clone(res.DependsOn)
+	return contracts.DiscoveryResult{Resources: []domain.Resource{res}}, nil
+}
+
+func (r *Runtime) Quiesce(ctx context.Context, in contracts.QuiesceInput) (contracts.ResumeToken, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stopped = true
+	return contracts.ResumeToken(in.Resource.ID), nil
+}
+
+func (r *Runtime) Resume(ctx context.Context, token contracts.ResumeToken) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if domain.ResourceID(token) != r.resource.ID {
+		return notFound(r.resource.ID, "unknown resume token")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stopped = false
+	return nil
+}
+
+func (r *Runtime) Verify(ctx context.Context, _ contracts.VerifyInput) (contracts.CheckResult, error) {
+	return contracts.CheckResult{}, ctx.Err()
+}
+
+func (r *Runtime) Cleanup(ctx context.Context, _ contracts.CleanupInput) error {
+	return ctx.Err()
+}
