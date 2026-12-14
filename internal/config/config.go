@@ -8,10 +8,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"go.yaml.in/yaml/v4"
 
 	"github.com/getslopack/slopack/internal/domain"
+	"github.com/getslopack/slopack/internal/manifest"
 	"github.com/getslopack/slopack/internal/yamlstrict"
 )
 
@@ -35,6 +37,9 @@ type Config struct {
 	Secrets              Secrets    `yaml:"secrets"`
 	Checks               []Check    `yaml:"checks"`
 	ExternalDependencies []External `yaml:"external_dependencies"`
+	// Platforms, if set, are the only systems the project can be restored
+	// on, by Go name: darwin, linux, windows.
+	Platforms []string `yaml:"platforms"`
 }
 
 type Runtime struct {
@@ -193,6 +198,15 @@ func (c *Config) validate() error {
 			if !filepath.IsLocal(p) {
 				return invalid("%s: %q must be a relative path inside the project", group.field, p)
 			}
+		}
+	}
+
+	if c.Platforms != nil && len(c.Platforms) == 0 {
+		return invalid("platforms must list at least one system, or be left out")
+	}
+	for i, p := range c.Platforms {
+		if !slices.Contains(manifest.OperatingSystems, p) || slices.Index(c.Platforms, p) != i {
+			return invalid("platforms: %q is not one of %v, or is listed twice", p, manifest.OperatingSystems)
 		}
 	}
 

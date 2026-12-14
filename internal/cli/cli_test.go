@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -57,6 +58,9 @@ type run struct {
 		Blockers []struct {
 			Code string `json:"code"`
 		} `json:"blockers"`
+		Warnings []struct {
+			Code string `json:"code"`
+		} `json:"warnings"`
 	}
 }
 
@@ -176,5 +180,36 @@ func TestCodesAreDocumented(t *testing.T) {
 	}
 	if !strings.Contains(string(b), "\n| `"+string(CodeUsage)+"` |") {
 		t.Errorf("%s is not in docs/error-codes.md", CodeUsage)
+	}
+}
+
+func TestDeclaredPlatforms(t *testing.T) {
+	k := newKeys(t)
+	other := "windows"
+	if runtime.GOOS == "windows" {
+		other = "linux"
+	}
+	for _, tc := range []struct {
+		platforms string
+		exit      int
+		code      string
+	}{
+		{runtime.GOOS, reporting.ExitOK, "snapshot.platform_bound"},
+		{other, reporting.ExitInput, "snapshot.platform_excluded"},
+	} {
+		dir := t.TempDir()
+		cfg := "config_version: 1\nproject: app\nplatforms: [" + tc.platforms + "]\n"
+		if err := os.WriteFile(filepath.Join(dir, config.FileName), []byte(cfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		archive := filepath.Join(t.TempDir(), "app.slopack")
+		r := cli(t, "", false, "snapshot", "--project-dir", dir, "--output", archive, "--recipient", k.recipient, "--json")
+		code := r.code()
+		if len(r.report.Warnings) > 0 && code == "" {
+			code = r.report.Warnings[0].Code
+		}
+		if r.exit != tc.exit || code != tc.code {
+			t.Errorf("platforms [%s]: exit %d, %s", tc.platforms, r.exit, r.out)
+		}
 	}
 }

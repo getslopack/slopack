@@ -71,5 +71,9 @@ jobs:
       - name: Report failures
         if: failure()
         run: |
+          if [ ! -f test.log ]; then
+            echo "::error::The tests did not run; the Test step failed before them."
+            exit 0
+          fi
           msg=$(grep -E -- '--- FAIL|^FAIL|panic:|\.go:[0-9]+:' test.log | head -300 | awk '{printf "%s%%0A", $0}')
           echo "::error::${msg}"
