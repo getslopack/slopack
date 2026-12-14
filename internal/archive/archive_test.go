@@ -17,6 +17,7 @@ import (
 
 	"github.com/getslopack/slopack/internal/domain"
 	"github.com/getslopack/slopack/internal/manifest"
+	"github.com/getslopack/slopack/internal/platform"
 )
 
 func newIdentity(t *testing.T) *age.HybridIdentity {
@@ -155,9 +156,7 @@ func TestRoundTrip(t *testing.T) {
 	}
 	defer func() { _ = x.Remove() }()
 
-	if info, _ := os.Stat(x.Dir); info.Mode().Perm() != 0o700 {
-		t.Errorf("staging mode %v, want 0700", info.Mode().Perm())
-	}
+	private(t, x.Dir)
 	for p, want := range files {
 		full := filepath.Join(x.Dir, filepath.FromSlash(p))
 		got, err := os.ReadFile(full)
@@ -167,9 +166,7 @@ func TestRoundTrip(t *testing.T) {
 		if !bytes.Equal(got, want) {
 			t.Errorf("%s: content differs (%d bytes, want %d)", p, len(got), len(want))
 		}
-		if info, _ := os.Stat(full); info.Mode().Perm() != 0o600 {
-			t.Errorf("%s: mode %v, want 0600", p, info.Mode().Perm())
-		}
+		private(t, full)
 	}
 	if got := len(x.Manifest.Artifacts()); got != len(files) {
 		t.Errorf("manifest lists %d artifacts, want %d", got, len(files))
@@ -498,4 +495,11 @@ func TestCraftedValidArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = x.Remove()
+}
+
+func private(t *testing.T, path string) {
+	t.Helper()
+	if ok, err := platform.IsPrivate(path); !ok || err != nil {
+		t.Errorf("%s is not private: %v", path, err)
+	}
 }

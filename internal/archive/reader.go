@@ -17,6 +17,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/getslopack/slopack/internal/manifest"
+	"github.com/getslopack/slopack/internal/platform"
 )
 
 // Extracted is an archive that passed integrity checks (L1), unpacked in a
@@ -44,6 +45,10 @@ func Extract(src io.Reader, identities []age.Identity, stagingParent string, lim
 		return nil, err
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
+		_ = os.RemoveAll(dir)
+		return nil, err
+	}
+	if err := platform.MakePrivate(dir); err != nil {
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}

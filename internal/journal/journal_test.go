@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/getslopack/slopack/internal/domain"
+	"github.com/getslopack/slopack/internal/platform"
 )
 
 func wantCode(t *testing.T, err error, code domain.Code) {
@@ -70,9 +71,11 @@ func TestUnfinishedOperationBlocksTheNext(t *testing.T) {
 	if got, _, err := Read(dir); got != nil || err != nil {
 		t.Fatalf("after finish: %+v, %v", got, err)
 	}
-	if _, err := Begin(dir, Operation{ID: "op-2", Command: "restore"}); err != nil {
+	j2, err := Begin(dir, Operation{ID: "op-2", Command: "restore"})
+	if err != nil {
 		t.Fatalf("begin after finish: %v", err)
 	}
+	_ = j2.Finish()
 }
 
 func TestReadIgnoresLineCutByCrash(t *testing.T) {
@@ -81,6 +84,8 @@ func TestReadIgnoresLineCutByCrash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Windows cannot remove the directory while the file is open.
+	t.Cleanup(func() { _ = j.f.Close() })
 	if err := j.Record(Entry{Phase: domain.PhaseCapture, Resource: "database:main", Event: EventStarted}); err != nil {
 		t.Fatal(err)
 	}
@@ -128,13 +133,9 @@ func TestJournalIsPrivate(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = j.Finish() }()
-	for path, want := range map[string]os.FileMode{dir: 0o700, filepath.Join(dir, fileName): 0o600} {
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := info.Mode().Perm(); got != want {
-			t.Errorf("%s mode = %o, want %o", path, got, want)
+	for _, path := range []string{dir, filepath.Join(dir, fileName)} {
+		if ok, err := platform.IsPrivate(path); !ok || err != nil {
+			t.Errorf("%s is not private: %v", path, err)
 		}
 	}
 }

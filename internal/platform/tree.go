@@ -28,7 +28,8 @@ const (
 // relative to dir; a directory entry does not include its contents. Only
 // regular files and directories are supported, and nothing outside dir is
 // read. Permission bits and file modification times are kept; ownership,
-// setuid, setgid and sticky bits are not.
+// setuid, setgid and sticky bits are not. On Windows the bits are derived
+// from what it keeps; see captureMode.
 func WriteTree(ctx context.Context, dir string, paths []string, w io.Writer) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -52,9 +53,13 @@ func writeEntry(root *os.Root, p string, tw *tar.Writer) error {
 	if err != nil {
 		return err
 	}
+	mode, err := captureMode(filepath.Join(root.Name(), p), info)
+	if err != nil {
+		return err
+	}
 	hdr := &tar.Header{
 		Name:    filepath.ToSlash(p),
-		Mode:    int64(info.Mode().Perm()),
+		Mode:    int64(mode),
 		ModTime: info.ModTime(),
 		Format:  tar.FormatPAX,
 	}
@@ -152,7 +157,7 @@ func ExtractTree(ctx context.Context, dir string, r io.Reader) error {
 			}
 			dirs = append(dirs, dirMode{native, mode})
 		case tar.TypeReg:
-			if err := extractFile(root, native, mode, hdr, tr); err != nil {
+			if err := extractFile(root, dir, native, mode, hdr, tr); err != nil {
 				return err
 			}
 		default:
@@ -164,11 +169,16 @@ func ExtractTree(ctx context.Context, dir string, r io.Reader) error {
 		if err := root.Chmod(d.name, d.mode); err != nil {
 			return err
 		}
+		if d.mode&0o077 == 0 {
+			if err := MakePrivate(filepath.Join(dir, d.name)); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
 
-func extractFile(root *os.Root, name string, mode fs.FileMode, hdr *tar.Header, r io.Reader) error {
+func extractFile(root *os.Root, dir, name string, mode fs.FileMode, hdr *tar.Header, r io.Reader) error {
 	if parent := filepath.Dir(name); parent != "." {
 		if err := mkdirAll(root, parent, hdr.Name); err != nil {
 			return err
@@ -180,6 +190,14 @@ func extractFile(root *os.Root, name string, mode fs.FileMode, hdr *tar.Header, 
 	}
 	if err != nil {
 		return err
+	}
+	// A file only its owner may read, such as a secret, is made private
+	// before it holds anything.
+	if mode&0o077 == 0 {
+		if err := MakePrivate(filepath.Join(dir, name)); err != nil {
+			_ = f.Close()
+			return err
+		}
 	}
 	if _, err := io.Copy(f, r); err != nil {
 		_ = f.Close()

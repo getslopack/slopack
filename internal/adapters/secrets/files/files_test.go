@@ -8,12 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"testing"
 
 	"github.com/getslopack/slopack/internal/contracts"
 	"github.com/getslopack/slopack/internal/contracts/contracttest"
 	"github.com/getslopack/slopack/internal/domain"
+	"github.com/getslopack/slopack/internal/platform"
 )
 
 func write(t *testing.T, dir, name, data string, mode os.FileMode) {
@@ -27,6 +29,11 @@ func write(t *testing.T, dir, name, data string, mode os.FileMode) {
 	}
 	if err := os.Chmod(p, mode); err != nil {
 		t.Fatal(err)
+	}
+	if mode&0o077 == 0 {
+		if err := platform.MakePrivate(p); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -68,10 +75,10 @@ func TestContract(t *testing.T) {
 			for name, mode := range map[string]os.FileMode{".env": 0o600, "secrets/api_key": 0o640} {
 				a, _ := os.ReadFile(filepath.Join(src, name))
 				b, err := os.ReadFile(filepath.Join(restored, name))
-				info, _ := os.Stat(filepath.Join(restored, name))
-				if err != nil || !bytes.Equal(a, b) || info.Mode() != mode {
-					t.Errorf("%s: %v, mode %v", name, err, info)
+				if err != nil || !bytes.Equal(a, b) {
+					t.Errorf("%s: %v", name, err)
 				}
+				wantMode(t, filepath.Join(restored, name), mode)
 			}
 			if _, err := os.Stat(filepath.Join(restored, "src")); !os.IsNotExist(err) {
 				t.Errorf("a file that is not a secret was restored: %v", err)
@@ -153,4 +160,19 @@ func TestPaths(t *testing.T) {
 	}
 	_, err = adapter(t, dir, "missing.env").Paths()
 	code(t, err, CodeMissingFile)
+}
+
+// wantMode checks mode where the system keeps it, and on Windows that a
+// file without group and other bits is private.
+func wantMode(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		if ok, err := platform.IsPrivate(path); mode&0o077 == 0 && (!ok || err != nil) {
+			t.Errorf("%s is not private: %v", path, err)
+		}
+		return
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode() != mode {
+		t.Errorf("%s: mode %v, %v; want %v", path, info, err, mode)
+	}
 }

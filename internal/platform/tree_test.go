@@ -216,6 +216,9 @@ func TestExtractTreeRejectsConflictingEntries(t *testing.T) {
 }
 
 func TestExtractTreeDropsSpecialModeBits(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows keeps no permission bits besides read-only")
+	}
 	dst := t.TempDir()
 	err := ExtractTree(context.Background(), dst, tarOf(t,
 		tar.Header{Name: "d/", Typeflag: tar.TypeDir, Mode: 0o1777},
@@ -241,6 +244,56 @@ func TestLocalPath(t *testing.T) {
 	for p, want := range cases {
 		if got := LocalPath(p); got != want {
 			t.Errorf("LocalPath(%q) = %v, want %v", p, got, want)
+		}
+	}
+}
+
+func TestPrivateFiles(t *testing.T) {
+	dst := t.TempDir()
+	err := ExtractTree(context.Background(), dst, tarOf(t,
+		tar.Header{Name: ".env", Typeflag: tar.TypeReg, Mode: 0o600, Size: 1},
+		tar.Header{Name: "secret.d/", Typeflag: tar.TypeDir, Mode: 0o700}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	private := func(p string) bool {
+		t.Helper()
+		ok, err := IsPrivate(filepath.Join(dst, p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if !private(".env") || !private("secret.d") {
+		t.Error("a 0600 file or 0700 directory was not restored private")
+	}
+
+	dir := filepath.Join(dst, "state")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := MakePrivate(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "journal"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !private("state") || !private("state/journal") {
+		t.Error("a file in a private directory is not private")
+	}
+
+	var buf bytes.Buffer
+	if err := WriteTree(context.Background(), dst, []string{".env", "state", "state/journal"}, &buf); err != nil {
+		t.Fatal(err)
+	}
+	tr := tar.NewReader(&buf)
+	for {
+		hdr, err := tr.Next()
+		if err != nil {
+			break
+		}
+		if fs.FileMode(hdr.Mode)&0o077 != 0 {
+			t.Errorf("%s was captured with mode %o", hdr.Name, hdr.Mode)
 		}
 	}
 }

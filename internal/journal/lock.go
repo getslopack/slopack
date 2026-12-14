@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/getslopack/slopack/internal/domain"
+	"github.com/getslopack/slopack/internal/platform"
 )
 
 const CodeLocked domain.Code = "operation.locked"
@@ -22,6 +23,9 @@ type Lock struct {
 // error has code operation.locked.
 func Acquire(dir string) (*Lock, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := platform.MakePrivate(dir); err != nil {
 		return nil, err
 	}
 	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)

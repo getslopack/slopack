@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -39,7 +40,7 @@ func TestComposePostgresConfig(t *testing.T) {
 		t.Errorf("secrets.files = %q", c.Secrets.Files)
 	}
 	info, err := os.Stat(filepath.Join(composePostgres, "scripts", "seed.sh"))
-	if err != nil || info.Mode().Perm()&0o100 == 0 {
+	if runtime.GOOS != "windows" && (err != nil || info.Mode().Perm()&0o100 == 0) {
 		t.Errorf("seed.sh is not executable: %v, %v", info, err)
 	}
 }
