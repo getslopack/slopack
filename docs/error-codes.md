@@ -87,6 +87,7 @@ These come from discovery and adapters, not from the user: the configuration rej
 | Code | Severity | Exit | Meaning |
 |---|---|---|---|
 | `restore.target_not_empty` | blocker | 3 | The restore target exists and is not an empty directory. Restore only writes to a missing or empty directory. |
+| `restore.unsupported_payload` | blocker | 3 | The archive holds a `payload_version` newer than the resource's adapter in this slopack reads. Restore with a newer slopack. Integrity can still be verified. |
 | `verify.unsupported_level` | blocker | 3 | The requested verification level is not available yet. Only `integrity` is. |
 | `operation.locked` | blocker | 3 | Another slopack operation holds the project lock. |
 | `operation.unfinished` | blocker | 3 | A previous operation did not finish. Its journal must be resumed or cleaned up first. |

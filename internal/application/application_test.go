@@ -364,7 +364,7 @@ func TestCodesAreDocumented(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []domain.Code{CodeUnreadable, CodeTargetNotEmpty, CodeUnsupportedLevel} {
+	for _, c := range []domain.Code{CodeUnreadable, CodeTargetNotEmpty, CodeUnsupportedLevel, CodeUnsupportedPayload} {
 		if !strings.Contains(string(b), "\n| `"+string(c)+"` |") {
 			t.Errorf("%s is not in docs/error-codes.md", c)
 		}

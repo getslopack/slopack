@@ -29,7 +29,7 @@ Until the first release, version 1 of each format may still change. The first re
 ### Reading
 
 - Every slopack release reads every `format_version` and `config_version` that any earlier release wrote. Dropping one needs a new major version of slopack and a note in the changelog.
-- An adapter lists the payload versions it reads, and keeps reading every version it ever wrote.
+- An adapter reads every payload version up to the one it writes, its `PayloadVersion`, and keeps reading every version it ever wrote.
 - slopack always writes the newest versions.
 - An older format is converted in memory. The archive and `.slopack.yaml` are never rewritten.
 
@@ -38,7 +38,7 @@ Until the first release, version 1 of each format may still change. The first re
 | What is unknown | Result |
 |---|---|
 | `format_version` | The whole archive is read and authenticated first, because the manifest is its last entry. Then slopack stops without publishing anything and names the slopack version it needs. |
-| An adapter, or its `payload_version`, on a required resource | Integrity (L1) is checked. Restore and higher levels are blocked. |
+| An adapter, or its `payload_version`, on a required resource | Integrity (L1) is checked. Restore and higher levels are blocked with `registry.adapter_not_found` or `restore.unsupported_payload`, before anything is written. |
 | The same on an optional resource | The resource is skipped and reported as `not_verified`. The result is `partial` if the resource is part of what was asked for. |
 | `config_version` | `config.invalid`. Nothing runs. |
 
@@ -54,6 +54,10 @@ The manifest and `.slopack.yaml` are parsed strictly, and unknown fields are rej
 Each of these bumps the version of the format it changes. A change inside one adapter's artifacts or `adapter_metadata` bumps only that adapter's `payload_version`. Adding an adapter changes no version.
 
 JSON reports are the exception: they are read by other programs, which must ignore fields they do not know. Adding a field to a report is compatible. Removing or renaming a field, or changing its meaning, bumps `schema_version`. Adding an error code is also compatible; the rules are in [error-codes.md](error-codes.md).
+
+### Tests
+
+`internal/manifest/testdata/format-<N>.yaml` holds a manifest of each `format_version`. Every release must parse all of them, and the current version's file must encode back to the same bytes, so its schema cannot change unnoticed. A new format version adds a file; no file is removed. Restores of an unknown adapter or a newer `payload_version` are tested in `internal/application`.
 
 ## Docker Compose
 
