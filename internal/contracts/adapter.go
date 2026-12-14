@@ -59,6 +59,9 @@ type CaptureResult struct {
 	// Metadata is stored as the resource's adapter_metadata and handed back
 	// at restore. It must hold no secrets and be encodable as YAML.
 	Metadata any
+	// Platforms limit the systems the captured data can be restored on,
+	// for example because some cannot create its file names.
+	Platforms []domain.PlatformLimit
 }
 
 type Capturer interface {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -171,6 +172,26 @@ func TestCaptureRefusesSymlinks(t *testing.T) {
 	// An excluded symlink is not read.
 	if _, err := roundTrip(t, dir, "src/etc"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCaptureFindsNamesNotPortable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows cannot create these names")
+	}
+	dir := project(t)
+	res, err := adapter(t, dir).Capture(context.Background(), contracts.CaptureInput{}, memory{})
+	if err != nil || len(res.Platforms) != 0 {
+		t.Fatalf("a portable project: %+v, %v", res.Platforms, err)
+	}
+	write(t, dir, "src/aux.c", "")
+	write(t, dir, "node_modules/con", "")
+	res, err = adapter(t, dir, "node_modules").Capture(context.Background(), contracts.CaptureInput{}, memory{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Platforms) != 1 || res.Platforms[0].Code != platform.CodeNameNotPortable || slices.Contains(res.Platforms[0].OS, "windows") {
+		t.Errorf("limits = %+v; want one for src/aux.c only", res.Platforms)
 	}
 }
 

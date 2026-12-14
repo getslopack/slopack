@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/getslopack/slopack/internal/contracts"
 	"github.com/getslopack/slopack/internal/domain"
@@ -122,7 +123,7 @@ func (s *Files) Capture(ctx context.Context, _ contracts.CaptureInput, out contr
 		_ = w.Close()
 		return contracts.CaptureResult{}, withResource(err)
 	}
-	return contracts.CaptureResult{}, w.Close()
+	return contracts.CaptureResult{Platforms: platform.PortabilityLimits(files, runtime.GOOS)}, w.Close()
 }
 
 func (s *Files) Restore(ctx context.Context, _ contracts.RestoreInput, artifacts contracts.ArtifactReader) (contracts.RestoreResult, error) {

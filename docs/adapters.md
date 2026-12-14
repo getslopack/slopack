@@ -51,6 +51,7 @@ Registration fails if an adapter declares a phase without implementing its inter
 - Errors are `*domain.Error` with a stable code. Messages never contain secret values.
 - Payload files go through `ArtifactWriter` and `ArtifactReader`. The core decides where they live in the archive; the adapter names files relative to its resource namespace and marks sensitive ones.
 - An adapter does not encrypt or compress the archive and does not import another adapter.
+- If some systems cannot hold what it captured, `Capture` says so in `CaptureResult.Platforms`. An adapter that captures files passes their paths to `platform.PortabilityLimits`.
 
 ## Registration
 

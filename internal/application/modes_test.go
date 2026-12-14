@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -86,5 +87,47 @@ func warned(t *testing.T, op string, rep *reporting.Report, want bool) {
 	got := slices.ContainsFunc(rep.Warnings, func(is reporting.Issue) bool { return is.Code == CodeModesDerived })
 	if got != want {
 		t.Errorf("%s warned of derived modes: %v, want %v; warnings %+v", op, got, want, rep.Warnings)
+	}
+}
+
+// TestNamesLimitPlatforms checks that file names some systems cannot
+// create keep the archive from being restored there.
+func TestNamesLimitPlatforms(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows cannot create the name")
+	}
+	t.Cleanup(func(old string) func() { return func() { hostOS = old } }(hostOS))
+	e := newEnv(t)
+	if err := os.MkdirAll(e.project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.project, "aux.c"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	files := func(dir string) *registry.Registry {
+		fs, err := filesystem.New(filesystem.Options{ProjectDir: dir, Skip: []string{StateDir}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return register(t, fs)
+	}
+	rep := Snapshot(context.Background(), SnapshotInput{
+		ProjectDir: e.project, ProjectName: "app", Output: e.output,
+		Recipients: []age.Recipient{e.identity.Recipient()}, Adapters: files(e.project), Version: "0.0.0-test",
+	})
+	status(t, rep, reporting.StatusPassed)
+	if !hasWarning(rep, CodePlatformBound) {
+		t.Errorf("warnings = %+v", rep.Warnings)
+	}
+
+	hostOS = "windows"
+	dir := filepath.Join(t.TempDir(), "restored")
+	res := e.restore(nil, dir, func(in *RestoreInput) {
+		in.Interactive, in.Confirm = true, func(planner.Plan) bool { return true }
+		in.Adapters = func(_ *manifest.Manifest, target string) (*registry.Registry, error) { return files(target), nil }
+	})
+	status(t, res, reporting.StatusBlocked, CodePlatformUnsupported)
+	if !strings.Contains(res.Blockers[0].Message, "aux.c") {
+		t.Errorf("blocker = %+v", res.Blockers[0])
 	}
 }

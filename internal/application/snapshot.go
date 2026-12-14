@@ -34,7 +34,7 @@ type SnapshotInput struct {
 	// Version is the slopack version recorded as the producer.
 	Version string
 	// Platforms limit the systems the archive can be restored on.
-	Platforms []PlatformLimit
+	Platforms []domain.PlatformLimit
 }
 
 // Snapshot captures the project into a new archive. A snapshot is live: no
@@ -61,13 +61,12 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 		return rep
 	}
 	addPlan(rep, plan)
-	platforms, err := restorePlatforms(in.Platforms)
+	// The declared limits are checked before anything is written; those of
+	// file names are known only after the capture.
+	declared, err := restorePlatforms(in.Platforms)
 	if err != nil {
 		rep.Add(err)
 		return rep
-	}
-	if platforms != nil {
-		rep.Add(&domain.Error{Code: CodePlatformBound, Message: "the archive can be restored " + because(platforms)})
 	}
 	if hostOS == "windows" {
 		if err := modesDerived(g, "Windows keeps no permission bits: files are recorded as 0644, or 0600 if only you can access them or they are secrets, "+
@@ -76,6 +75,7 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 		}
 	}
 	if !plan.Executable() || in.DryRun {
+		bound(rep, declared)
 		return rep
 	}
 	if len(in.Recipients) == 0 {
@@ -102,10 +102,18 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 		CreatedAt:     time.Now().UTC().Format(time.RFC3339),
 		Producer:      manifest.Producer{Name: "slopack", Version: in.Version},
 		Project: manifest.Project{Name: in.ProjectName, Platform: manifest.Platform{
-			OS: hostOS, Architecture: runtime.GOARCH}, RestorePlatforms: platforms},
+			OS: hostOS, Architecture: runtime.GOARCH}},
 	}
+	limits := slices.Clone(in.Platforms)
 	for _, s := range plan.Steps {
-		err := snapshotStep(ctx, in.Adapters, g, w, m, s)
+		var err error
+		if s.Phase == domain.PhasePack {
+			m.Project.RestorePlatforms, err = restorePlatforms(limits)
+			bound(rep, m.Project.RestorePlatforms)
+		}
+		if err == nil {
+			err = snapshotStep(ctx, in.Adapters, g, w, m, s, &limits)
+		}
 		if rerr := record(j, s, err); err == nil {
 			err = rerr
 		}
@@ -125,19 +133,19 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 	return rep
 }
 
-func snapshotStep(ctx context.Context, reg *registry.Registry, g *domain.Graph, w *archive.Writer, m *manifest.Manifest, s planner.Step) error {
+func snapshotStep(ctx context.Context, reg *registry.Registry, g *domain.Graph, w *archive.Writer, m *manifest.Manifest, s planner.Step, limits *[]domain.PlatformLimit) error {
 	switch s.Phase {
 	case domain.PhasePreflight:
 		return nil
 	case domain.PhaseCapture:
-		return capture(ctx, reg, g, w, m, s.Resource)
+		return capture(ctx, reg, g, w, m, s.Resource, limits)
 	case domain.PhasePack:
 		return pack(w, m)
 	}
 	return fmt.Errorf("%s: %w", s.Phase, errUnexpectedPhase)
 }
 
-func capture(ctx context.Context, reg *registry.Registry, g *domain.Graph, w *archive.Writer, m *manifest.Manifest, id domain.ResourceID) error {
+func capture(ctx context.Context, reg *registry.Registry, g *domain.Graph, w *archive.Writer, m *manifest.Manifest, id domain.ResourceID, limits *[]domain.PlatformLimit) error {
 	r, a, err := adapterFor(reg, g, id)
 	if err != nil {
 		return err
@@ -168,6 +176,7 @@ func capture(ctx context.Context, reg *registry.Registry, g *domain.Graph, w *ar
 		}
 	}
 	m.Resources = append(m.Resources, mr)
+	*limits = append(*limits, res.Platforms...)
 	return nil
 }
 

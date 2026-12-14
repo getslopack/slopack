@@ -14,7 +14,7 @@ project:
             - darwin
             - linux
         reasons:
-            - code: snapshot.name_not_portable
+            - code: platform.name_not_portable
               message: 'src/aux.c: aux is a reserved name on Windows'
         omitted: 0
 files:

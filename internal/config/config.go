@@ -13,7 +13,6 @@ import (
 	"go.yaml.in/yaml/v4"
 
 	"github.com/getslopack/slopack/internal/domain"
-	"github.com/getslopack/slopack/internal/manifest"
 	"github.com/getslopack/slopack/internal/yamlstrict"
 )
 
@@ -205,8 +204,8 @@ func (c *Config) validate() error {
 		return invalid("platforms must list at least one system, or be left out")
 	}
 	for i, p := range c.Platforms {
-		if !slices.Contains(manifest.OperatingSystems, p) || slices.Index(c.Platforms, p) != i {
-			return invalid("platforms: %q is not one of %v, or is listed twice", p, manifest.OperatingSystems)
+		if !slices.Contains(domain.OperatingSystems, p) || slices.Index(c.Platforms, p) != i {
+			return invalid("platforms: %q is not one of %v, or is listed twice", p, domain.OperatingSystems)
 		}
 	}
 

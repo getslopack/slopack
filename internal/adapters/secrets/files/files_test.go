@@ -114,6 +114,22 @@ func TestCaptureIsSensitive(t *testing.T) {
 	}
 }
 
+func TestCaptureFindsNamesNotPortable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows cannot create this name")
+	}
+	dir := t.TempDir()
+	fill(t, dir)
+	write(t, dir, "secrets/key:prod", "synthetic\n", 0o600)
+	res, err := adapter(t, dir, ".env", "secrets/key:prod").Capture(context.Background(), contracts.CaptureInput{}, &memory{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Platforms) != 1 || res.Platforms[0].Code != platform.CodeNameNotPortable {
+		t.Errorf("limits = %+v", res.Platforms)
+	}
+}
+
 func TestDiscover(t *testing.T) {
 	ctx := context.Background()
 	empty := t.TempDir()

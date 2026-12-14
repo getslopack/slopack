@@ -7,6 +7,7 @@ import (
 
 	"github.com/getslopack/slopack/internal/domain"
 	"github.com/getslopack/slopack/internal/manifest"
+	"github.com/getslopack/slopack/internal/reporting"
 )
 
 const (
@@ -18,27 +19,20 @@ const (
 	ReasonDeclared domain.Code = "snapshot.declared_platform"
 )
 
-// PlatformLimit restricts the systems a snapshot can be restored on.
-type PlatformLimit struct {
-	// OS are the systems it can be restored on, by GOOS name.
-	OS     []string
-	Reason manifest.PlatformReason
-}
-
 // restorePlatforms returns the systems every limit allows, and the reasons
 // of those that exclude any. Nil if they exclude none. The system the
 // snapshot is taken on must remain.
-func restorePlatforms(limits []PlatformLimit) (*manifest.RestorePlatforms, error) {
-	os := manifest.OperatingSystems
+func restorePlatforms(limits []domain.PlatformLimit) (*manifest.RestorePlatforms, error) {
+	os := domain.OperatingSystems
 	var reasons []manifest.PlatformReason
 	for _, l := range limits {
 		if !slices.Contains(l.OS, hostOS) {
 			return nil, &domain.Error{Code: CodePlatformExcluded, Message: fmt.Sprintf(
-				"the snapshot could not be restored on %s, where it is taken: %s", hostOS, l.Reason.Message)}
+				"the snapshot could not be restored on %s, where it is taken: %s", hostOS, l.Message)}
 		}
 		excludes := func(s string) bool { return !slices.Contains(l.OS, s) }
-		if slices.ContainsFunc(manifest.OperatingSystems, excludes) {
-			reasons = append(reasons, l.Reason)
+		if slices.ContainsFunc(domain.OperatingSystems, excludes) {
+			reasons = append(reasons, manifest.PlatformReason{Code: l.Code, Message: l.Message})
 			os = slices.DeleteFunc(slices.Clone(os), excludes)
 		}
 	}
@@ -47,6 +41,13 @@ func restorePlatforms(limits []PlatformLimit) (*manifest.RestorePlatforms, error
 	}
 	kept := reasons[:min(len(reasons), manifest.MaxReasons)]
 	return &manifest.RestorePlatforms{OS: os, Reasons: kept, Omitted: len(reasons) - len(kept)}, nil
+}
+
+// bound warns that the archive can be restored only where rp allows.
+func bound(rep *reporting.Report, rp *manifest.RestorePlatforms) {
+	if rp != nil {
+		rep.Add(&domain.Error{Code: CodePlatformBound, Message: "the archive can be restored " + because(rp)})
+	}
 }
 
 // because names the systems rp allows and its first reason.
