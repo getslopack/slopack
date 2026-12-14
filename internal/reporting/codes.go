@@ -77,11 +77,20 @@ var codes = map[domain.Code]codeInfo{
 
 	platform.CodeCommandNotFound: {SeverityBlocker, ExitBlocked},
 	platform.CodeCommandFailed:   {SeverityError, ExitFailed},
+	platform.CodeUnsupportedFile: {SeverityBlocker, ExitBlocked},
+	platform.CodeFileChanged:     {SeverityError, ExitFailed},
+	platform.CodeFileExists:      {SeverityBlocker, ExitBlocked},
+	platform.CodeInvalidTree:     {SeverityError, ExitFailed},
 
 	// Adapter codes are literals: the core must not import adapters. Each
 	// adapter's tests check that its codes are documented.
 	"compose.ambiguous_files":  {SeverityBlocker, ExitBlocked},
 	"compose.invalid_argument": {SeverityError, ExitInput},
+
+	"source.invalid_argument": {SeverityError, ExitInput},
+
+	"secrets.invalid_argument": {SeverityError, ExitInput},
+	"secrets.missing_file":     {SeverityBlocker, ExitBlocked},
 
 	"postgresql.invalid_argument": {SeverityError, ExitInput},
 	"postgresql.dump_unreadable":  {SeverityError, ExitFailed},

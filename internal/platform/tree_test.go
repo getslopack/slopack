@@ -1,0 +1,182 @@
+package platform
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/getslopack/slopack/internal/domain"
+)
+
+func wantCode(t *testing.T, err error, want domain.Code) {
+	t.Helper()
+	var de *domain.Error
+	if !errors.As(err, &de) || de.Code != want {
+		t.Fatalf("error = %v, want %s", err, want)
+	}
+}
+
+func write(t *testing.T, path, data string, mode fs.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(data), mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTreeRoundTrip(t *testing.T) {
+	src := t.TempDir()
+	write(t, filepath.Join(src, "run.sh"), "#!/bin/sh\n", 0o755)
+	write(t, filepath.Join(src, "conf", "app.conf"), "a=1\n", 0o640)
+	write(t, filepath.Join(src, "conf", "empty"), "", 0o644)
+	write(t, filepath.Join(src, "ro", "kept"), "x", 0o444)
+	if err := os.Mkdir(filepath.Join(src, "ro", "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(src, "ro"), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(src, "ro"), 0o755) })
+	old := time.Date(2020, 1, 2, 3, 4, 5, 600, time.UTC)
+	if err := os.Chtimes(filepath.Join(src, "run.sh"), old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	paths := []string{"conf", "conf/app.conf", "conf/empty", "ro", "ro/kept", "ro/nested", "run.sh"}
+	var buf bytes.Buffer
+	if err := WriteTree(context.Background(), src, paths, &buf); err != nil {
+		t.Fatal(err)
+	}
+	dst := t.TempDir()
+	if err := ExtractTree(context.Background(), dst, bytes.NewReader(buf.Bytes())); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dst, "ro"), 0o755) })
+	for _, p := range paths {
+		a, err := os.Lstat(filepath.Join(src, p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.Lstat(filepath.Join(dst, p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.Mode() != b.Mode() {
+			t.Errorf("%s: mode %v, want %v", p, b.Mode(), a.Mode())
+		}
+		if !a.IsDir() {
+			x, _ := os.ReadFile(filepath.Join(src, p))
+			y, _ := os.ReadFile(filepath.Join(dst, p))
+			if !bytes.Equal(x, y) || !a.ModTime().Equal(b.ModTime()) {
+				t.Errorf("%s: content or mtime differ: %v vs %v", p, b.ModTime(), a.ModTime())
+			}
+		}
+	}
+
+	// A second tree may share directories but never replaces a file.
+	write(t, filepath.Join(dst, "conf", "app.conf.new"), "", 0o600)
+	err := ExtractTree(context.Background(), dst, bytes.NewReader(buf.Bytes()))
+	wantCode(t, err, CodeFileExists)
+	if got, _ := os.ReadFile(filepath.Join(dst, "conf", "app.conf")); string(got) != "a=1\n" {
+		t.Errorf("existing file was changed to %q", got)
+	}
+}
+
+func TestWriteTreeRejectsSpecialFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Symlink("/etc/passwd", filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(dir, "fifo"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"link", "fifo"} {
+		var buf bytes.Buffer
+		wantCode(t, WriteTree(context.Background(), dir, []string{p}, &buf), CodeUnsupportedFile)
+	}
+	var buf bytes.Buffer
+	if err := WriteTree(context.Background(), dir, []string{"../outside"}, &buf); err == nil {
+		t.Error("a path outside the directory was read")
+	}
+}
+
+func TestExtractTreeRejectsHostileEntries(t *testing.T) {
+	file := func(name string) tar.Header {
+		return tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o644, Size: 1}
+	}
+	cases := map[string]tar.Header{
+		"parent":     file("../escape"),
+		"absolute":   file("/tmp/escape"),
+		"unclean":    file("a/../escape"),
+		"backslash":  file(`a\..\escape`),
+		"empty name": file(""),
+		"symlink":    {Name: "link", Typeflag: tar.TypeSymlink, Linkname: "/etc"},
+		"hardlink":   {Name: "hard", Typeflag: tar.TypeLink, Linkname: "/etc/passwd"},
+		"device":     {Name: "dev", Typeflag: tar.TypeChar, Devmajor: 1, Devminor: 3},
+	}
+	for name, hdr := range cases {
+		t.Run(name, func(t *testing.T) {
+			parent := t.TempDir()
+			dst := filepath.Join(parent, "target")
+			if err := os.Mkdir(dst, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			var buf bytes.Buffer
+			tw := tar.NewWriter(&buf)
+			if err := tw.WriteHeader(&hdr); err != nil {
+				t.Fatal(err)
+			}
+			if hdr.Size > 0 {
+				_, _ = tw.Write([]byte("x"))
+			}
+			_ = tw.Close()
+			wantCode(t, ExtractTree(context.Background(), dst, &buf), CodeInvalidTree)
+			for _, d := range []string{parent, dst} {
+				if entries, _ := os.ReadDir(d); len(entries) != map[bool]int{true: 1, false: 0}[d == parent] {
+					t.Errorf("%s holds %d entries", d, len(entries))
+				}
+			}
+		})
+	}
+}
+
+func TestExtractTreeDoesNotFollowTargetSymlinks(t *testing.T) {
+	outside := t.TempDir()
+	dst := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(dst, "link")); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	_ = tw.WriteHeader(&tar.Header{Name: "link/x", Typeflag: tar.TypeReg, Mode: 0o644, Size: 1})
+	_, _ = tw.Write([]byte("x"))
+	_ = tw.Close()
+	if err := ExtractTree(context.Background(), dst, &buf); err == nil {
+		t.Error("extracted through a symbolic link")
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Errorf("wrote %d entries outside the target", len(entries))
+	}
+}
+
+func TestExtractTreeRejectsTruncatedStream(t *testing.T) {
+	src := t.TempDir()
+	write(t, filepath.Join(src, "big"), string(bytes.Repeat([]byte("x"), 10000)), 0o644)
+	var buf bytes.Buffer
+	if err := WriteTree(context.Background(), src, []string{"big"}, &buf); err != nil {
+		t.Fatal(err)
+	}
+	wantCode(t, ExtractTree(context.Background(), t.TempDir(), bytes.NewReader(buf.Bytes()[:5000])), CodeInvalidTree)
+}

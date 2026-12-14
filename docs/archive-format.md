@@ -98,6 +98,14 @@ Defaults. Raising a limit requires an explicit option; no limit can be disabled.
 
 The expansion ratio stops archive bombs early. In the spike, 8 GiB of zeros packed into 0.9 MiB, about 9,000:1. Real data with long runs of zeros, such as preallocated database files in a volume, can legitimately exceed 1,000:1, so the limit can be raised explicitly. The total size limit and the free space reserve bound the damage either way.
 
+## File trees
+
+`source.filesystem` and `secrets.files` store files as one artifact, `files.tar`: an uncompressed PAX tar inside the archive's own tar. It holds regular files and directories only, with relative paths, permission bits, and file modification times. Ownership, setuid, setgid and sticky bits are not kept. Symbolic links, pipes, sockets and devices stop the capture.
+
+Restoring a tree never replaces a file and writes nothing outside the target, even through a symbolic link already in the target. Directories may already exist, so the two trees can share them.
+
+`source.filesystem` captures the whole project directory except `.git`, which belongs to `source.git`, and slopack archives, including one being written into the project. The full list of default exclusions is not fixed yet.
+
 ## Versioning
 
 The archive's `format_version` lives in `manifest.yaml`. Because the manifest is last and encrypted, a reader learns the format version only after a full authenticated read. A reader that does not support the version stops without publishing anything and reports which slopack version it needs. Which versions are read and what counts as a breaking change is in [compatibility.md](compatibility.md#format-versions).

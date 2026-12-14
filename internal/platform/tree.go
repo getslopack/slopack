@@ -1,0 +1,199 @@
+package platform
+
+import (
+	"archive/tar"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/getslopack/slopack/internal/domain"
+)
+
+const (
+	CodeUnsupportedFile domain.Code = "platform.unsupported_file"
+	CodeFileChanged     domain.Code = "platform.file_changed"
+	CodeFileExists      domain.Code = "platform.file_exists"
+	CodeInvalidTree     domain.Code = "platform.invalid_tree"
+)
+
+// WriteTree writes the named entries of dir to w as a tar stream. paths are
+// relative to dir; a directory entry does not include its contents. Only
+// regular files and directories are supported, and nothing outside dir is
+// read. Permission bits and file modification times are kept; ownership,
+// setuid, setgid and sticky bits are not.
+func WriteTree(ctx context.Context, dir string, paths []string, w io.Writer) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	tw := tar.NewWriter(w)
+	for _, p := range paths {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := writeEntry(root, p, tw); err != nil {
+			return err
+		}
+	}
+	return tw.Close()
+}
+
+func writeEntry(root *os.Root, p string, tw *tar.Writer) error {
+	info, err := root.Lstat(p)
+	if err != nil {
+		return err
+	}
+	hdr := &tar.Header{
+		Name:    filepath.ToSlash(p),
+		Mode:    int64(info.Mode().Perm()),
+		ModTime: info.ModTime(),
+		Format:  tar.FormatPAX,
+	}
+	switch {
+	case info.IsDir():
+		hdr.Typeflag = tar.TypeDir
+		hdr.Name += "/"
+		return tw.WriteHeader(hdr)
+	case !info.Mode().IsRegular():
+		return &domain.Error{Code: CodeUnsupportedFile, Message: fmt.Sprintf(
+			"%s is a %s; only regular files and directories are supported", p, kind(info.Mode()))}
+	}
+	f, err := root.Open(p)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	opened, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(info, opened) {
+		return changed(p)
+	}
+	hdr.Typeflag = tar.TypeReg
+	hdr.Size = opened.Size()
+	if err := tw.WriteHeader(hdr); err != nil {
+		return err
+	}
+	if _, err := io.CopyN(tw, f, hdr.Size); errors.Is(err, io.EOF) {
+		return changed(p)
+	} else if err != nil {
+		return err
+	}
+	if n, _ := f.Read(make([]byte, 1)); n > 0 {
+		return changed(p)
+	}
+	return nil
+}
+
+func changed(p string) error {
+	return &domain.Error{Code: CodeFileChanged, Message: fmt.Sprintf("%s changed while it was read", p)}
+}
+
+func kind(m fs.FileMode) string {
+	switch {
+	case m&fs.ModeSymlink != 0:
+		return "symbolic link"
+	case m&fs.ModeNamedPipe != 0:
+		return "named pipe"
+	case m&fs.ModeSocket != 0:
+		return "socket"
+	case m&fs.ModeDevice != 0:
+		return "device"
+	}
+	return "special file"
+}
+
+// ExtractTree writes the tar stream of WriteTree into dir, which must exist.
+// It never replaces an existing file, and nothing is written outside dir.
+// Directories may already exist, so that several trees can share them.
+func ExtractTree(ctx context.Context, dir string, r io.Reader) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	type dirMode struct {
+		name string
+		mode fs.FileMode
+	}
+	var dirs []dirMode
+	tr := tar.NewReader(r)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return invalidTree("%v", err)
+		}
+		name := strings.TrimSuffix(hdr.Name, "/")
+		if name == "" || path.Clean(name) != name || strings.Contains(name, `\`) || !filepath.IsLocal(filepath.FromSlash(name)) {
+			return invalidTree("entry name %q is not a clean relative path", hdr.Name)
+		}
+		native := filepath.FromSlash(name)
+		mode := fs.FileMode(hdr.Mode).Perm()
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := root.MkdirAll(native, 0o700); err != nil {
+				return err
+			}
+			dirs = append(dirs, dirMode{native, mode})
+		case tar.TypeReg:
+			if err := extractFile(root, native, mode, hdr, tr); err != nil {
+				return err
+			}
+		default:
+			return invalidTree("entry %q has unsupported type %q", hdr.Name, hdr.Typeflag)
+		}
+	}
+	// Last, and deepest first, so that a read-only directory is filled before it is closed.
+	for _, d := range slices.Backward(dirs) {
+		if err := root.Chmod(d.name, d.mode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func extractFile(root *os.Root, name string, mode fs.FileMode, hdr *tar.Header, r io.Reader) error {
+	if parent := filepath.Dir(name); parent != "." {
+		if err := root.MkdirAll(parent, 0o700); err != nil {
+			return err
+		}
+	}
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return &domain.Error{Code: CodeFileExists, Message: fmt.Sprintf("%s already exists in the target", hdr.Name)}
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(f, r); err != nil {
+		_ = f.Close()
+		return invalidTree("%s: %v", hdr.Name, err)
+	}
+	if err := f.Chmod(mode); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return root.Chtimes(name, hdr.ModTime, hdr.ModTime)
+}
+
+func invalidTree(format string, args ...any) error {
+	return &domain.Error{Code: CodeInvalidTree, Message: "file tree: " + fmt.Sprintf(format, args...)}
+}
