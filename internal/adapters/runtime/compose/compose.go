@@ -57,6 +57,9 @@ type Options struct {
 	Runner      platform.Runner
 	// Databases are the services whose data a declared resource captures.
 	Databases []string
+	// SaveImages puts the image of every service into the snapshot, so
+	// that a restore needs no registry.
+	SaveImages bool
 }
 
 type Compose struct {
@@ -82,15 +85,31 @@ func New(opt Options) (*Compose, error) {
 type Metadata struct {
 	// Files are the compose files used at capture, relative to the project.
 	Files []string `yaml:"files"`
+	// Images are the images of the services, by service. Payload version 1
+	// records none.
+	Images []Image `yaml:"images,omitempty"`
+}
+
+func decode(decodeMetadata func(v any) error) (Metadata, error) {
+	var meta Metadata
+	if err := decodeMetadata(&meta); err != nil {
+		return Metadata{}, invalid("adapter metadata: %v", err)
+	}
+	for _, img := range meta.Images {
+		if err := img.validate(); err != nil {
+			return Metadata{}, err
+		}
+	}
+	return meta, nil
 }
 
 // ForRestore returns the adapter for a project restored into dir, with the
 // compose files used at capture. The project name is left to Compose, so that
 // docker compose run by hand in dir finds the restored project.
 func ForRestore(dir string, runner platform.Runner, decodeMetadata func(v any) error) (*Compose, error) {
-	var meta Metadata
-	if err := decodeMetadata(&meta); err != nil {
-		return nil, invalid("adapter metadata: %v", err)
+	meta, err := decode(decodeMetadata)
+	if err != nil {
+		return nil, err
 	}
 	return New(Options{ProjectDir: dir, Files: meta.Files, Runner: runner})
 }
@@ -101,12 +120,13 @@ func invalid(format string, args ...any) error {
 
 func (c *Compose) Descriptor() contracts.AdapterDescriptor {
 	caps, err := domain.NewCapabilities([]domain.Phase{
-		domain.PhaseDiscover, domain.PhaseCapture, domain.PhasePrepareRuntime, domain.PhaseStartApp, domain.PhaseCleanup,
+		domain.PhaseDiscover, domain.PhasePreflight, domain.PhaseCapture, domain.PhasePrepareRuntime, domain.PhaseImportData,
+		domain.PhaseStartApp, domain.PhaseCleanup,
 	}, nil)
 	if err != nil {
 		panic(err)
 	}
-	return contracts.AdapterDescriptor{ID: ID, Version: "0.1.0", Kind: domain.KindRuntime, PayloadVersion: 1, Capabilities: caps}
+	return contracts.AdapterDescriptor{ID: ID, Version: "0.1.0", Kind: domain.KindRuntime, PayloadVersion: 2, Capabilities: caps}
 }
 
 // files returns the compose files of dir. None found is not an error: the
@@ -307,8 +327,8 @@ func (c *Compose) run(ctx context.Context, cmd platform.Command, args ...string)
 	return c.opt.Runner.Run(ctx, cmd)
 }
 
-// Capture stores the effective configuration. It holds interpolated values
-// and env_file contents, so it is sensitive.
+// Capture stores the effective configuration, which holds interpolated values
+// and env_file contents, so it is sensitive, and the services' images.
 func (c *Compose) Capture(ctx context.Context, _ contracts.CaptureInput, out contracts.ArtifactWriter) (contracts.CaptureResult, error) {
 	if err := ctx.Err(); err != nil {
 		return contracts.CaptureResult{}, err
@@ -325,7 +345,32 @@ func (c *Compose) Capture(ctx context.Context, _ contracts.CaptureInput, out con
 		_ = w.Close()
 		return contracts.CaptureResult{}, err
 	}
-	return contracts.CaptureResult{Metadata: Metadata{Files: files}}, w.Close()
+	if err := w.Close(); err != nil {
+		return contracts.CaptureResult{}, err
+	}
+	images, warnings, err := c.captureImages(ctx, out)
+	if err != nil {
+		return contracts.CaptureResult{}, err
+	}
+	return contracts.CaptureResult{Metadata: Metadata{Files: files, Images: images}, Warnings: warnings}, nil
+}
+
+// Restore provides the services' images: it runs after PrepareRuntime and
+// before any service starts.
+func (c *Compose) Restore(ctx context.Context, in contracts.RestoreInput, artifacts contracts.ArtifactReader) (contracts.RestoreResult, error) {
+	if err := ctx.Err(); err != nil {
+		return contracts.RestoreResult{}, err
+	}
+	meta, err := decode(in.DecodeMetadata)
+	if err != nil {
+		return contracts.RestoreResult{}, err
+	}
+	r, err := artifacts.Open(configName)
+	if err != nil {
+		return contracts.RestoreResult{}, invalid("the compose configuration is missing: %v", err)
+	}
+	_ = r.Close()
+	return contracts.RestoreResult{}, c.restoreImages(ctx, meta.Images, artifacts)
 }
 
 // PrepareRuntime refuses a project name that Docker already knows: the

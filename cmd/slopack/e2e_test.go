@@ -392,3 +392,78 @@ mkfifo fifo && printf y > tool && chmod 4755 tool && chmod 700 d`)
 		t.Errorf("restored volume\n%s\nwant\n%s", got, want)
 	}
 }
+
+// TestImagesEndToEnd snapshots a project whose image was built on the
+// machine, removes the image, and restores it: a snapshot without images is
+// blocked before the target is written, and one with images loads the image
+// under the restored project's name. It needs SLOPACK_DOCKER_TESTS=1.
+func TestImagesEndToEnd(t *testing.T) {
+	if os.Getenv("SLOPACK_DOCKER_TESTS") != "1" {
+		t.Skip("set SLOPACK_DOCKER_TESTS=1 to run against Docker")
+	}
+	docker := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		err := (platform.Exec{Redactor: &policy.Redactor{}}).Run(context.Background(),
+			platform.Command{Path: "docker", Args: args, Stdout: &out})
+		return strings.TrimSpace(out.String()), err
+	}
+	src := unique(t, "slopack-images-")
+	for name, data := range map[string]string{
+		"compose.yaml": "services:\n  web:\n    build: .\n",
+		"Dockerfile":   "FROM scratch\nCOPY hello /hello\n",
+		"hello":        "hi\n",
+	} {
+		if err := os.MkdirAll(src, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(src, name), []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	built := filepath.Base(src) + "-web"
+	t.Cleanup(func() { _, _ = docker("image", "rm", "--force", built) })
+	dockerCompose(t, src, "", "build")
+	id, err := docker("image", "inspect", "--format", "{{.Id}}", built)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	keys := t.TempDir()
+	key, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, recipients := filepath.Join(keys, "key.txt"), filepath.Join(keys, "recipients.txt")
+	if err := os.WriteFile(identity, []byte(key.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recipients, []byte(key.Recipient().String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	standard, withImages := filepath.Join(t.TempDir(), "standard.slopack"), filepath.Join(t.TempDir(), "images.slopack")
+	s := slopack(t, "snapshot", "--project-dir", src, "--output", standard, "--recipients-file", recipients)
+	if s.exit != reporting.ExitOK || len(s.report.Warnings) != 1 || s.report.Warnings[0].Code != "compose.image_unpinned" {
+		t.Fatalf("snapshot without images exit %d: %s", s.exit, s.raw)
+	}
+	p := slopack(t, "snapshot", "--project-dir", src, "--output", withImages, "--recipients-file", recipients, "--with-images")
+	if p.exit != reporting.ExitOK || len(p.report.Warnings) != 0 {
+		t.Fatalf("snapshot with images exit %d: %s", p.exit, p.raw)
+	}
+	if _, err := docker("image", "rm", built); err != nil {
+		t.Fatal(err)
+	}
+
+	dst := unique(t, "slopack-images-restored-")
+	t.Cleanup(func() { _, _ = docker("image", "rm", filepath.Base(dst)+"-web") })
+	r := slopack(t, "restore", standard, "--target", dst, "--identity", identity, "--dry-run")
+	if r.exit != reporting.ExitBlocked || len(r.report.Blockers) != 1 || r.report.Blockers[0].Code != "compose.image_missing" {
+		t.Fatalf("dry run of the snapshot without images exit %d: %s", r.exit, r.raw)
+	}
+	dry := slopack(t, "restore", withImages, "--target", dst, "--identity", identity, "--dry-run")
+	if r := slopack(t, "restore", withImages, "--target", dst, "--identity", identity, "--approve", dry.report.PlanID); r.exit != reporting.ExitOK {
+		t.Fatalf("restore exit %d: %s", r.exit, r.raw)
+	}
+	if got, err := docker("image", "inspect", "--format", "{{.Id}}", filepath.Base(dst)+"-web"); err != nil || got != id {
+		t.Errorf("restored image %q, %v; want %s", got, err, id)
+	}
+}

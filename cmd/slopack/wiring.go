@@ -30,7 +30,7 @@ func configError(format string, args ...any) error {
 	return &domain.Error{Code: config.CodeInvalid, Message: fmt.Sprintf(format, args...)}
 }
 
-func (w wiring) Snapshot(dir string, cfg *config.Config) (*registry.Registry, []domain.Resource, error) {
+func (w wiring) Snapshot(dir string, cfg *config.Config, saveImages bool) (*registry.Registry, []domain.Resource, error) {
 	if cfg == nil {
 		cfg = &config.Config{}
 	}
@@ -73,7 +73,7 @@ func (w wiring) Snapshot(dir string, cfg *config.Config) (*registry.Registry, []
 		adapters = append(adapters, p)
 		databases = append(databases, opt.Service)
 	}
-	c, err := compose.New(compose.Options{ProjectDir: dir, Files: runtimeOpt.Files, Runner: w.runner, Databases: databases})
+	c, err := compose.New(compose.Options{ProjectDir: dir, Files: runtimeOpt.Files, Runner: w.runner, Databases: databases, SaveImages: saveImages})
 	if err != nil {
 		return nil, nil, err
 	}

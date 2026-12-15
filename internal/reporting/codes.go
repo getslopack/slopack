@@ -99,6 +99,11 @@ var codes = map[domain.Code]codeInfo{
 	// adapter's tests check that its codes are documented.
 	"compose.ambiguous_files":     {SeverityBlocker, ExitBlocked},
 	"compose.database_volume":     {SeverityWarning, ExitOK},
+	"compose.image_conflict":      {SeverityBlocker, ExitBlocked},
+	"compose.image_differs":       {SeverityWarning, ExitOK},
+	"compose.image_missing":       {SeverityBlocker, ExitBlocked},
+	"compose.image_platform":      {SeverityBlocker, ExitBlocked},
+	"compose.image_unpinned":      {SeverityWarning, ExitOK},
 	"compose.invalid_argument":    {SeverityError, ExitInput},
 	"compose.project_exists":      {SeverityBlocker, ExitBlocked},
 	"compose.not_captured":        {SeverityWarning, ExitPartial},

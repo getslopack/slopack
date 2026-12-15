@@ -89,6 +89,13 @@ type RestoreInput struct {
 
 type RestoreResult struct{}
 
+// RestoreChecker covers the preflight phase of a restore. Before the target
+// is written, it returns issues: *domain.Error values whose codes say
+// whether they stop the restore or only warn. It must not mutate anything.
+type RestoreChecker interface {
+	CheckRestore(ctx context.Context, in RestoreInput) ([]error, error)
+}
+
 type Restorer interface {
 	Restore(ctx context.Context, in RestoreInput, artifacts ArtifactReader) (RestoreResult, error)
 }

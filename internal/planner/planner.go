@@ -89,6 +89,7 @@ func sequence(op Operation, start, quiesce bool) ([]phaseSpec, []domain.Phase, e
 		return seq, []domain.Phase{domain.PhaseCapture}, nil
 	case Restore, Verify:
 		seq := []phaseSpec{
+			{phase: domain.PhasePreflight},
 			{phase: domain.PhaseExtract, core: true},
 			{phase: domain.PhaseImportData, kinds: fileKind},
 			{phase: domain.PhasePrepareRuntime},

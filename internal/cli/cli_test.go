@@ -35,7 +35,7 @@ func register(adapters ...contracts.Adapter) (*registry.Registry, error) {
 	return reg, nil
 }
 
-func (wiring) Snapshot(string, *config.Config) (*registry.Registry, []domain.Resource, error) {
+func (wiring) Snapshot(string, *config.Config, bool) (*registry.Registry, []domain.Resource, error) {
 	reg, err := register(
 		fake.NewDatabase("db.fake", map[domain.ResourceID][]byte{"database:main": []byte("rows")}),
 		fake.NewRuntime([]byte(`{}`), "database:main"))
@@ -100,6 +100,7 @@ func TestUsageErrors(t *testing.T) {
 		{"snapshot", "--output", filepath.Join(dir, "app.slopack")},
 		{"snapshot", "--output", filepath.Join(dir, "app.slopack"), "--recipient", "age1notpq"},
 		{"snapshot", "--output", filepath.Join(dir, "app.slopack"), "--no-such-flag"},
+		{"snapshot", "--output", filepath.Join(dir, "app.slopack"), "--dry-run", "--with-images=maybe"},
 		{"restore", "app.slopack", "--identity", "key.txt"},
 		{"verify", "--identity", "key.txt"},
 		{"inspect", "extra"},
@@ -142,7 +143,7 @@ func TestInspect(t *testing.T) {
 // ambiguous fails like a project with two compose files.
 type ambiguous struct{ wiring }
 
-func (ambiguous) Snapshot(string, *config.Config) (*registry.Registry, []domain.Resource, error) {
+func (ambiguous) Snapshot(string, *config.Config, bool) (*registry.Registry, []domain.Resource, error) {
 	return nil, nil, &domain.Error{Code: "compose.ambiguous_files", Message: "m",
 		ConfigFragment: "runtime:\n  adapter: runtime.compose\n  config:\n    files: [compose.yaml]\n"}
 }

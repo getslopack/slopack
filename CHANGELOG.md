@@ -4,10 +4,15 @@ All notable changes to slopack are listed here. Versions follow [Semantic Versio
 
 ## Unreleased
 
+### Added
+
+- `snapshot --with-images` puts the image of every service into the archive with `docker save`, and a restore loads and names them without a registry. Every snapshot now records the services' images, and a restore checks them before it writes anything: a missing image or one for another platform blocks it, even in a dry run.
+
 ### Changed
 
 - Archives are now `format_version` 2: the manifest records what the snapshot could not keep, RESTORE.md lists it, and a restore reports it again as manual actions, so its result is `partial`. 0.1.0-alpha.1 cannot read these archives and says which format it needs; archives from 0.1.0-alpha.1 still restore.
 - `source.git` keeps every stash entry, not only the latest, and the warning `git.stash_truncated` is gone.
+- `runtime.compose` is at `payload_version` 2; archives of 0.1.0-alpha.1 still restore.
 - On Windows, files that Git tracks as executable are recorded with executable bits, so a restore on Linux or macOS keeps scripts runnable.
 
 ## 0.1.0-alpha.1
