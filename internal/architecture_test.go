@@ -22,7 +22,7 @@ const compositionRoot = module + "/cmd/slopack"
 var coreModules = []string{"go.yaml.in/yaml/v4", "filippo.io/age", "github.com/klauspost/compress"}
 
 // adapterImports are the slopack packages an adapter may use.
-var adapterImports = []string{"/internal/domain", "/internal/contracts", "/internal/policy", "/internal/platform"}
+var adapterImports = []string{"/internal/domain", "/internal/contracts", "/internal/policy", "/internal/platform", "/internal/yamlstrict"}
 
 // TestImportDirection checks the import rules of production code. Tests may
 // import fakes and the contract suite.

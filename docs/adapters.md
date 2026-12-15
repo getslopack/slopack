@@ -78,7 +78,7 @@ Registry and planning codes, and the rules for adding adapter codes, are in [err
 
 `internal/architecture_test.go` enforces these rules on production code:
 
-- An adapter imports only `internal/domain`, `internal/contracts`, `internal/policy`, and `internal/platform`, and never another adapter.
+- An adapter imports only `internal/domain`, `internal/contracts`, `internal/policy`, `internal/platform`, and `internal/yamlstrict`, and never another adapter.
 - Only the composition root, `cmd/slopack`, imports adapters.
 - Outside adapters, the only third-party modules allowed are the YAML, age, and zstd libraries. Provider SDKs, such as Docker or PostgreSQL clients, stay inside adapters.
 

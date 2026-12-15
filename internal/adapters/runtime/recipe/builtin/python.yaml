@@ -1,0 +1,63 @@
+recipe_version: 1
+id: python
+name: Python
+revision: 1
+
+detect:
+  any_of: [pyproject.toml, requirements.txt]
+
+toolchains:
+  - name: python
+    sources:
+      - file: .python-version
+      - {file: .tool-versions, format: tool-versions, key: python}
+      - {file: mise.toml, format: toml, key: tools.python}
+      - {file: pyproject.toml, format: toml, key: project.requires-python}
+
+package_managers:
+  - name: uv
+    lockfile: uv.lock
+    install:
+      - run: [uv, sync, --frozen]
+    offline:
+      inputs: [pyproject.toml, uv.lock]
+      fetch:
+        - run: [uv, sync, --frozen, --no-install-project]
+          env: {UV_CACHE_DIR: "${cache}"}
+      install:
+        - run: [uv, sync, --frozen, --offline]
+          env: {UV_CACHE_DIR: "${cache}"}
+      platform_bound: true
+  - name: poetry
+    lockfile: poetry.lock
+    install:
+      - run: [poetry, install, --no-root, --no-interaction]
+  # Plain pip projects are installed through uv, which creates the virtual
+  # environment the same way on every system.
+  - name: pip
+    tool: uv
+    lockfile: requirements.txt
+    default: true
+    install:
+      - run: [uv, venv]
+      - when: {file: requirements.txt}
+        run: [uv, pip, install, -r, requirements.txt]
+      - when: {file: pyproject.toml}
+        run: [uv, pip, install, .]
+    offline:
+      inputs: [requirements.txt]
+      fetch:
+        - run: [uv, venv]
+          env: {UV_CACHE_DIR: "${cache}"}
+        - run: [uv, pip, install, -r, requirements.txt]
+          env: {UV_CACHE_DIR: "${cache}"}
+      install:
+        - run: [uv, venv]
+        - run: [uv, pip, install, --offline, -r, requirements.txt]
+          env: {UV_CACHE_DIR: "${cache}"}
+      platform_bound: true
+
+bindings:
+  - {variable: DATABASE_URL, engines: [postgresql, mysql, sqlite]}
+  - {variable: REDIS_URL, engines: [redis]}
+  - {variable: MONGODB_URI, engines: [mongodb]}
