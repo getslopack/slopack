@@ -40,7 +40,11 @@ type result struct {
 		PlanID        string `json:"plan_id"`
 		SnapshotID    string `json:"snapshot_id"`
 		AchievedLevel string `json:"achieved_level"`
-		Blockers      []struct {
+		Checks        []struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		} `json:"checks"`
+		Blockers []struct {
 			Code string `json:"code"`
 		} `json:"blockers"`
 		Resources []struct {
@@ -336,6 +340,20 @@ func TestEndToEnd(t *testing.T) {
 	b := slopack(t, "verify", archivePath, "--identity", identity, "--level", "boot", "--approve", dry.report.PlanID)
 	if b.exit != reporting.ExitOK || b.report.AchievedLevel != string(reporting.LevelBoot) {
 		t.Fatalf("verify --level boot exit %d: %s", b.exit, b.raw)
+	}
+	if left := sandboxed(); len(left) > 0 {
+		t.Errorf("verify left %v", left)
+	}
+
+	// At the application level, the checks of the fixture's config run in
+	// the sandbox: an HTTP request from the helper image, a command in app,
+	// and a query of the restored rows.
+	helperImage = loadHelper(t)
+	t.Cleanup(func() { helperImage = "" })
+	dry = slopack(t, "verify", archivePath, "--identity", identity, "--level", "application", "--dry-run")
+	a := slopack(t, "verify", archivePath, "--identity", identity, "--level", "application", "--approve", dry.report.PlanID)
+	if a.exit != reporting.ExitOK || a.report.AchievedLevel != string(reporting.LevelApplication) || len(a.report.Checks) != 7 {
+		t.Fatalf("verify --level application exit %d: %s", a.exit, a.raw)
 	}
 	if left := sandboxed(); len(left) > 0 {
 		t.Errorf("verify left %v", left)

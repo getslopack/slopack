@@ -1,6 +1,6 @@
 # Fixture: Compose + PostgreSQL
 
-A synthetic project for end-to-end tests: a PostgreSQL 17 service `db` with one database `app`, and a service `app` that stands in for an application. `app` is healthy only while it can read the seeded table from `db`. Nothing is built; both services use `postgres:17-alpine`.
+A synthetic project for end-to-end tests: a PostgreSQL 17 service `db` with one database `app`, and a service `app` that stands in for an application. `app` is healthy only while it can read the seeded table from `db`, and answers HTTP on port 8080 with 200 if it can, 503 if not. `.slopack.yaml` declares application checks for `verify --level application`. Nothing is built; both services use `postgres:17-alpine`.
 
 The password comes from `.env`, which slopack captures as a secret. `.env` is not committed; `.env.example` holds the synthetic value.
 

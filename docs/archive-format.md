@@ -97,6 +97,16 @@ manual_actions:
 
 RESTORE.md lists them, and a restore reports them again as manual actions, so its result is `partial`. An archive without them has no `manual_actions`.
 
+### Checks
+
+Since `format_version` 2, the manifest keeps the application checks of `.slopack.yaml`, in the form of [config.md](config.md), for `verify --level application`. An `sql` check must name a resource of the manifest; one whose resource the snapshot left out is dropped with `snapshot.check_dropped`. An archive without checks has no `checks`.
+
+```yaml
+checks:
+  - {type: http, service: web, port: 3000, path: /health, expected_status: 200}
+  - {type: sql, resource: database:main, query: select count(*) from users, expected: "1"}
+```
+
 ### Consistency
 
 Since `format_version` 2, the manifest records how the data was captured. A live snapshot records only `mode: live`. A quiesced one, taken with `--consistency quiesced`, records the interval in which the writers were stopped, how each runtime stopped them, what may still have written, and whether everything was started again:

@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/getslopack/slopack/internal/contracts"
 	"github.com/getslopack/slopack/internal/domain"
@@ -773,6 +774,33 @@ func (p *PostgreSQL) Verify(ctx context.Context, in contracts.VerifyInput) (cont
 	if err != nil {
 		return contracts.CheckResult{}, err
 	}
-	_, err = p.query(ctx, in.Exec, in.Resource.ID, o, o.db(), "select 1;")
-	return contracts.CheckResult{}, err
+	if _, err = p.query(ctx, in.Exec, in.Resource.ID, o, o.db(), "select 1;"); err != nil {
+		return contracts.CheckResult{}, err
+	}
+	var res contracts.CheckResult
+	for _, ch := range in.Checks {
+		res.Checks = append(res.Checks, p.check(ctx, in, o, ch))
+	}
+	return res, nil
+}
+
+// check runs the query of an sql check; with Expected set, its output, as
+// psql prints it unaligned and without headers, must equal it.
+func (p *PostgreSQL) check(ctx context.Context, in contracts.VerifyInput, o Options, ch domain.Check) error {
+	if ch.Type != domain.CheckSQL {
+		return fmt.Errorf("the database does not run %s checks", ch.Type)
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	got, err := p.query(ctx, in.Exec, in.Resource.ID, o, o.db(), ch.Query)
+	if err != nil {
+		return err
+	}
+	if want := strings.TrimSpace(ch.Expected); want != "" && got != want {
+		if r := []rune(got); len(r) > 100 {
+			got = string(r[:100]) + "..."
+		}
+		return fmt.Errorf("the query returned %q, want %q", got, want)
+	}
+	return nil
 }

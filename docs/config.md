@@ -26,7 +26,7 @@ The file must be one YAML document of at most 1 MiB. Unknown fields, duplicate k
 | `source.include` | no | Patterns brought back after the default exclusions; see [archive-format.md](archive-format.md#file-trees). |
 | `source.exclude` | no | Patterns dropped on top of the default exclusions. They win over `source.include`. |
 | `secrets.files` | no | Secret files to capture. |
-| `checks[]` | no | HTTP checks of the application: `type: http`, `service`, `port` (1–65535), `path` (starts with `/`), `expected_status` (100–599). All are required. Validated, but no command runs them. |
+| `checks[]` | no | Application checks, which `verify --level application` runs in its sandbox once the project is up. The snapshot keeps them in the manifest. By `type`: `http` takes `service`, `port` (1–65535), `path` (starts with `/`, printable ASCII without spaces) and `expected_status` (100–599), and sends `GET http://<service>:<port><path>` from inside the service's network, without following redirects; `exec` takes `service` and `command`, an argument list run in the service, which passes if it exits with 0; `sql` takes `resource`, a database resource declared under `resources`, `query`, and an optional `expected`, which the query's output, unaligned and without headers, must equal. Fields of another type are refused. Each check has a minute. |
 | `external_dependencies[]` | no | Services slopack cannot back up: `id` (`external:<name>`), `kind: external`, `required`, `restore: manual`. Validated, but not used. |
 | `platforms` | no | The only systems the project can be restored on: `darwin`, `linux`, `windows`. Leave it out for any system. |
 
@@ -67,4 +67,11 @@ resources:
         app_ro: APP_RO_PASSWORD
 secrets:
   files: [.env]
+checks:
+  - {type: http, service: web, port: 3000, path: /health, expected_status: 200}
+  - {type: exec, service: web, command: [node, scripts/check.js]}
+  - type: sql
+    resource: database:main
+    query: select count(*) from users
+    expected: "1"
 ```

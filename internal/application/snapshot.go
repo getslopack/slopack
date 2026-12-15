@@ -42,6 +42,8 @@ type SnapshotInput struct {
 	// Quiesce stops the writers of the runtimes while the data is captured,
 	// and starts them again after.
 	Quiesce bool
+	// Checks are the application checks of the config, kept in the manifest.
+	Checks []domain.Check
 }
 
 // Snapshot captures the project into a new archive. A live snapshot stops
@@ -90,6 +92,14 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 	}
 	for _, a := range rep.ManualActions {
 		m.ManualActions = append(m.ManualActions, manifest.ManualAction{Resource: a.Resource, Code: a.Code, Message: a.Message})
+	}
+	for _, ch := range in.Checks {
+		if ch.Type == domain.CheckSQL && !slices.ContainsFunc(plan.Steps, func(s planner.Step) bool { return s.Resource == ch.Resource }) {
+			rep.Warn(&domain.Error{Code: CodeCheckDropped, Resource: ch.Resource, Message: fmt.Sprintf(
+				"the check %q is left out: its resource is not in the snapshot", ch)})
+			continue
+		}
+		m.Checks = append(m.Checks, ch)
 	}
 	c := captured{limits: slices.Clone(in.Platforms)}
 	var qs quiescence

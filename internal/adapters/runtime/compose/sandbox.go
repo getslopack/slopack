@@ -11,7 +11,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/getslopack/slopack/internal/contracts"
 	"github.com/getslopack/slopack/internal/domain"
 	"github.com/getslopack/slopack/internal/platform"
 )
@@ -30,6 +32,8 @@ const (
 	sandboxPids = 1024
 	// sandboxWait bounds, in seconds, how long a sandbox may take to become healthy.
 	sandboxWait = 300
+	// checkTimeout bounds each application check.
+	checkTimeout = time.Minute
 )
 
 // Sandbox runs a restored project apart from the host: under its own
@@ -38,6 +42,8 @@ const (
 type Sandbox struct {
 	ProjectName  string
 	AllowNetwork bool
+	// Helper is the image that sends the requests of http checks.
+	Helper string
 }
 
 // ForVerify returns the adapter for a project restored into dir to be run
@@ -45,6 +51,9 @@ type Sandbox struct {
 func ForVerify(dir string, runner platform.Runner, decodeMetadata func(v any) error, sb Sandbox) (*Compose, error) {
 	if !projectName.MatchString(sb.ProjectName) {
 		return nil, invalid("sandbox project name %q must be lowercase letters, digits, - and _", sb.ProjectName)
+	}
+	if sb.Helper == "" {
+		return nil, invalid("the sandbox needs the helper image")
 	}
 	c, err := ForRestore(dir, runner, decodeMetadata)
 	if err != nil {
@@ -204,6 +213,67 @@ func (c *Compose) checkIsolation(ctx context.Context) error {
 	if len(problems) > 0 {
 		slices.Sort(problems)
 		return &domain.Error{Code: CodeNotIsolated, Resource: resourceID, Message: "the sandbox is not isolated: " + strings.Join(problems, "; ")}
+	}
+	return nil
+}
+
+// runChecks runs the application checks in the sandbox. Each result is nil
+// for a check that passed, or why it failed.
+func (c *Compose) runChecks(ctx context.Context, checks []domain.Check) contracts.CheckResult {
+	var res contracts.CheckResult
+	for _, ch := range checks {
+		cctx, cancel := context.WithTimeout(ctx, checkTimeout)
+		var err error
+		switch ch.Type {
+		case domain.CheckHTTP:
+			err = c.checkHTTP(cctx, ch)
+		case domain.CheckExec:
+			err = c.run(cctx, platform.Command{}, append([]string{"exec", "-T", ch.Service}, ch.Command...)...)
+		default:
+			err = fmt.Errorf("the runtime does not run %s checks", ch.Type)
+		}
+		cancel()
+		res.Checks = append(res.Checks, err)
+	}
+	return res
+}
+
+// checkHTTP sends the request from the helper image, on a network of the
+// service, since the host cannot reach an internal network.
+func (c *Compose) checkHTTP(ctx context.Context, ch domain.Check) error {
+	var id bytes.Buffer
+	if err := c.run(ctx, platform.Command{Stdout: &id}, "ps", "--quiet", ch.Service); err != nil {
+		return err
+	}
+	ids := strings.Fields(id.String())
+	if len(ids) == 0 {
+		return fmt.Errorf("service %s is not running", ch.Service)
+	}
+	var out bytes.Buffer
+	if err := c.docker(ctx, nil, &out, "container", "inspect", "--format", "{{json .NetworkSettings.Networks}}", ids[0]); err != nil {
+		return err
+	}
+	var networks map[string]json.RawMessage
+	if err := json.Unmarshal(out.Bytes(), &networks); err != nil {
+		return invalid("cannot read the networks of service %q: %v", ch.Service, err)
+	}
+	names := slices.DeleteFunc(slices.Sorted(maps.Keys(networks)), func(n string) bool { return n == "none" || n == "host" })
+	if len(names) == 0 {
+		return fmt.Errorf("service %s is on no network", ch.Service)
+	}
+	url := fmt.Sprintf("http://%s:%d%s", ch.Service, ch.Port, ch.Path)
+	var status bytes.Buffer
+	if err := c.docker(ctx, nil, &status, "run", "--rm", "--pull", "missing", "--log-driver", "none", "--network", names[0],
+		"--read-only", "--security-opt", "no-new-privileges", "--user", "65534:65534", "--cap-drop", "ALL",
+		"--pids-limit", "64", "--memory", "64m", c.sandbox.Helper, "http", url); err != nil {
+		return err
+	}
+	got, err := strconv.Atoi(strings.TrimSpace(status.String()))
+	if err != nil {
+		return fmt.Errorf("the helper answered %q", strings.TrimSpace(status.String()))
+	}
+	if got != ch.ExpectedStatus {
+		return fmt.Errorf("status %d, want %d", got, ch.ExpectedStatus)
 	}
 	return nil
 }

@@ -28,14 +28,14 @@ const (
 )
 
 type Config struct {
-	ConfigVersion        int        `yaml:"config_version"`
-	Project              string     `yaml:"project"`
-	Runtime              *Runtime   `yaml:"runtime"`
-	Resources            []Resource `yaml:"resources"`
-	Source               Source     `yaml:"source"`
-	Secrets              Secrets    `yaml:"secrets"`
-	Checks               []Check    `yaml:"checks"`
-	ExternalDependencies []External `yaml:"external_dependencies"`
+	ConfigVersion        int            `yaml:"config_version"`
+	Project              string         `yaml:"project"`
+	Runtime              *Runtime       `yaml:"runtime"`
+	Resources            []Resource     `yaml:"resources"`
+	Source               Source         `yaml:"source"`
+	Secrets              Secrets        `yaml:"secrets"`
+	Checks               []domain.Check `yaml:"checks"`
+	ExternalDependencies []External     `yaml:"external_dependencies"`
 	// Platforms, if set, are the only systems the project can be restored
 	// on, by Go name: darwin, linux, windows.
 	Platforms []string `yaml:"platforms"`
@@ -63,14 +63,6 @@ type Source struct {
 
 type Secrets struct {
 	Files []string `yaml:"files"`
-}
-
-type Check struct {
-	Type           string `yaml:"type"`
-	Service        string `yaml:"service"`
-	Port           int    `yaml:"port"`
-	Path           string `yaml:"path"`
-	ExpectedStatus int    `yaml:"expected_status"`
 }
 
 type External struct {
@@ -210,18 +202,11 @@ func (c *Config) validate() error {
 	}
 
 	for i, ch := range c.Checks {
-		field := fmt.Sprintf("checks[%d]", i)
-		switch {
-		case ch.Type != "http":
-			return invalid("%s.type must be \"http\"", field)
-		case ch.Service == "":
-			return invalid("%s.service is required", field)
-		case ch.Port < 1 || ch.Port > 65535:
-			return invalid("%s.port must be between 1 and 65535", field)
-		case len(ch.Path) == 0 || ch.Path[0] != '/':
-			return invalid("%s.path must start with /", field)
-		case ch.ExpectedStatus < 100 || ch.ExpectedStatus > 599:
-			return invalid("%s.expected_status must be an HTTP status code", field)
+		if err := ch.Validate(); err != nil {
+			return invalid("checks[%d]: %v", i, err)
+		}
+		if ch.Type == domain.CheckSQL && !slices.ContainsFunc(c.Resources, func(r Resource) bool { return r.ID == ch.Resource }) {
+			return invalid("checks[%d]: resource %s is not declared under resources", i, ch.Resource)
 		}
 	}
 	return nil

@@ -93,11 +93,15 @@ These come from discovery and adapters, not from the user: the configuration rej
 | `snapshot.quiesce_unavailable` | blocker | 3 | `--consistency quiesced` was given, but no runtime of the project can stop its services, for example because the project has no compose file. Take a live snapshot. |
 | `snapshot.unknown_writers` | warning | 0 | A quiesced snapshot left something running that may write to the data, such as a database service that publishes its port to the host. The snapshot is consistent only if nothing wrote through it; the manifest records the writers. |
 | `snapshot.resume_failed` | warning | 4 | A quiesced snapshot could not start again the services it stopped. The archive is complete, but the services are down: start them by hand, as the manual action says. |
+| `snapshot.check_dropped` | warning | 0 | An `sql` check names a resource the snapshot left out, so the manifest does not keep the check. |
 | `snapshot.not_portable` | blocker | 3 | `--require-portable` was given, and the archive could be restored only on some systems, for a reason in `.slopack.yaml` or in the file names. Nothing is published. |
 | `snapshot.platform_bound` | warning | 0 | The archive can be restored only on some systems. The report and RESTORE.md say which and why. |
 | `snapshot.platform_excluded` | error | 2 | The snapshot is limited to systems that do not include the one it is taken on, so it could not be restored where it was made. |
-| `verify.network_allowed` | warning | 0 | `verify --level boot` ran with `--allow-network`, so the sandbox could reach outside. |
-| `verify.unsupported_level` | blocker | 3 | The requested verification level is not available. `verify` checks `integrity` and `boot`. |
+| `verify.check_failed` | error | 1 | An application check failed in the sandbox of `verify --level application`. The message names the check and why; the boot level can still be reached. |
+| `verify.check_unsupported` | blocker | 3 | An application check has nothing to run it: an `http` or `exec` check needs the project's one runtime, and an `sql` check its database, to run checks. Nothing was started. |
+| `verify.network_allowed` | warning | 0 | `verify --level boot` or `application` ran with `--allow-network`, so the sandbox could reach outside. |
+| `verify.no_checks` | blocker | 3 | `verify --level application` was asked of an archive without application checks. Add `checks` to `.slopack.yaml` and take a new snapshot, or verify at the `boot` level. |
+| `verify.unsupported_level` | blocker | 3 | The requested verification level is not available. `verify` checks `integrity`, `boot`, and `application`. |
 | `operation.locked` | blocker | 3 | Another slopack operation holds the project lock. |
 | `operation.unfinished` | blocker | 3 | A previous operation did not finish. `inspect` and the refused command name it and say how to clean up after it; resume is not implemented. |
 | `journal.corrupt` | error | 1 | The operation journal cannot be read. |

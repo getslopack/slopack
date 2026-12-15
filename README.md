@@ -19,7 +19,7 @@ For a Docker Compose project:
 - `inspect` to see what a snapshot would take before taking it, `verify` to check an archive, and `restore` into a fresh directory;
 - `--consistency quiesced`, which pauses your app's services for the few seconds the snapshot takes, so the database, volumes, and files all match.
 
-What it does not do: encrypt with a passphrase instead of a key. `verify` checks that the archive is whole and decrypts; `verify --level boot` also starts it in a throwaway sandbox to prove it comes up.
+What it does not do: encrypt with a passphrase instead of a key. `verify` checks that the archive is whole and decrypts; `verify --level boot` also starts it in a throwaway sandbox to prove it comes up, and `--level application` runs your own checks against it there.
 
 ## Install
 
@@ -87,6 +87,8 @@ slopack verify ../app.slopack --identity ~/keys/app.agekey --level boot --approv
 ```
 
 It restores the archive into a temporary directory as a separate Compose project, loads the data, starts the services, and waits until they are healthy. The sandbox publishes no ports, so it runs next to the original project, and its networks have no way out unless you add `--allow-network`. Then it removes everything it created: containers, networks, volumes, and the directory. Images loaded from an archive taken with `--with-images` stay in Docker. A project the sandbox cannot contain, such as one with privileged services, the Docker socket, or bind mounts outside the project, is refused before anything starts.
+
+To prove the application works, not just starts, list checks under `checks` in `.slopack.yaml` before the snapshot: an HTTP request to a service, a command in a service, or an SQL query with its expected answer (see [docs/config.md](docs/config.md)). `verify --level application` runs them in the sandbox, and the plan lists them before you approve it.
 
 **4. Unpack it somewhere else.** Restore always goes into a new or empty directory, so it never overwrites anything. Try a dry run first to see the plan:
 

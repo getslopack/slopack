@@ -22,7 +22,7 @@ const ID = "storage.docker-volume"
 
 // Image is the helper image, pinned by the digest that tools/helperimage
 // reproduces from cmd/slopack-helper.
-const Image = "ghcr.io/getslopack/helper@sha256:ec3628a933af27d2ab3dee0a9118124bd29266d2ac473f0da7b6ba4748a30302"
+const Image = "ghcr.io/getslopack/helper@sha256:b6d673d64ede8827d95fa0e58176c08027d3c89aeb98d5094a795ace5a4969d5"
 
 const (
 	CodeInvalidArgument domain.Code = "volume.invalid_argument"

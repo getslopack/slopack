@@ -14,7 +14,8 @@ services:
       retries: 30
 
   # app stands in for an application: it is healthy only while it can read
-  # the seeded table from db.
+  # the seeded table from db. On port 8080 it answers HTTP with 200 if it
+  # can, and with 503 if not.
   app:
     image: postgres:17-alpine
     depends_on:
@@ -25,7 +26,16 @@ services:
       PGHOST: db
       PGUSER: app
       PGDATABASE: app
-    command: ["sh", "-c", "trap 'exit 0' TERM; while :; do sleep 1; done"]
+    command:
+      - sh
+      - -c
+      - |
+        nc -ll -p 8080 -e sh -c '
+          status="503 Service Unavailable"
+          PGPASSWORD="$$POSTGRES_PASSWORD" psql -tAc "select count(*) from items" 2>/dev/null | grep -qx 3 && status="200 OK"
+          printf "HTTP/1.1 %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" "$$status"' &
+        trap 'exit 0' TERM
+        while :; do sleep 1; done
     healthcheck:
       test: ["CMD-SHELL", "PGPASSWORD=\"$$POSTGRES_PASSWORD\" psql -tAc 'select count(*) from items' | grep -qx 3"]
       interval: 1s

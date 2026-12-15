@@ -485,13 +485,19 @@ func (c *Compose) Cleanup(ctx context.Context, in contracts.CleanupInput) error 
 	return c.StopServices(ctx)
 }
 
-// Verify checks, in a sandbox, that the running project is isolated. A
-// restored project has nothing to check.
-func (c *Compose) Verify(ctx context.Context, _ contracts.VerifyInput) (contracts.CheckResult, error) {
+// Verify checks, in a sandbox, that the running project is isolated, then
+// runs the application checks. A restored project has nothing to check.
+func (c *Compose) Verify(ctx context.Context, in contracts.VerifyInput) (contracts.CheckResult, error) {
 	if c.sandbox == nil {
+		if len(in.Checks) > 0 {
+			return contracts.CheckResult{}, invalid("application checks run only in a sandbox")
+		}
 		return contracts.CheckResult{}, ctx.Err()
 	}
-	return contracts.CheckResult{}, c.checkIsolation(ctx)
+	if err := c.checkIsolation(ctx); err != nil {
+		return contracts.CheckResult{}, err
+	}
+	return c.runChecks(ctx, in.Checks), nil
 }
 
 func (c *Compose) Exec(ctx context.Context, cmd contracts.ServiceCommand) error {

@@ -54,7 +54,7 @@ const usage = `usage:
   slopack snapshot --output FILE.slopack (--recipient R | --recipients-file FILE)... [--project-dir DIR] [--consistency live|quiesced] [--with-images] [--require-portable] [--dry-run] [--json]
   slopack archive ...    same as snapshot
   slopack restore ARCHIVE --target DIR --identity FILE [--start] [--dry-run] [--approve PLAN_ID] [--json]
-  slopack verify ARCHIVE --identity FILE [--level integrity|boot] [--allow-network] [--dry-run] [--approve PLAN_ID] [--json]
+  slopack verify ARCHIVE --identity FILE [--level integrity|boot|application] [--allow-network] [--dry-run] [--approve PLAN_ID] [--json]
 `
 
 // Run runs one command and returns its exit code.
@@ -188,7 +188,7 @@ func snapshot(ctx context.Context, args []string, w Wiring, version string) (*re
 	}
 	rep := application.Snapshot(ctx, application.SnapshotInput{
 		ProjectDir: p.dir, ProjectName: p.name, Output: *output, Recipients: rs,
-		Adapters: p.adapters, Declared: p.declared, DryRun: *dryRun, Version: version, Platforms: p.platforms, RequirePortable: *portable,
+		Adapters: p.adapters, Declared: p.declared, DryRun: *dryRun, Version: version, Platforms: p.platforms, RequirePortable: *portable, Checks: p.checks,
 		Quiesce: *consistency == manifest.ConsistencyQuiesced,
 	})
 	p.completeFragments(rep)
@@ -224,6 +224,7 @@ type project struct {
 	adapters  *registry.Registry
 	declared  []domain.Resource
 	platforms []domain.PlatformLimit
+	checks    []domain.Check
 	// unconfigured is set when the project has no config file.
 	unconfigured bool
 }
@@ -273,7 +274,7 @@ func load(dir string, w Wiring, saveImages bool) (project, error) {
 	}
 	p.adapters, p.declared = reg, declared
 	if cfg != nil {
-		p.name = cfg.Project
+		p.name, p.checks = cfg.Project, cfg.Checks
 		if cfg.Platforms != nil {
 			p.platforms = append(p.platforms, domain.PlatformLimit{OS: cfg.Platforms,
 				Code: application.ReasonDeclared, Message: config.FileName + " lists platforms " + strings.Join(cfg.Platforms, ", ")})
@@ -380,6 +381,9 @@ func confirm(io IO, p planner.Plan) bool {
 			continue
 		}
 		_, _ = fmt.Fprintf(io.Stderr, "  %s %s\n", s.Phase, s.Resource)
+	}
+	for _, c := range p.Checks {
+		_, _ = fmt.Fprintf(io.Stderr, "  check: %s\n", c)
 	}
 	_, _ = fmt.Fprint(io.Stderr, "Proceed? [y/N] ")
 	line, _ := bufio.NewReader(io.Stdin).ReadString('\n')

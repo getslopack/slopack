@@ -44,6 +44,13 @@ checks:
     port: 3000
     path: /health
     expected_status: 200
+  - type: exec
+    service: web
+    command: [node, scripts/check.js]
+  - type: sql
+    resource: database:main
+    query: select count(*) from users
+    expected: "1"
 external_dependencies:
   - id: external:stripe
     kind: external
@@ -56,7 +63,7 @@ func TestParseSpecExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Project != "my-app" || len(c.Resources) != 2 || len(c.Checks) != 1 || len(c.ExternalDependencies) != 1 {
+	if c.Project != "my-app" || len(c.Resources) != 2 || len(c.Checks) != 3 || len(c.ExternalDependencies) != 1 {
 		t.Fatalf("config = %+v", c)
 	}
 
@@ -115,6 +122,8 @@ func TestParseRejects(t *testing.T) {
 		"check port":       head + "checks:\n  - {type: http, service: web, port: 0, path: /, expected_status: 200}\n",
 		"check path":       head + "checks:\n  - {type: http, service: web, port: 80, path: health, expected_status: 200}\n",
 		"check status":     head + "checks:\n  - {type: http, service: web, port: 80, path: /}\n",
+		"check field":      head + "checks:\n  - {type: exec, service: web, command: [true], query: x}\n",
+		"check undeclared": head + "checks:\n  - {type: sql, resource: database:main, query: select 1}\n",
 		"oversized":        head + "# " + strings.Repeat("x", MaxSize) + "\n",
 		"no platforms":     head + "platforms: []\n",
 		"unknown platform": head + "platforms: [plan9]\n",

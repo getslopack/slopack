@@ -68,7 +68,9 @@ type sandboxEngine struct {
 	config   string
 	inspect  string
 	internal string
-	cmds     []string
+	// status is what the helper answers to an http check.
+	status string
+	cmds   []string
 }
 
 func (e *sandboxEngine) Run(_ context.Context, c platform.Command) error {
@@ -84,8 +86,17 @@ func (e *sandboxEngine) Run(_ context.Context, c platform.Command) error {
 		out(e.config)
 	case strings.HasSuffix(cmd, " ps --all --quiet"):
 		out("c1\n")
+	case strings.HasPrefix(cmd, "container inspect --format"):
+		out(`{"p_default":{}}`)
 	case strings.HasPrefix(cmd, "container inspect"):
 		out(e.inspect)
+	case strings.HasSuffix(cmd, " ps --quiet web"):
+		out("c1\n")
+	case strings.HasPrefix(cmd, "run --rm"):
+		out(e.status + "\n")
+	case strings.Contains(cmd, " exec -T web true"):
+	case strings.Contains(cmd, " exec -T web false"):
+		return errors.New("exited with 1")
 	case strings.HasPrefix(cmd, "network inspect"):
 		out(e.internal + "\n")
 	case strings.Contains(cmd, "--quiet --filter label="), strings.Contains(cmd, " down "):
@@ -101,7 +112,7 @@ func sandbox(t *testing.T, e *sandboxEngine, allowNetwork bool) *Compose {
 	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("services: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c, err := ForVerify(dir, e, func(v any) error { return nil }, Sandbox{ProjectName: "slopack-verify-1", AllowNetwork: allowNetwork})
+	c, err := ForVerify(dir, e, func(v any) error { return nil }, Sandbox{ProjectName: "slopack-verify-1", AllowNetwork: allowNetwork, Helper: "helper"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,5 +201,44 @@ func TestSandboxIsolation(t *testing.T) {
 				t.Fatalf("err = %v, want %s with %q", err, CodeNotIsolated, tc.problem)
 			}
 		})
+	}
+}
+
+func TestSandboxChecks(t *testing.T) {
+	isolated := `[{"Name":"/a","NetworkSettings":{"Networks":{"p_default":{}}}}]`
+	e := &sandboxEngine{inspect: isolated, internal: "true", status: "200"}
+	c := sandbox(t, e, false)
+	checks := []domain.Check{
+		{Type: domain.CheckHTTP, Service: "web", Port: 8080, Path: "/health", ExpectedStatus: 200},
+		{Type: domain.CheckHTTP, Service: "web", Port: 8080, Path: "/", ExpectedStatus: 302},
+		{Type: domain.CheckExec, Service: "web", Command: []string{"true"}},
+		{Type: domain.CheckExec, Service: "web", Command: []string{"false"}},
+		{Type: domain.CheckSQL, Resource: "database:main", Query: "select 1"},
+	}
+	res, err := c.Verify(context.Background(), contracts.VerifyInput{Checks: checks})
+	if err != nil {
+		t.Fatal(err)
+	}
+	passed := []bool{true, false, true, false, false}
+	if len(res.Checks) != len(checks) {
+		t.Fatalf("results %v", res.Checks)
+	}
+	for i, err := range res.Checks {
+		if (err == nil) != passed[i] {
+			t.Errorf("%s: %v", checks[i], err)
+		}
+	}
+	i := slices.IndexFunc(e.cmds, func(cmd string) bool { return strings.HasPrefix(cmd, "run --rm") })
+	if i < 0 || !strings.Contains(e.cmds[i], "--network p_default") || !strings.Contains(e.cmds[i], "--cap-drop ALL") ||
+		!strings.HasSuffix(e.cmds[i], "helper http http://web:8080/health") {
+		t.Errorf("helper ran %v", e.cmds)
+	}
+
+	restored, err := ForRestore(c.opt.ProjectDir, e, func(any) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restored.Verify(context.Background(), contracts.VerifyInput{Checks: checks[:1]}); err == nil {
+		t.Error("a restored project ran application checks")
 	}
 }

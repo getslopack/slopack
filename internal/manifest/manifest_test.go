@@ -285,6 +285,14 @@ func TestValidate(t *testing.T) {
 			m.FormatVersion = 1
 			m.ManualActions = []ManualAction{{Message: "copy the uploads by hand"}}
 		},
+		"bad check": func(m *Manifest) { m.Checks = []domain.Check{{Type: domain.CheckHTTP, Service: "web"}} },
+		"check in format 1": func(m *Manifest) {
+			m.FormatVersion = 1
+			m.Checks = []domain.Check{{Type: domain.CheckExec, Service: "web", Command: []string{"true"}}}
+		},
+		"check of another resource": func(m *Manifest) {
+			m.Checks = []domain.Check{{Type: domain.CheckSQL, Resource: "database:other", Query: "select 1"}}
+		},
 	}
 	for name, change := range tests {
 		m := valid()
@@ -296,6 +304,11 @@ func TestValidate(t *testing.T) {
 		}
 	}
 	if err := valid().Validate(); err != nil {
+		t.Fatal(err)
+	}
+	m := valid()
+	m.Checks = []domain.Check{{Type: domain.CheckSQL, Resource: "database:main", Query: "select 1", Expected: "1"}}
+	if err := m.Validate(); err != nil {
 		t.Fatal(err)
 	}
 }

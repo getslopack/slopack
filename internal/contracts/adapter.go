@@ -111,9 +111,15 @@ type Restorer interface {
 type VerifyInput struct {
 	Resource domain.Resource
 	Exec     CommandExecutor
+	// Checks are the application checks the resource runs, after its own.
+	Checks []domain.Check
 }
 
-type CheckResult struct{}
+type CheckResult struct {
+	// Checks hold, in the order of VerifyInput.Checks, nil for a check that
+	// passed and why one failed. An error of Verify means none ran.
+	Checks []error
+}
 
 type Verifier interface {
 	Verify(ctx context.Context, in VerifyInput) (CheckResult, error)

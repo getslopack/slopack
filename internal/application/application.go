@@ -27,6 +27,10 @@ const (
 	CodeTargetNotEmpty     domain.Code = "restore.target_not_empty"
 	CodeUnsupportedLevel   domain.Code = "verify.unsupported_level"
 	CodeNetworkAllowed     domain.Code = "verify.network_allowed"
+	CodeNoChecks           domain.Code = "verify.no_checks"
+	CodeCheckFailed        domain.Code = "verify.check_failed"
+	CodeCheckUnsupported   domain.Code = "verify.check_unsupported"
+	CodeCheckDropped       domain.Code = "snapshot.check_dropped"
 	CodeUnsupportedPayload domain.Code = "restore.unsupported_payload"
 	CodeModesDerived       domain.Code = "snapshot.modes_derived"
 )

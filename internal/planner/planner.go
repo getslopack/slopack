@@ -55,6 +55,8 @@ type Plan struct {
 	Skipped []*domain.Error
 	// Blockers lists required resources that cannot take part in the operation.
 	Blockers []*domain.Error
+	// Checks describe the application checks the check steps run.
+	Checks []string
 }
 
 func (p Plan) Executable() bool { return len(p.Blockers) == 0 }
