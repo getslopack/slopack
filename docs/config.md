@@ -34,7 +34,7 @@ Paths in `source` and `secrets` are relative to the project root and cannot leav
 
 `platforms` is for a project that works on some systems only, for example one that runs Windows containers. The archive records it as `restore_platforms` with the reason `snapshot.declared_platform`, and restore on another system stops before it writes anything; see [archive-format.md](archive-format.md#restore-platforms). The list must include the system the snapshot is taken on, or the snapshot fails with `snapshot.platform_excluded`.
 
-The current binary supports `runtime.adapter: runtime.compose` with `runtime.config.files`, and `db.postgresql` resources, one for each PostgreSQL service.
+The current binary supports `runtime.adapter: runtime.compose` with `runtime.config.files` and `runtime.config.quiesce.keep`, the services a quiesced snapshot leaves running (see [compatibility.md](compatibility.md#quiesced-snapshots)), and `db.postgresql` resources, one for each PostgreSQL service.
 
 A `db.postgresql` resource captures every database of its server except the system ones, `postgres`, `template0` and `template1`, together with the roles. Its `config`:
 
@@ -55,6 +55,8 @@ runtime:
   adapter: runtime.compose
   config:
     files: [compose.yaml]
+    quiesce:
+      keep: [proxy]
 resources:
   - id: database:main
     kind: database

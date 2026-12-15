@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -35,7 +37,7 @@ func register(adapters ...contracts.Adapter) (*registry.Registry, error) {
 	return reg, nil
 }
 
-func (wiring) Snapshot(string, *config.Config, bool) (*registry.Registry, []domain.Resource, error) {
+func (wiring) Snapshot(string, *config.Config, SnapshotMode) (*registry.Registry, []domain.Resource, error) {
 	reg, err := register(
 		fake.NewDatabase("db.fake", map[domain.ResourceID][]byte{"database:main": []byte("rows")}),
 		fake.NewRuntime([]byte(`{}`), "database:main"))
@@ -157,7 +159,7 @@ func TestInspect(t *testing.T) {
 // ambiguous fails like a project with two compose files.
 type ambiguous struct{ wiring }
 
-func (ambiguous) Snapshot(string, *config.Config, bool) (*registry.Registry, []domain.Resource, error) {
+func (ambiguous) Snapshot(string, *config.Config, SnapshotMode) (*registry.Registry, []domain.Resource, error) {
 	return nil, nil, &domain.Error{Code: "compose.ambiguous_files", Message: "m",
 		ConfigFragment: "runtime:\n  adapter: runtime.compose\n  config:\n    files: [compose.yaml]\n"}
 }
@@ -294,5 +296,94 @@ func TestDeclaredPlatforms(t *testing.T) {
 		if r.exit != tc.exit || code != tc.code {
 			t.Errorf("platforms [%s]: exit %d, %s", tc.platforms, r.exit, r.out)
 		}
+	}
+}
+
+// modes records the mode each snapshot is set up for.
+type modes struct {
+	wiring
+	got *[]SnapshotMode
+}
+
+func (m modes) Snapshot(dir string, cfg *config.Config, mode SnapshotMode) (*registry.Registry, []domain.Resource, error) {
+	*m.got = append(*m.got, mode)
+	return m.wiring.Snapshot(dir, cfg, mode)
+}
+
+// TestSnapshotMode checks that --offline, its old name --with-images, and
+// --consistency reach the adapters.
+func TestSnapshotMode(t *testing.T) {
+	k := newKeys(t)
+	var got []SnapshotMode
+	for _, flags := range [][]string{{}, {"--offline"}, {"--with-images"}, {"--consistency", "quiesced"}} {
+		args := append([]string{"snapshot", "--dry-run", "--project-dir", t.TempDir(), "--output", filepath.Join(t.TempDir(), "app.slopack"),
+			"--recipient", k.recipient}, flags...)
+		if exit := Run(context.Background(), args, IO{Stdout: io.Discard, Stderr: io.Discard, Redactor: &policy.Redactor{}},
+			modes{got: &got}, "0.0.0-test"); exit != reporting.ExitOK {
+			t.Fatalf("%q: exit %d", flags, exit)
+		}
+	}
+	want := []SnapshotMode{{}, {Offline: true}, {Offline: true}, {Quiesce: true}}
+	if !slices.Equal(got, want) {
+		t.Errorf("modes %+v, want %+v", got, want)
+	}
+}
+
+// TestPassphrase checks that an archive encrypted to a passphrase asked on
+// the terminal opens only with it, and that without a terminal none is read.
+func TestPassphrase(t *testing.T) {
+	answers := func(lines ...string) func(string) (string, error) {
+		return func(string) (string, error) {
+			if len(lines) == 0 {
+				return "", errors.New("no more input")
+			}
+			line := lines[0]
+			lines = lines[1:]
+			return line, nil
+		}
+	}
+	run := func(read func(string) (string, error), args ...string) (int, string) {
+		var out bytes.Buffer
+		red := &policy.Redactor{}
+		exit := Run(context.Background(), append(args, "--json"), IO{Stdin: strings.NewReader(""), Stdout: &out, Stderr: io.Discard,
+			Interactive: read != nil, ReadPassword: read, Redactor: red}, wiring{}, "0.0.0-test")
+		return exit, out.String()
+	}
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "app.slopack")
+	snapshot := []string{"snapshot", "--project-dir", t.TempDir(), "--output", archive, "--passphrase"}
+	if exit, out := run(answers("correct horse", "correct horse"), append(snapshot, "--verify", "integrity")...); exit != reporting.ExitOK {
+		t.Fatalf("snapshot: exit %d, %s", exit, out)
+	}
+	if exit, out := run(answers("correct horse"), "verify", archive, "--passphrase"); exit != reporting.ExitOK {
+		t.Errorf("verify: exit %d, %s", exit, out)
+	}
+	if exit, out := run(answers("wrong"), "verify", archive, "--passphrase"); exit == reporting.ExitOK || !strings.Contains(out, "archive.decrypt_failed") {
+		t.Errorf("verify with a wrong passphrase: exit %d, %s", exit, out)
+	}
+	target := filepath.Join(dir, "restored")
+	if exit, out := run(answers("correct horse"), "restore", archive, "--target", target, "--passphrase", "--dry-run"); exit != reporting.ExitOK {
+		t.Errorf("restore: exit %d, %s", exit, out)
+	}
+
+	other := filepath.Join(dir, "other.slopack")
+	k := newKeys(t)
+	for name, tc := range map[string]struct {
+		read func(string) (string, error)
+		args []string
+	}{
+		"mismatch":             {answers("one", "two"), []string{"snapshot", "--project-dir", t.TempDir(), "--output", other, "--passphrase"}},
+		"empty":                {answers("", ""), []string{"snapshot", "--project-dir", t.TempDir(), "--output", other, "--passphrase"}},
+		"no terminal":          {nil, []string{"snapshot", "--project-dir", t.TempDir(), "--output", other, "--passphrase"}},
+		"with a recipient":     {answers("p", "p"), []string{"snapshot", "--project-dir", t.TempDir(), "--output", other, "--passphrase", "--recipient", k.recipient}},
+		"verify, no terminal":  {nil, []string{"verify", archive, "--passphrase"}},
+		"verify with identity": {answers("correct horse"), []string{"verify", archive, "--passphrase", "--identity", k.identity}},
+	} {
+		if exit, out := run(tc.read, tc.args...); exit != reporting.ExitInput {
+			t.Errorf("%s: exit %d, %s", name, exit, out)
+		}
+	}
+	if _, err := os.Stat(other); err == nil {
+		t.Error("a refused snapshot wrote an archive")
 	}
 }

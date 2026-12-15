@@ -62,6 +62,10 @@ type Options struct {
 	// SaveImages puts the image of every service into the snapshot, so
 	// that a restore needs no registry.
 	SaveImages bool
+	// Quiesce is set for a quiesced snapshot, which stops every service
+	// but the declared databases and those in Keep.
+	Quiesce bool
+	Keep    []string
 }
 
 type Compose struct {
@@ -278,11 +282,16 @@ func (c *Compose) volumes(f findings, res *contracts.DiscoveryResult) []domain.R
 		}
 		id := domain.ResourceID(string(domain.KindStorage) + ":" + v)
 		for _, s := range services {
-			if slices.Contains(f.postgres, s) {
-				res.Warnings = append(res.Warnings, &domain.Error{Code: CodeDatabaseVolume, Resource: id, Message: fmt.Sprintf(
-					"volume %q may hold the files of the PostgreSQL service %q; they are copied live, so the copy may be inconsistent; "+
-						"declare the database to capture it with a dump", v, s)})
+			if !slices.Contains(f.postgres, s) {
+				continue
 			}
+			msg := "volume %q may hold the files of the PostgreSQL service %q; they are copied live, so the copy may be inconsistent; " +
+				"declare the database to capture it with a dump"
+			if c.opt.Quiesce && !slices.Contains(c.opt.Keep, s) {
+				msg = "volume %q may hold the files of the PostgreSQL service %q; they are copied while it is stopped, " +
+					"so they restore only on the same PostgreSQL major version; declare the database to capture it with a portable dump"
+			}
+			res.Warnings = append(res.Warnings, &domain.Error{Code: CodeDatabaseVolume, Resource: id, Message: fmt.Sprintf(msg, v, s)})
 		}
 		out = append(out, domain.Resource{ID: id, Kind: domain.KindStorage, AdapterID: volumeAdapter, Required: true,
 			DependsOn: []domain.ResourceID{resourceID}, Summary: "mounted by " + strings.Join(services, ", ")})

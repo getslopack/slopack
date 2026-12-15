@@ -355,3 +355,27 @@ func TestUnsupportedIsBounded(t *testing.T) {
 		t.Errorf("error = %v", err)
 	}
 }
+
+// TestDatabaseVolume checks that the warning for the volume of an undeclared
+// PostgreSQL says how the volume is copied: live, or stopped by quiesce.
+func TestDatabaseVolume(t *testing.T) {
+	dir := project(t, "compose.yaml")
+	config := `{"name":"p","services":{"pg":{"image":"postgres:17","volumes":[{"type":"volume","source":"pgdata","target":"/var/lib/postgresql/data"}]}},` +
+		`"volumes":{"pgdata":{}}}`
+	for name, tc := range map[string]struct {
+		opt  Options
+		want string
+	}{
+		"live":     {Options{}, "copied live"},
+		"quiesced": {Options{Quiesce: true}, "copied while it is stopped"},
+		"kept":     {Options{Quiesce: true, Keep: []string{"pg"}}, "copied live"},
+	} {
+		tc.opt.ProjectDir = dir
+		c, rec := newCompose(t, tc.opt)
+		rec.config = config
+		res, err := c.Discover(context.Background(), contracts.DiscoveryInput{ProjectDir: dir})
+		if err != nil || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0].Error(), tc.want) {
+			t.Errorf("%s: warnings %v, %v", name, res.Warnings, err)
+		}
+	}
+}

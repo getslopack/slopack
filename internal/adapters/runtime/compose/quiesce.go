@@ -19,7 +19,8 @@ type resumeToken struct {
 }
 
 // Quiesce stops every running service except the declared databases, which
-// the database resources dump through. Services already stopped stay so.
+// the database resources dump through, and the services of Keep. Services
+// already stopped stay so.
 func (c *Compose) Quiesce(ctx context.Context, _ contracts.QuiesceInput) (contracts.Quiesced, error) {
 	f, err := c.classify(ctx)
 	if err != nil {
@@ -29,9 +30,14 @@ func (c *Compose) Quiesce(ctx context.Context, _ contracts.QuiesceInput) (contra
 	if err := c.run(ctx, platform.Command{Stdout: &out}, "ps", "--status", "running", "--services"); err != nil {
 		return contracts.Quiesced{}, err
 	}
+	for _, k := range c.opt.Keep {
+		if !slices.Contains(f.services, k) {
+			return contracts.Quiesced{}, invalid("quiesce.keep names %q, which is not a service of the project", k)
+		}
+	}
 	res := contracts.Quiesced{Method: quiesceMethod}
 	for _, svc := range strings.Fields(out.String()) {
-		if slices.Contains(c.opt.Databases, svc) {
+		if slices.Contains(c.opt.Databases, svc) || slices.Contains(c.opt.Keep, svc) {
 			res.Running = append(res.Running, svc)
 		} else {
 			res.Stopped = append(res.Stopped, svc)
@@ -43,7 +49,10 @@ func (c *Compose) Quiesce(ctx context.Context, _ contracts.QuiesceInput) (contra
 		return contracts.Quiesced{}, err
 	}
 	for _, svc := range res.Running {
-		if slices.Contains(f.published, svc) {
+		if slices.Contains(c.opt.Keep, svc) && !slices.Contains(c.opt.Databases, svc) {
+			res.UnknownWriters = append(res.UnknownWriters, fmt.Sprintf(
+				"service %q is in quiesce.keep, so it keeps running; slopack cannot tell that it writes nothing", svc))
+		} else if slices.Contains(f.published, svc) {
 			res.UnknownWriters = append(res.UnknownWriters, fmt.Sprintf(
 				"service %q keeps running for its dump and publishes ports, so clients outside the project can write to it", svc))
 		}

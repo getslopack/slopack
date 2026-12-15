@@ -33,8 +33,8 @@ const CodeUsage domain.Code = "input.usage"
 // may import them.
 type Wiring interface {
 	// Snapshot returns the adapters for a project and the resources its
-	// config declares; saveImages puts the project's images into the snapshot.
-	Snapshot(projectDir string, cfg *config.Config, saveImages bool) (*registry.Registry, []domain.Resource, error)
+	// config declares, set up for a snapshot taken in mode.
+	Snapshot(projectDir string, cfg *config.Config, mode SnapshotMode) (*registry.Registry, []domain.Resource, error)
 	// Restore returns the adapters for an archive's resources, restoring into target.
 	Restore(m *manifest.Manifest, target string) (*registry.Registry, error)
 	// Verify returns the adapters that restore into target as a sandbox,
@@ -42,20 +42,32 @@ type Wiring interface {
 	Verify(m *manifest.Manifest, target string, allowNetwork bool) (*registry.Registry, error)
 }
 
+// SnapshotMode is how a snapshot is taken.
+type SnapshotMode struct {
+	// Offline puts the project's images into the snapshot.
+	Offline bool
+	// Quiesce stops the project's writers while the data is captured.
+	Quiesce bool
+}
+
 type IO struct {
 	Stdin          io.Reader
 	Stdout, Stderr io.Writer
 	// Interactive is set when stdin and stderr are a terminal.
 	Interactive bool
-	Redactor    *policy.Redactor
+	// ReadPassword shows prompt and reads a line from the terminal without
+	// echo. It is nil without a terminal: a passphrase is never read from
+	// arguments, the environment, or piped input.
+	ReadPassword func(prompt string) (string, error)
+	Redactor     *policy.Redactor
 }
 
 const usage = `usage:
   slopack inspect [--project-dir DIR] [--json]
-  slopack snapshot --output FILE.slopack (--recipient R | --recipients-file FILE)... [--project-dir DIR] [--consistency live|quiesced] [--with-images] [--require-portable] [--sign] [--sign-key FILE] [--detached-signature] [--verify integrity|boot|application --identity FILE] [--dry-run] [--json]
+  slopack snapshot --output FILE.slopack ((--recipient R | --recipients-file FILE)... | --passphrase) [--project-dir DIR] [--consistency live|quiesced] [--offline] [--require-portable] [--sign] [--sign-key FILE] [--detached-signature] [--verify integrity|boot|application [--identity FILE]] [--dry-run] [--json]
   slopack archive ...    same as snapshot
-  slopack restore ARCHIVE --target DIR --identity FILE [--start] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
-  slopack verify ARCHIVE --identity FILE [--level integrity|boot|application] [--allow-network] [--attest [--sign-key FILE]] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
+  slopack restore ARCHIVE --target DIR (--identity FILE | --passphrase) [--start] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
+  slopack verify ARCHIVE (--identity FILE | --passphrase) [--level integrity|boot|application] [--allow-network] [--attest [--sign-key FILE]] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
 
 SIGNERS: [--allowed-signers FILE] [--signer github:USER]... [--require-signature]
 `
@@ -147,6 +159,7 @@ func snapshot(ctx context.Context, args []string, io IO, w Wiring, version strin
 	output := fs.String("output", "", "")
 	dryRun := fs.Bool("dry-run", false, "")
 	portable := fs.Bool("require-portable", false, "")
+	offline := fs.Bool("offline", false, "")
 	withImages := fs.Bool("with-images", false, "")
 	consistency := fs.String("consistency", manifest.ConsistencyLive, "")
 	sign := fs.Bool("sign", false, "")
@@ -154,6 +167,7 @@ func snapshot(ctx context.Context, args []string, io IO, w Wiring, version strin
 	detached := fs.Bool("detached-signature", false, "")
 	verifyLevel := fs.String("verify", "", "")
 	identity := fs.String("identity", "", "")
+	passphrase := fs.Bool("passphrase", false, "")
 	json := fs.Bool("json", false, "")
 	var recipients, recipientFiles list
 	fs.Var(&recipients, "recipient", "")
@@ -186,11 +200,31 @@ func snapshot(ctx context.Context, args []string, io IO, w Wiring, version strin
 		}
 		rs = append(rs, parsed...)
 	}
-	if len(rs) == 0 && !*dryRun {
-		return nil, *json, usageError("pass --recipient or --recipients-file; --passphrase is not available yet")
-	}
 	var ids []age.Identity
-	if *verifyLevel != "" && !*dryRun {
+	switch {
+	case *passphrase && len(rs) > 0:
+		return nil, *json, usageError("--passphrase cannot be combined with recipients")
+	case *passphrase && !*dryRun:
+		pass, err := newPassphrase(io)
+		if err != nil {
+			return nil, *json, err
+		}
+		r, err := archive.PassphraseRecipient(pass)
+		if err != nil {
+			return nil, *json, err
+		}
+		rs = []age.Recipient{r}
+		if *verifyLevel != "" && *identity == "" {
+			id, err := archive.PassphraseIdentity(pass)
+			if err != nil {
+				return nil, *json, err
+			}
+			ids = []age.Identity{id}
+		}
+	case len(rs) == 0 && !*passphrase && !*dryRun:
+		return nil, *json, usageError("pass --recipient, --recipients-file, or --passphrase")
+	}
+	if *verifyLevel != "" && !*dryRun && ids == nil {
 		if *identity == "" {
 			return nil, *json, usageError("--verify needs --identity, to decrypt the archive it checks")
 		}
@@ -199,7 +233,7 @@ func snapshot(ctx context.Context, args []string, io IO, w Wiring, version strin
 		}
 	}
 
-	p, err := load(*dir, w, *withImages)
+	p, err := load(*dir, w, SnapshotMode{Offline: *offline || *withImages, Quiesce: *consistency == manifest.ConsistencyQuiesced})
 	if err != nil {
 		return nil, *json, err
 	}
@@ -244,7 +278,7 @@ func inspect(ctx context.Context, args []string, w Wiring) (*reporting.Report, b
 	case len(positional) > 0:
 		return nil, *json, usageError("inspect takes no arguments, got %q", positional)
 	}
-	p, err := load(*dir, w, false)
+	p, err := load(*dir, w, SnapshotMode{})
 	if err != nil {
 		return nil, *json, err
 	}
@@ -292,7 +326,7 @@ func (p project) complete(fragment string) string {
 	return fmt.Sprintf("config_version: %d\nproject: %s\n%s", config.Version, name, fragment)
 }
 
-func load(dir string, w Wiring, saveImages bool) (project, error) {
+func load(dir string, w Wiring, mode SnapshotMode) (project, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return project{}, usageError("%v", err)
@@ -302,7 +336,7 @@ func load(dir string, w Wiring, saveImages bool) (project, error) {
 		return project{}, err
 	}
 	p := project{dir: abs, name: filepath.Base(abs), unconfigured: cfg == nil}
-	reg, declared, err := w.Snapshot(abs, cfg, saveImages)
+	reg, declared, err := w.Snapshot(abs, cfg, mode)
 	var de *domain.Error
 	if errors.As(err, &de) && p.unconfigured {
 		de.ConfigFragment = p.complete(de.ConfigFragment)
@@ -325,6 +359,7 @@ func restore(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Re
 	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
 	target := fs.String("target", "", "")
 	identity := fs.String("identity", "", "")
+	passphrase := fs.Bool("passphrase", false, "")
 	dryRun := fs.Bool("dry-run", false, "")
 	start := fs.Bool("start", false, "")
 	approve := fs.String("approve", "", "")
@@ -339,7 +374,7 @@ func restore(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Re
 	case *target == "":
 		return nil, *json, usageError("--target is required")
 	}
-	ids, err := readIdentities(*identity)
+	ids, err := identities(io, *identity, *passphrase)
 	if err != nil {
 		return nil, *json, err
 	}
@@ -363,6 +398,7 @@ func restore(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Re
 func verify(ctx context.Context, args []string, io IO, w Wiring, version string) (*reporting.Report, bool, error) {
 	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
 	identity := fs.String("identity", "", "")
+	passphrase := fs.Bool("passphrase", false, "")
 	level := fs.String("level", string(reporting.LevelIntegrity), "")
 	allowNetwork := fs.Bool("allow-network", false, "")
 	dryRun := fs.Bool("dry-run", false, "")
@@ -387,7 +423,7 @@ func verify(ctx context.Context, args []string, io IO, w Wiring, version string)
 	if err != nil {
 		return nil, *json, err
 	}
-	ids, err := readIdentities(*identity)
+	ids, err := identities(io, *identity, *passphrase)
 	if err != nil {
 		return nil, *json, err
 	}
@@ -415,9 +451,64 @@ func readRecipients(path string) ([]age.Recipient, error) {
 	return archive.ParseRecipients(f)
 }
 
+// identities are what decrypts the archive: the identity file, or the
+// passphrase asked on the terminal.
+func identities(io IO, path string, passphrase bool) ([]age.Identity, error) {
+	switch {
+	case passphrase && path != "":
+		return nil, usageError("pass --identity or --passphrase, not both")
+	case !passphrase:
+		return readIdentities(path)
+	}
+	pass, err := readPassphrase(io, "Passphrase: ")
+	if err != nil {
+		return nil, err
+	}
+	id, err := archive.PassphraseIdentity(pass)
+	if err != nil {
+		return nil, err
+	}
+	return []age.Identity{id}, nil
+}
+
+// newPassphrase asks for the passphrase of a new archive twice, since an
+// archive with a mistyped one cannot be opened.
+func newPassphrase(io IO) (string, error) {
+	pass, err := readPassphrase(io, "Passphrase for the archive: ")
+	if err != nil {
+		return "", err
+	}
+	again, err := readPassphrase(io, "Repeat the passphrase: ")
+	if err != nil {
+		return "", err
+	}
+	if pass != again {
+		return "", usageError("the passphrases do not match")
+	}
+	return pass, nil
+}
+
+func readPassphrase(io IO, prompt string) (string, error) {
+	if io.ReadPassword == nil {
+		return "", usageError("--passphrase reads the passphrase from a terminal; " +
+			"without one, use --recipient and --identity with age key files")
+	}
+	pass, err := io.ReadPassword(prompt)
+	if err != nil {
+		return "", usageError("cannot read the passphrase: %v", err)
+	}
+	if pass == "" {
+		return "", usageError("the passphrase is empty")
+	}
+	if io.Redactor != nil {
+		io.Redactor.Add(pass)
+	}
+	return pass, nil
+}
+
 func readIdentities(path string) ([]age.Identity, error) {
 	if path == "" {
-		return nil, usageError("--identity is required; --passphrase is not available yet")
+		return nil, usageError("pass --identity or --passphrase")
 	}
 	f, err := os.Open(path)
 	if err != nil {

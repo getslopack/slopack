@@ -64,6 +64,8 @@ age-keygen -pq -o ~/keys/app.agekey
 age-keygen -y ~/keys/app.agekey > ~/keys/app.recipients
 ```
 
+Or use a passphrase instead of a key: pass `--passphrase` in place of `--recipients-file` and `--identity`, and slopack asks for it on the terminal. It never reads a passphrase from arguments, the environment, or a pipe, so scripts and agents use key files.
+
 **2. Look before you leap.** `inspect` shows what a snapshot would take and what it would leave out, and suggests the `.slopack.yaml` lines that fix a problem. It changes nothing, and does not even need Docker running:
 
 ```bash
@@ -77,7 +79,7 @@ slopack snapshot --project-dir . --output ../app.slopack --recipients-file ~/key
 slopack verify ../app.slopack --identity ~/keys/app.agekey
 ```
 
-Add `--with-images` to put the project's Docker images into the archive too, so the restore needs no registry: handy for images you built yourself. The archive gets as big as the images.
+Add `--offline` to put the project's Docker images into the archive too, so the restore needs no registry: handy for images you built yourself. The archive gets as big as the images. Without it, the manifest pins each image by its registry digest, and a restore names the exact image to pull. `--with-images` is the old name of `--offline` and works until 1.0.
 
 To prove the archive boots, not just decrypts, verify it at the `boot` level. Like a restore, it shows its plan first:
 
@@ -86,7 +88,7 @@ slopack verify ../app.slopack --identity ~/keys/app.agekey --level boot --dry-ru
 slopack verify ../app.slopack --identity ~/keys/app.agekey --level boot --approve <plan_id>
 ```
 
-It restores the archive into a temporary directory as a separate Compose project, loads the data, starts the services, and waits until they are healthy. The sandbox publishes no ports, so it runs next to the original project, and its networks have no way out unless you add `--allow-network`. Then it removes everything it created: containers, networks, volumes, and the directory. Images loaded from an archive taken with `--with-images` stay in Docker. A project the sandbox cannot contain, such as one with privileged services, the Docker socket, or bind mounts outside the project, is refused before anything starts.
+It restores the archive into a temporary directory as a separate Compose project, loads the data, starts the services, and waits until they are healthy. The sandbox publishes no ports, so it runs next to the original project, and its networks have no way out unless you add `--allow-network`. Then it removes everything it created: containers, networks, volumes, and the directory. Images loaded from an archive taken with `--offline` stay in Docker. A project the sandbox cannot contain, such as one with privileged services, the Docker socket, or bind mounts outside the project, is refused before anything starts.
 
 To prove the application works, not just starts, list checks under `checks` in `.slopack.yaml` before the snapshot: an HTTP request to a service, a command in a service, or an SQL query with its expected answer (see [docs/config.md](docs/config.md)). `verify --level application` runs them in the sandbox, and the plan lists them before you approve it.
 
@@ -121,6 +123,7 @@ Or add `--start`, and the restore brings the whole project up once the data is i
 - A restore starts the database services to load their dumps, and with `--start` the whole project, with the ports and `container_name` of the compose file. If the original project is running on the same machine and publishes the same ports, stop it first.
 - An archive that can be restored only on some systems, because of `platforms` in the config or file names another system cannot hold, says so in the snapshot report and in `RESTORE.md`. Add `--require-portable` to make that an error instead.
 - slopack keeps a lock and a small journal in `.slopack/` inside the project and never packs it. Add `.slopack/` to your `.gitignore`.
+- To let a coding agent (Cursor, Claude Code, Codex) drive slopack, install the [Agent Skill](docs/agent-skill/README.md). It runs the CLI with `--json` and asks you before every step the CLI would ask about.
 - Most projects need no config at all. When one does, it goes in `.slopack.yaml`; see [docs/config.md](docs/config.md).
 - Every command prints a report, or JSON with `--json`, and exits with 0 (all good), 1 (failed), 2 (bad input), 3 (blocked, nothing changed), or 4 (done, but something needs your attention). The codes are in [docs/error-codes.md](docs/error-codes.md).
 - Using slopack from a coding agent? Without a terminal, a restore runs only with `--approve <plan_id>` from a `--dry-run --json`, so the agent approves exactly the plan it was shown.

@@ -58,7 +58,7 @@ func restoreText(m *manifest.Manifest) string {
 	b.WriteString(`
 ## Steps
 
-1. Install slopack and Docker with Compose. Restore does not pull or build: the images the project uses must be on the machine, unless the snapshot was taken with --with-images. A dry run lists the ones missing.
+1. Install slopack and Docker with Compose. Restore does not pull or build: the images the project uses must be on the machine, unless the snapshot was taken with --offline. A dry run lists the ones missing.
 2. Check the archive with the age identity whose recipient it was written for:
 
        slopack verify ARCHIVE --identity FILE

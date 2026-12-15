@@ -103,11 +103,11 @@ Matching the running stack to the files uses container labels: `com.docker.compo
 
 ### Quiesced snapshots
 
-`snapshot --consistency quiesced` stops the project's writers while the data is captured. The runtime is captured first, its configuration and images, while everything runs. Then slopack lists the running services with `ps --status running --services` and runs `docker compose stop` on all of them except the declared PostgreSQL services, which the dumps read through. It captures the databases, volumes, files, and secrets, then runs `docker compose start` on the same services, which starts their containers as they were, without creating them again. Services that were not running stay stopped.
+`snapshot --consistency quiesced` stops the project's writers while the data is captured. The runtime is captured first, its configuration and images, while everything runs. Then slopack lists the running services with `ps --status running --services` and runs `docker compose stop` on all of them except the declared PostgreSQL services, which the dumps read through, and the services listed in `runtime.config.quiesce.keep`, such as a proxy that writes nothing. A name in `keep` that is not a service of the project fails the snapshot before anything stops. It captures the databases, volumes, files, and secrets, then runs `docker compose start` on the same services, which starts their containers as they were, without creating them again. Services that were not running stay stopped.
 
 The services are started again even if the capture fails or is canceled. If slopack itself is killed in between, the journal keeps what it stopped, and the next `inspect` or snapshot says so. A failed start leaves the snapshot `partial`, with `snapshot.resume_failed`.
 
-A quiesced snapshot is consistent across databases, volumes, and files only if nothing else writes during the interval, which slopack cannot prove. It warns with `snapshot.unknown_writers` about what it knows can still write, a database service that publishes ports to the host, and records it in the manifest. Processes on the host can still change project files; such changes are reported with `source.changed_while_read`.
+A quiesced snapshot is consistent across databases, volumes, and files only if nothing else writes during the interval, which slopack cannot prove. It warns with `snapshot.unknown_writers` about what it knows can still write, a database service that publishes ports to the host and every service in `keep`, and records it in the manifest. Processes on the host can still change project files; such changes are reported with `source.changed_while_read`.
 
 `include` and `extends` are already resolved in `config` output, so the files they reference are not listed anywhere. slopack finds them by reading the `include` and `extends.file` keys of the source compose files, recursively. Every referenced file must be inside the project root.
 
@@ -145,7 +145,7 @@ Keys are checked against an allowlist; a key that is not listed is unsupported u
 
 ### Images
 
-Every snapshot records the image of each service: the image its container ran, running or stopped, or else the image its name stands for on the machine. A snapshot with `--with-images` also saves each image with `docker save`, so that a restore needs no registry; slopack never pulls or builds. See [archive-format.md](archive-format.md#docker-compose) for what is stored and how a restore puts images back.
+Every snapshot records the image of each service: the image its container ran, running or stopped, or else the image its name stands for on the machine. A snapshot with `--offline` also saves each image with `docker save`, so that a restore needs no registry; slopack never pulls or builds. See [archive-format.md](archive-format.md#docker-compose) for what is stored and how a restore puts images back.
 
 A snapshot without images warns (`compose.image_unpinned`) about an image that is not on the machine, or that was built or loaded there and is in no registry: a restore on another machine will miss it. A snapshot with images is blocked instead (`compose.image_missing`) if an image is not on the machine.
 
@@ -158,7 +158,7 @@ Limits:
 
 ## Docker volumes
 
-Every named volume a service mounts, with the `local` driver and no driver options, is the resource `storage:<volume>` of `storage.docker-volume`, which depends on `runtime:main`. A volume that a declared `db.postgresql` service mounts is left out: the database resource captures its data. If other services mount that volume too, the files they keep in it are not captured (`compose.not_captured`). A volume of a PostgreSQL service with no declared resource is copied, with the warning `compose.database_volume`.
+Every named volume a service mounts, with the `local` driver and no driver options, is the resource `storage:<volume>` of `storage.docker-volume`, which depends on `runtime:main`. A volume that a declared `db.postgresql` service mounts is left out: the database resource captures its data. If other services mount that volume too, the files they keep in it are not captured (`compose.not_captured`). A volume of a PostgreSQL service with no declared resource is copied, with the warning `compose.database_volume`: in a live snapshot the copy may be inconsistent; in a quiesced one the server is stopped, so the copy is consistent, but it restores only on the same PostgreSQL major version.
 
 ### Helper image
 
