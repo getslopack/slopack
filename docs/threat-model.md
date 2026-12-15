@@ -1,6 +1,6 @@
 # Threat model
 
-**Status:** draft. It states what slopack protects against today and what it does not. Sandbox isolation for boot and application checks (L3 and L4) is still being evaluated; until that is done, this document promises none.
+**Status:** draft. An honest list of what slopack protects against today and what it does not. Sandbox isolation for boot and application checks (L3 and L4) is still being evaluated; until that is done, this document promises none.
 
 ## What slopack protects
 

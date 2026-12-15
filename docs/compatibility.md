@@ -1,6 +1,6 @@
 # Compatibility
 
-**Status:** draft. Started by the Compose and PostgreSQL spikes; the sandbox section follows from its spike. Nothing here is a support promise until it is tested in CI.
+**Status:** draft. What slopack works with, what it does not, and why. It grew out of the Compose and PostgreSQL spikes, and only what CI tests counts as supported.
 
 ## Tested environments
 

@@ -2,7 +2,7 @@
 
 **Status:** draft. The contracts change as adapters are built.
 
-An adapter teaches slopack one way to handle one kind of resource: a database engine, a runtime, a storage type, a source. The core plans and runs operations; adapters do the resource-specific work behind interfaces in `internal/contracts`.
+An adapter teaches slopack a new trick: how to handle one kind of resource: a database engine, a runtime, a storage type, a source. The core plans and runs operations; adapters do the resource-specific work behind interfaces in `internal/contracts`.
 
 ## Identity
 

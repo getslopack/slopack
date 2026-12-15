@@ -2,7 +2,7 @@
 
 **Status:** draft. Fields may change before the first release.
 
-The config is optional. A project with one unambiguous Compose setup is packed with defaults. When `slopack inspect` or a snapshot reports an issue that configuration resolves, such as two compose files or an undeclared PostgreSQL service, it shows the fragment to add, in `config_fragment` of the JSON report. For a project without the file, the fragment is a whole file, with `config_version` and `project`. Placeholders in capitals, such as `DATABASE`, must be replaced. slopack never writes or changes this file.
+The config is optional: most projects with one plain Compose setup need none at all. When `slopack inspect` or a snapshot reports an issue that configuration resolves, such as two compose files or an undeclared PostgreSQL service, it shows the fragment to add, in `config_fragment` of the JSON report. For a project without the file, the fragment is a whole file, with `config_version` and `project`. Placeholders in capitals, such as `DATABASE`, must be replaced. slopack never writes or changes this file.
 
 Do not put passwords or tokens in it. Secrets stay in the files listed under `secrets.files`.
 
