@@ -4,7 +4,7 @@ Git saves your code. slopack saves your entire project.
 
 slopack is a local-first CLI for portable, encrypted, verifiable snapshots of a software project: source, data, configuration, secrets, and the execution environment, with an explicit report of what can and cannot be restored.
 
-**Status:** early development. `snapshot`, `verify --level integrity`, and `restore` work for a Docker Compose project with one PostgreSQL database, files, and secret files. `inspect`, passphrases, and starting the restored application are not implemented. Some documents in [docs/](docs/) describe planned contracts.
+**Status:** early development. `inspect`, `snapshot`, `verify --level integrity`, and `restore` work for a Docker Compose project with one PostgreSQL database, files, and secret files. `inspect` does not compare the files with the running containers or estimate sizes yet. Passphrases and starting the restored application are not implemented. Some documents in [docs/](docs/) describe planned contracts.
 
 ## Module
 
@@ -30,6 +30,12 @@ Archives are encrypted to post-quantum age recipients. Keep the identity file ou
 ```bash
 age-keygen -pq -o ~/keys/app.agekey
 age-keygen -y ~/keys/app.agekey > ~/keys/app.recipients
+```
+
+`inspect` shows what a snapshot would capture, what it would leave out, and the `.slopack.yaml` that resolves a problem. It needs the `docker` CLI but not a running daemon, and it writes nothing:
+
+```bash
+slopack inspect --project-dir .
 ```
 
 With the project's services running:

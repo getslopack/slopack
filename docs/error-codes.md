@@ -95,7 +95,7 @@ These come from discovery and adapters, not from the user: the configuration rej
 | `snapshot.platform_excluded` | error | 2 | The snapshot is limited to systems that do not include the one it is taken on, so it could not be restored where it was made. |
 | `verify.unsupported_level` | blocker | 3 | The requested verification level is not available yet. Only `integrity` is. |
 | `operation.locked` | blocker | 3 | Another slopack operation holds the project lock. |
-| `operation.unfinished` | blocker | 3 | A previous operation did not finish. Its journal must be resumed or cleaned up first. |
+| `operation.unfinished` | blocker | 3 | A previous operation did not finish. `inspect` and the refused command name it and say how to clean up after it; resume is not implemented. |
 | `journal.corrupt` | error | 1 | The operation journal cannot be read. |
 
 ### Policy
@@ -142,6 +142,7 @@ These come from discovery and adapters, not from the user: the configuration rej
 | `compose.invalid_argument` | error | 2 | A project name, compose file, service, or variable name is not valid, or a variable would change how `docker` itself runs. |
 | `compose.not_captured` | warning | 4 | Part of the project lives outside it: a bind mount, `env_file`, build context, secret or config file outside the project, a file that `include` or `extends` names outside it, an external volume or network, or a volume with a non-local driver or driver options. It is reported as a manual action, and the snapshot is partial. |
 | `compose.project_exists` | blocker | 3 | Docker already has containers, volumes, or networks of the Compose project a restore would create. The project name comes from the target directory's name or from `name:` in the compose file. Restore into a directory with another name. |
+| `compose.undeclared_database` | warning | 4 | A service runs a PostgreSQL image, but `.slopack.yaml` declares no resource for its database, so its data is not in the snapshot. The report shows the resource to add. It is reported as a manual action, and the snapshot is partial. |
 | `compose.unsafe` | warning | 0 | A service uses a setting a sandbox must refuse, such as `privileged`, `cap_add`, devices, host namespaces, or the Docker socket. The snapshot keeps it, but a sandboxed verify (L3, L4) will not start it. |
 | `compose.unsupported_key` | blocker | 3 | A service or the project uses a Compose setting slopack does not support yet; see [compatibility.md](compatibility.md#supported-subset). |
 

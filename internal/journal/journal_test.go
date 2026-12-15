@@ -133,7 +133,7 @@ func TestJournalIsPrivate(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = j.Finish() }()
-	for _, path := range []string{dir, filepath.Join(dir, fileName)} {
+	for _, path := range []string{dir, filepath.Join(dir, FileName)} {
 		if ok, err := platform.IsPrivate(path); !ok || err != nil {
 			t.Errorf("%s is not private: %v", path, err)
 		}
@@ -142,7 +142,7 @@ func TestJournalIsPrivate(t *testing.T) {
 
 func appendRaw(t *testing.T, dir, s string) {
 	t.Helper()
-	f, err := os.OpenFile(filepath.Join(dir, fileName), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(filepath.Join(dir, FileName), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}

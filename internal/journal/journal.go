@@ -20,7 +20,8 @@ const (
 	CodeCorrupt    domain.Code = "journal.corrupt"
 )
 
-const fileName = "operation.jsonl"
+// FileName is the journal in the state directory.
+const FileName = "operation.jsonl"
 
 type Event string
 
@@ -67,7 +68,7 @@ func Begin(dir string, op Operation) (*Journal, error) {
 	if err := platform.MakePrivate(dir); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(dir, fileName)
+	path := filepath.Join(dir, FileName)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if errors.Is(err, fs.ErrExist) {
 		prev, _, rerr := Read(dir)
@@ -128,7 +129,7 @@ func (j *Journal) write(r record) error {
 // Read returns the unfinished operation in dir and its entries. If there is
 // none, it returns a nil Operation. A last line cut short by a crash is ignored.
 func Read(dir string) (*Operation, []Entry, error) {
-	data, err := os.ReadFile(filepath.Join(dir, fileName))
+	data, err := os.ReadFile(filepath.Join(dir, FileName))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, nil
 	}

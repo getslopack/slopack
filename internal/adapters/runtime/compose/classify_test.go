@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/getslopack/slopack/internal/config"
 	"github.com/getslopack/slopack/internal/contracts"
 	"github.com/getslopack/slopack/internal/domain"
 )
@@ -206,6 +207,74 @@ func TestDiscoverClassifies(t *testing.T) {
 				t.Errorf("command %s", args)
 			}
 		})
+	}
+}
+
+func TestPostgresImage(t *testing.T) {
+	for ref, want := range map[string]bool{
+		"postgres":                         true,
+		"postgres:17-alpine":               true,
+		"docker.io/library/postgres:16":    true,
+		"localhost:5000/postgres":          true,
+		"postgis/postgis:16-3.4@sha256:ab": true,
+		"postgres:${PG_VERSION}":           true,
+		"bitnami/postgresql":               false,
+		"postgres-exporter":                false,
+		"redis:7":                          false,
+		"":                                 false,
+	} {
+		if postgresImage(ref) != want {
+			t.Errorf("postgresImage(%q) = %v", ref, !want)
+		}
+	}
+}
+
+// TestUndeclaredDatabase checks that a PostgreSQL service no resource
+// captures is a manual action whose fragment declares one.
+func TestUndeclaredDatabase(t *testing.T) {
+	dir := project(t, "compose.yaml")
+	c, rec := newCompose(t, Options{ProjectDir: dir, Databases: []string{"db"}})
+	rec.config = `{"name":"p","services":{"db":{"image":"postgres:17"},"gis":{"image":"postgis/postgis"},"web":{"image":"nginx"},
+		"client":{"image":"postgres:17","command":["sh","-c","psql"]},"shell":{"image":"postgres","entrypoint":["/bin/sh"]},
+		"tuned":{"image":"postgres","command":["-c","fsync=off"]}}}`
+	res, err := c.Discover(context.Background(), contracts.DiscoveryInput{ProjectDir: dir})
+	if err != nil || len(res.NotCaptured) != 2 || !strings.Contains(res.NotCaptured[1].Error(), `"tuned"`) {
+		t.Fatalf("%+v, %v", res, err)
+	}
+	if res.Resources[0].Summary != "6 services: client, db, gis, shell, tuned, web" {
+		t.Errorf("summary %q", res.Resources[0].Summary)
+	}
+	var de *domain.Error
+	if !errors.As(res.NotCaptured[0], &de) || de.Code != CodeUndeclaredDatabase || !strings.Contains(de.Message, `"gis"`) {
+		t.Fatalf("not captured %v", res.NotCaptured[0])
+	}
+	cfg, err := config.Parse([]byte("config_version: 1\nproject: p\nruntime:\n  adapter: " + ID + "\n" + de.ConfigFragment))
+	if err != nil || len(cfg.Resources) != 1 || cfg.Resources[0].ID != "database:gis" || cfg.Resources[0].Adapter != "db.postgresql" {
+		t.Fatalf("fragment %q: %+v, %v", de.ConfigFragment, cfg, err)
+	}
+	var opt struct{ Service, Database, User string }
+	if err := cfg.Resources[0].Config.Decode(&opt); err != nil || opt != (struct{ Service, Database, User string }{"gis", "DATABASE", "USER"}) {
+		t.Errorf("config %+v, %v", opt, err)
+	}
+}
+
+func TestServicesSummary(t *testing.T) {
+	many := make([]string, maxUnsupported+2)
+	for i := range many {
+		many[i] = string(rune('a' + i))
+	}
+	for _, c := range []struct {
+		services []string
+		want     string
+	}{
+		{nil, "no services"},
+		{[]string{"web"}, "1 service: web"},
+		{[]string{"db", "web"}, "2 services: db, web"},
+		{many, "12 services: a, b, c, d, e, f, g, h, i, j, and 2 more"},
+	} {
+		if got := servicesSummary(c.services); got != c.want {
+			t.Errorf("%q: %q", c.services, got)
+		}
 	}
 }
 

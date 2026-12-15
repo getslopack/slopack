@@ -145,7 +145,8 @@ func TestOutputIsRedacted(t *testing.T) {
 	r := New("op", "restore")
 	r.Add(&domain.Error{Code: "journal.corrupt", Message: "password hunter2 rejected"})
 	r.Warn(&domain.Error{Code: "plan.missing_feature", Message: "postgres://app:pw@db/app"})
-	r.ManualActions = []ManualAction{{Resource: "external:stripe", Message: "set hunter2"}}
+	r.ManualActions = []ManualAction{{Resource: "external:stripe", Message: "set hunter2", ConfigFragment: "user: hunter2\n"}}
+	r.Add(&domain.Error{Code: "compose.ambiguous_files", Message: "m", ConfigFragment: "files: [hunter2]\n"})
 	r.Finalize()
 
 	for name, write := range map[string]func(*bytes.Buffer) error{
@@ -186,6 +187,36 @@ Resource database:main: passed
 Check web-health: not_verified
 Blocker plan.missing_feature (volume:cache): no offline restore
 Cleanup: passed
+`
+	if buf.String() != want {
+		t.Errorf("text =\n%s\nwant\n%s", buf.String(), want)
+	}
+}
+
+func TestInspectText(t *testing.T) {
+	r := New("op", "inspect")
+	r.Project = "app"
+	r.Resources = []ResourceResult{
+		{ID: "runtime:main", Status: ItemPlanned, Kind: domain.KindRuntime, Adapter: "runtime.compose", Summary: "1 service: web"},
+		{ID: "source:files", Status: ItemPlanned, Kind: domain.KindSource, Adapter: "source.filesystem"},
+	}
+	r.ManualActions = []ManualAction{{Resource: "runtime:main", Code: "compose.undeclared_database", Message: "declare db",
+		ConfigFragment: "resources:\n  - id: database:db\n"}}
+	r.Finalize()
+
+	var buf bytes.Buffer
+	if err := r.WriteText(&buf, &policy.Redactor{}); err != nil {
+		t.Fatal(err)
+	}
+	want := `inspect: PARTIAL
+Project: app
+Resource runtime:main (runtime, runtime.compose): planned; 1 service: web
+Resource source:files (source, source.filesystem): planned
+Manual action (runtime:main): declare db
+  Add to .slopack.yaml:
+    resources:
+      - id: database:db
+Cleanup: not_applicable
 `
 	if buf.String() != want {
 		t.Errorf("text =\n%s\nwant\n%s", buf.String(), want)

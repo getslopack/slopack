@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/getslopack/slopack/internal/config"
 	"github.com/getslopack/slopack/internal/contracts"
 	"github.com/getslopack/slopack/internal/contracts/contracttest"
 	"github.com/getslopack/slopack/internal/domain"
@@ -115,6 +116,11 @@ func TestDiscover(t *testing.T) {
 	}
 	_, err := discover(project(t, "compose.yaml", "docker-compose.yml"))
 	code(t, err, CodeAmbiguousFiles)
+	var de *domain.Error
+	errors.As(err, &de)
+	if cfg, perr := config.Parse([]byte("config_version: 1\nproject: p\n" + de.ConfigFragment)); perr != nil || cfg.Runtime == nil {
+		t.Errorf("fragment %q: %v", de.ConfigFragment, perr)
+	}
 	if rs, err := discover(project(t, "compose.yaml", "docker-compose.yml"), "compose.yaml"); err != nil || len(rs) != 1 {
 		t.Errorf("explicit file resolves ambiguity: %v, %v", rs, err)
 	}
@@ -243,7 +249,7 @@ func TestCodesAreDocumented(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []domain.Code{CodeAmbiguousFiles, CodeInvalidArgument, CodeNotCaptured, CodeProjectExists, CodeUnsafe, CodeUnsupportedKey} {
+	for _, c := range []domain.Code{CodeAmbiguousFiles, CodeInvalidArgument, CodeNotCaptured, CodeProjectExists, CodeUndeclaredDatabase, CodeUnsafe, CodeUnsupportedKey} {
 		if !regexp.MustCompile("(?m)^\\| `" + regexp.QuoteMeta(string(c)) + "` \\|").Match(b) {
 			t.Errorf("%s is not in docs/error-codes.md", c)
 		}

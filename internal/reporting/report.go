@@ -27,6 +27,9 @@ const (
 	ItemBlocked       ItemStatus = "blocked"
 	ItemNotVerified   ItemStatus = "not_verified"
 	ItemNotApplicable ItemStatus = "not_applicable"
+	// ItemPlanned and ItemSkipped are what inspect expects a snapshot to do.
+	ItemPlanned ItemStatus = "planned"
+	ItemSkipped ItemStatus = "skipped"
 )
 
 // Level is a verification level. Each level includes the ones before it.
@@ -58,12 +61,17 @@ type Issue struct {
 	Severity Severity          `json:"severity"`
 	Resource domain.ResourceID `json:"resource,omitempty"`
 	Message  string            `json:"message"`
-	exit     int
+	// ConfigFragment is .slopack.yaml that resolves the issue.
+	ConfigFragment string `json:"config_fragment,omitempty"`
+	exit           int
 }
 
 type ResourceResult struct {
-	ID     domain.ResourceID `json:"id"`
-	Status ItemStatus        `json:"status"`
+	ID      domain.ResourceID `json:"id"`
+	Status  ItemStatus        `json:"status"`
+	Kind    domain.Kind       `json:"kind,omitempty"`
+	Adapter string            `json:"adapter,omitempty"`
+	Summary string            `json:"summary,omitempty"`
 }
 
 type CheckResult struct {
@@ -75,6 +83,8 @@ type ManualAction struct {
 	Resource domain.ResourceID `json:"resource,omitempty"`
 	Code     domain.Code       `json:"code,omitempty"`
 	Message  string            `json:"message"`
+	// ConfigFragment is .slopack.yaml that resolves the issue.
+	ConfigFragment string `json:"config_fragment,omitempty"`
 }
 
 // Report is the result of one command. Fields are added compatibly; text
@@ -84,6 +94,7 @@ type Report struct {
 	OperationID    string           `json:"operation_id"`
 	Command        string           `json:"command"`
 	Status         Status           `json:"status"`
+	Project        string           `json:"project,omitempty"`
 	PlanID         string           `json:"plan_id,omitempty"`
 	SnapshotID     string           `json:"snapshot_id,omitempty"`
 	RequestedLevel Level            `json:"requested_level,omitempty"`
@@ -130,7 +141,8 @@ func issue(err error) Issue {
 		de = &domain.Error{Code: CodeUnexpected, Message: err.Error()}
 	}
 	info := lookup(de.Code)
-	return Issue{Code: de.Code, Severity: info.severity, Resource: de.Resource, Message: de.Message, exit: info.exit}
+	return Issue{Code: de.Code, Severity: info.severity, Resource: de.Resource, Message: de.Message,
+		ConfigFragment: de.ConfigFragment, exit: info.exit}
 }
 
 // Finalize sets Status from the issues and results and returns the exit code.

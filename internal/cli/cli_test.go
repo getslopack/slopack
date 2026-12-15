@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -101,6 +102,7 @@ func TestUsageErrors(t *testing.T) {
 		{"snapshot", "--output", filepath.Join(dir, "app.slopack"), "--no-such-flag"},
 		{"restore", "app.slopack", "--identity", "key.txt"},
 		{"verify", "--identity", "key.txt"},
+		{"inspect", "extra"},
 	} {
 		r := cli(t, "", false, append(args, "--json")...)
 		if r.exit != reporting.ExitInput || r.report.Status != string(reporting.StatusFailed) {
@@ -119,6 +121,70 @@ func TestFlagsAfterArguments(t *testing.T) {
 	r := cli(t, "", false, "verify", "--json", "app.slopack", "--identity", filepath.Join(t.TempDir(), "missing"))
 	if r.code() != "input.unreadable" {
 		t.Errorf("verify: %s", r.out)
+	}
+}
+
+func TestInspect(t *testing.T) {
+	dir := t.TempDir()
+	r := cli(t, "", false, "inspect", "--project-dir", dir)
+	if r.exit != reporting.ExitOK || !strings.Contains(r.out, "inspect: PASSED\nProject: "+filepath.Base(dir)+"\n") ||
+		!strings.Contains(r.out, "Resource database:main (database, db.fake): planned") {
+		t.Errorf("exit %d, %s", r.exit, r.out)
+	}
+	if r := cli(t, "", false, "inspect", "--project-dir", dir, "--json"); r.exit != reporting.ExitOK || r.report.PlanID != "" {
+		t.Errorf("json: exit %d, %s", r.exit, r.out)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Errorf("inspect wrote %d files", len(entries))
+	}
+}
+
+// ambiguous fails like a project with two compose files.
+type ambiguous struct{ wiring }
+
+func (ambiguous) Snapshot(string, *config.Config) (*registry.Registry, []domain.Resource, error) {
+	return nil, nil, &domain.Error{Code: "compose.ambiguous_files", Message: "m",
+		ConfigFragment: "runtime:\n  adapter: runtime.compose\n  config:\n    files: [compose.yaml]\n"}
+}
+
+// TestFragmentsOfANewConfig checks that a project without a config file is
+// shown a whole file, and one with a file only what to add.
+func TestFragmentsOfANewConfig(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "my app")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fragment := func() string {
+		var out bytes.Buffer
+		Run(context.Background(), []string{"inspect", "--project-dir", dir, "--json"},
+			IO{Stdout: &out, Stderr: io.Discard, Redactor: &policy.Redactor{}}, ambiguous{}, "0.0.0-test")
+		var rep struct {
+			Blockers []struct {
+				ConfigFragment string `json:"config_fragment"`
+			} `json:"blockers"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &rep); err != nil || len(rep.Blockers) != 1 {
+			t.Fatalf("%s: %v", out.String(), err)
+		}
+		return rep.Blockers[0].ConfigFragment
+	}
+	whole := fragment()
+	if cfg, err := config.Parse([]byte(whole)); err != nil || cfg.Project != "my app" || cfg.Runtime == nil {
+		t.Errorf("new config %q: %v", whole, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, config.FileName), []byte("config_version: 1\nproject: app\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := fragment(); !strings.HasPrefix(got, "runtime:") {
+		t.Errorf("fragment for an existing config %q", got)
+	}
+
+	p := project{name: "app", unconfigured: true}
+	rep := reporting.New("op", "inspect")
+	rep.ManualActions = []reporting.ManualAction{{Message: "m", ConfigFragment: "resources: []\n"}, {Message: "n"}}
+	p.completeFragments(rep)
+	if rep.ManualActions[0].ConfigFragment != "config_version: 1\nproject: \"app\"\nresources: []\n" || rep.ManualActions[1].ConfigFragment != "" {
+		t.Errorf("manual actions %+v", rep.ManualActions)
 	}
 }
 

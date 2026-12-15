@@ -31,6 +31,14 @@ type result struct {
 		Blockers   []struct {
 			Code string `json:"code"`
 		} `json:"blockers"`
+		Resources []struct {
+			ID      string `json:"id"`
+			Status  string `json:"status"`
+			Summary string `json:"summary"`
+		} `json:"resources"`
+		ManualActions []struct {
+			Code string `json:"code"`
+		} `json:"manual_actions"`
 	}
 	raw string
 }
@@ -111,6 +119,33 @@ func down(t *testing.T, dir string) {
 		_ = (platform.Exec{Redactor: &policy.Redactor{}}).Run(context.Background(), platform.Command{
 			Path: "docker", Args: []string{"compose", "--project-directory", dir, "down", "--volumes", "--timeout", "0"}})
 	})
+}
+
+// TestInspectFixtures inspects the fixtures with the docker compose of the
+// host. It needs no daemon, only SLOPACK_DOCKER_TESTS=1.
+func TestInspectFixtures(t *testing.T) {
+	if os.Getenv("SLOPACK_DOCKER_TESTS") != "1" {
+		t.Skip("set SLOPACK_DOCKER_TESTS=1 to run against Docker")
+	}
+	src := unique(t, "slopack-inspect-")
+	copyFixture(t, src)
+	noDB := "../../tests/fixtures/compose-no-db"
+	for dir, want := range map[string][]string{
+		src:  {"runtime:main planned 2 services: app, db", "database:main planned ", "secrets:main planned ", "source:worktree planned "},
+		noDB: {"runtime:main planned 1 service: web", "source:worktree planned "},
+	} {
+		r := slopack(t, "inspect", "--project-dir", dir)
+		var got []string
+		for _, res := range r.report.Resources {
+			got = append(got, res.ID+" "+res.Status+" "+res.Summary)
+		}
+		if r.exit != reporting.ExitOK || len(r.report.ManualActions) != 0 || strings.Join(got, "\n") != strings.Join(want, "\n") {
+			t.Errorf("%s: exit %d, resources\n%s\n%s", dir, r.exit, strings.Join(got, "\n"), r.raw)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(noDB, ".slopack")); err == nil {
+		t.Error("inspect created the state directory")
+	}
 }
 
 // TestEndToEnd snapshots the Compose + PostgreSQL fixture, verifies the

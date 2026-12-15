@@ -44,13 +44,8 @@ func (w wiring) Snapshot(dir string, cfg *config.Config) (*registry.Registry, []
 			return nil, nil, configError("runtime.config: %v", err)
 		}
 	}
-	c, err := compose.New(compose.Options{ProjectDir: dir, Files: runtimeOpt.Files, Runner: w.runner})
-	if err != nil {
-		return nil, nil, err
-	}
-	adapters = append(adapters, c)
-
 	var declared []domain.Resource
+	var databases []string
 	for i, r := range cfg.Resources {
 		declared = append(declared, domain.Resource{ID: r.ID, Kind: r.Kind, AdapterID: r.Adapter, Required: *r.Required})
 		if r.Adapter != postgresql.ID {
@@ -73,7 +68,13 @@ func (w wiring) Snapshot(dir string, cfg *config.Config) (*registry.Registry, []
 			return nil, nil, err
 		}
 		adapters = append(adapters, p)
+		databases = append(databases, opt.Service)
 	}
+	c, err := compose.New(compose.Options{ProjectDir: dir, Files: runtimeOpt.Files, Runner: w.runner, Databases: databases})
+	if err != nil {
+		return nil, nil, err
+	}
+	adapters = append([]contracts.Adapter{c}, adapters...)
 
 	secrets, err := files.New(files.Options{ProjectDir: dir, Files: cfg.Secrets.Files})
 	if err != nil {
