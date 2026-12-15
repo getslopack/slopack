@@ -115,6 +115,11 @@ func TestComposePostgres(t *testing.T) {
 	if err := c.StartServices(ctx, "app"); err == nil {
 		t.Fatal("app became healthy before the seed")
 	}
+	// app is unhealthy now and stays so until its next check passes, which
+	// up --wait does not wait for; a restart begins a new health state.
+	if err := c.StopServices(ctx, "app"); err != nil {
+		t.Fatal(err)
+	}
 	seed, err := os.Open(filepath.Join(dir, "seed.sql"))
 	if err != nil {
 		t.Fatal(err)
