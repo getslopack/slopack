@@ -285,12 +285,12 @@ func quiesce(t *testing.T, c Case) {
 		t.Skip("not a Quiescer")
 	}
 	r := resource(t, c, a)
-	token, err := q.Quiesce(context.Background(), contracts.QuiesceInput{Resource: r})
+	res, err := q.Quiesce(context.Background(), contracts.QuiesceInput{Resource: r})
 	if err != nil {
 		t.Fatalf("Quiesce: %v", err)
 	}
 	// The token comes back from the journal after a crash, not from memory.
-	if err := q.Resume(context.Background(), bytes.Clone(token)); err != nil {
+	if err := q.Resume(context.Background(), bytes.Clone(res.Token)); err != nil {
 		t.Errorf("Resume: %v", err)
 	}
 }

@@ -45,6 +45,36 @@ type Manifest struct {
 	// ManualActions are what the snapshot could not keep, which a restore
 	// leaves to a person. Format version 2 added them.
 	ManualActions []ManualAction `yaml:"manual_actions,omitempty"`
+	// Consistency records how the data was captured. Format version 2 added it.
+	Consistency *Consistency `yaml:"consistency,omitempty"`
+}
+
+const (
+	ConsistencyLive     = "live"
+	ConsistencyQuiesced = "quiesced"
+)
+
+// Consistency is live, with services running, or quiesced, with the writers
+// stopped while the data was captured.
+type Consistency struct {
+	Mode string `yaml:"mode"`
+	// StartedAt and EndedAt bound a quiesced capture: the writers were
+	// stopped from the first to the second, RFC 3339 times in UTC.
+	StartedAt string            `yaml:"started_at,omitempty"`
+	EndedAt   string            `yaml:"ended_at,omitempty"`
+	Runtimes  []QuiescedRuntime `yaml:"runtimes,omitempty"`
+	// UnknownWriters are what may have written during a quiesced capture.
+	UnknownWriters []string `yaml:"unknown_writers,omitempty"`
+	// Resumed reports whether every stopped writer was started again.
+	Resumed bool `yaml:"resumed,omitempty"`
+}
+
+// QuiescedRuntime is how a runtime's writers were stopped.
+type QuiescedRuntime struct {
+	Resource domain.ResourceID `yaml:"resource"`
+	Method   string            `yaml:"method"`
+	Stopped  []string          `yaml:"stopped,omitempty"`
+	Running  []string          `yaml:"running,omitempty"`
 }
 
 // ManualAction is something the snapshot could not keep, such as data a
@@ -236,6 +266,13 @@ func (m *Manifest) Validate() error {
 			return invalid("manual_actions: every action needs a printable message")
 		}
 	}
+	if c := m.Consistency; c != nil {
+		if err := c.validate(m.FormatVersion, func(id domain.ResourceID) bool {
+			return slices.ContainsFunc(m.Resources, func(r Resource) bool { return r.ID == id && r.Kind == domain.KindRuntime })
+		}); err != nil {
+			return err
+		}
+	}
 	if !uuid.MatchString(m.SnapshotID) {
 		return invalid("snapshot_id must be a lowercase UUID")
 	}
@@ -306,6 +343,34 @@ func (m *Manifest) Validate() error {
 	}
 	if _, err := domain.NewGraph(resources); err != nil {
 		return invalid("%v", err)
+	}
+	return nil
+}
+
+func (c *Consistency) validate(format int, runtime func(domain.ResourceID) bool) error {
+	utc := func(s string) bool {
+		t, err := time.Parse(time.RFC3339Nano, s)
+		return err == nil && t.Location() == time.UTC
+	}
+	all := func(list []string) bool {
+		return !slices.ContainsFunc(list, func(s string) bool { return !printable(s) })
+	}
+	switch {
+	case format < 2:
+		return invalid("consistency needs format_version 2")
+	case c.Mode == ConsistencyLive && (c.StartedAt != "" || c.EndedAt != "" || len(c.Runtimes) > 0 || len(c.UnknownWriters) > 0 || c.Resumed):
+		return invalid("consistency: a live snapshot records only its mode")
+	case c.Mode == ConsistencyQuiesced && (!utc(c.StartedAt) || !utc(c.EndedAt) || len(c.Runtimes) == 0):
+		return invalid("consistency: a quiesced snapshot needs its interval and runtimes")
+	case c.Mode != ConsistencyLive && c.Mode != ConsistencyQuiesced:
+		return invalid("consistency: mode must be %s or %s", ConsistencyLive, ConsistencyQuiesced)
+	case !all(c.UnknownWriters):
+		return invalid("consistency: unknown writers must be printable")
+	}
+	for _, r := range c.Runtimes {
+		if !runtime(r.Resource) || !printable(r.Method) || !all(r.Stopped) || !all(r.Running) {
+			return invalid("consistency: every runtime needs a runtime resource of the manifest, a method, and printable service names")
+		}
 	}
 	return nil
 }

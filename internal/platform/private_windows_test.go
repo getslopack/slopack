@@ -43,7 +43,8 @@ func TestWritePrivateTree(t *testing.T) {
 		want  fs.FileMode
 	}{
 		"WriteTree": {func(ctx context.Context, dir string, paths []string, w io.Writer) error {
-			return WriteTree(ctx, dir, paths, nil, w)
+			_, err := WriteTree(ctx, dir, paths, nil, w)
+			return err
 		}, 0o644},
 		"WritePrivateTree": {WritePrivateTree, 0o600},
 	} {

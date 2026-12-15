@@ -16,6 +16,21 @@ func restoreText(m *manifest.Manifest) string {
 	fmt.Fprintf(&b, "# Restore %s\n\n", m.Project.Name)
 	fmt.Fprintf(&b, "Snapshot %s, created %s by slopack %s on %s/%s.\n\n",
 		m.SnapshotID, m.CreatedAt, m.Producer.Version, m.Project.Platform.OS, m.Project.Platform.Architecture)
+	switch c := m.Consistency; {
+	case c != nil && c.Mode == manifest.ConsistencyQuiesced:
+		var stopped []string
+		for _, r := range c.Runtimes {
+			stopped = append(stopped, r.Stopped...)
+		}
+		fmt.Fprintf(&b, "The data was captured quiesced, from %s to %s, with these services stopped: %s. "+
+			"It is consistent as long as nothing else wrote to it in that interval.\n\n", c.StartedAt, c.EndedAt, strings.Join(stopped, ", "))
+		if len(c.UnknownWriters) > 0 {
+			fmt.Fprintf(&b, "These may still have written: %s.\n\n", strings.Join(c.UnknownWriters, "; "))
+		}
+	case c != nil:
+		b.WriteString("The data was captured live, with services running: each database dump is consistent on its own, " +
+			"but files, volumes, and databases may not match each other.\n\n")
+	}
 	b.WriteString("## Resources\n\n")
 	for _, r := range m.Resources {
 		fmt.Fprintf(&b, "- `%s` (%s)\n", r.ID, r.AdapterID)

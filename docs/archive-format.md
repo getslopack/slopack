@@ -97,6 +97,27 @@ manual_actions:
 
 RESTORE.md lists them, and a restore reports them again as manual actions, so its result is `partial`. An archive without them has no `manual_actions`.
 
+### Consistency
+
+Since `format_version` 2, the manifest records how the data was captured. A live snapshot records only `mode: live`. A quiesced one, taken with `--consistency quiesced`, records the interval in which the writers were stopped, how each runtime stopped them, what may still have written, and whether everything was started again:
+
+```yaml
+consistency:
+  mode: quiesced
+  started_at: "2026-12-15T10:00:01.120Z"
+  ended_at: "2026-12-15T10:00:04.870Z"
+  runtimes:
+    - resource: runtime:main
+      method: docker compose stop
+      stopped: [web, worker]
+      running: [db]
+  unknown_writers:
+    - service "db" keeps running for its dump and publishes ports, so clients outside the project can write to it
+  resumed: true
+```
+
+RESTORE.md states the mode. Older archives have no `consistency`; they were live.
+
 ### Writing
 
 The archive is written to a temporary file in the target directory, synced, and published with a hard link, which fails if the target exists. An existing archive is never replaced. On any error the temporary file is removed.

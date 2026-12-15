@@ -69,10 +69,10 @@ func TestMixedProjectSnapshot(t *testing.T) {
 	}
 	want := []planner.Step{
 		{Phase: domain.PhasePreflight},
+		{Phase: domain.PhaseCapture, Resource: "runtime:app"},
 		{Phase: domain.PhaseQuiesce, Resource: "runtime:app"},
 		{Phase: domain.PhaseCapture, Resource: "database:cache"},
 		{Phase: domain.PhaseCapture, Resource: "database:main"},
-		{Phase: domain.PhaseCapture, Resource: "runtime:app"},
 		{Phase: domain.PhaseResume, Resource: "runtime:app"},
 		{Phase: domain.PhasePack},
 	}

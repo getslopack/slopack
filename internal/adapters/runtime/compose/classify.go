@@ -66,6 +66,8 @@ type findings struct {
 	// the PGDATA a service sets.
 	binds  map[string][]mount
 	pgdata map[string]string
+	// published are the services that publish ports on the host.
+	published []string
 }
 
 func (f *findings) add(list *[]string, format string, args ...any) {
@@ -133,6 +135,7 @@ func classify(cfg []byte, root string) (findings, error) {
 			Command     []string           `json:"command"`
 			Entrypoint  []string           `json:"entrypoint"`
 			Environment map[string]*string `json:"environment"`
+			Ports       []json.RawMessage  `json:"ports"`
 		}
 		b, _ := json.Marshal(keys)
 		if err := json.Unmarshal(b, &s); err != nil {
@@ -140,6 +143,9 @@ func classify(cfg []byte, root string) (findings, error) {
 		}
 		if postgresImage(s.Image) && postgresServer(s.Command, s.Entrypoint) {
 			f.postgres = append(f.postgres, svc)
+		}
+		if len(s.Ports) > 0 {
+			f.published = append(f.published, svc)
 		}
 		if v := s.Environment["PGDATA"]; v != nil {
 			if f.pgdata == nil {

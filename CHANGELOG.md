@@ -12,6 +12,9 @@ All notable changes to slopack are listed here. Versions follow [Semantic Versio
 - Before a restore changes a PostgreSQL server, it checks that the server can take the snapshot as it is: the same major version, the same C library for databases that sort with it, the extensions, and the settings of databases that already exist. A difference blocks the restore with `postgresql.incompatible`.
 - A data directory of a declared PostgreSQL service in a bind mount inside the project, such as `./pgdata`, is left out of the source, since the dump captures it.
 
+- `snapshot --consistency quiesced` stops the project's services, except the declared databases, while the data is captured, and starts them again after, even if the snapshot fails. The manifest records how the data was captured, and what may still have written to it.
+- Project files that change while a snapshot reads them are reported with `source.changed_while_read`.
+
 ### Changed
 
 - `db.postgresql` is at `payload_version` 2, and `config.database` is now optional: it names the database slopack connects to. Archives of 0.1.0-alpha.1 still restore.

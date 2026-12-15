@@ -20,6 +20,7 @@ const (
 
 	CodeInvalidArgument   domain.Code = "source.invalid_argument"
 	CodeExcludedByDefault domain.Code = "source.excluded_by_default"
+	CodeChangedWhileRead  domain.Code = "source.changed_while_read"
 	CodeRequiredExcluded  domain.Code = "source.required_excluded"
 )
 
@@ -203,11 +204,17 @@ func (f *Filesystem) Capture(ctx context.Context, _ contracts.CaptureInput, out 
 	if err != nil {
 		return contracts.CaptureResult{}, err
 	}
-	if err := platform.WriteTree(ctx, f.opt.ProjectDir, paths, executable, w); err != nil {
+	changed, err := platform.WriteTree(ctx, f.opt.ProjectDir, paths, executable, w)
+	if err != nil {
 		_ = w.Close()
 		return contracts.CaptureResult{}, withResource(err)
 	}
 	res := contracts.CaptureResult{Platforms: platform.PortabilityLimits(paths, runtime.GOOS)}
+	if len(changed) > 0 {
+		res.Warnings = append(res.Warnings, &domain.Error{Code: CodeChangedWhileRead, Resource: resourceID, Message: fmt.Sprintf(
+			"changed while they were read, so their copies may mix old and new content: %s; stop what writes them for a consistent copy",
+			listed(changed))})
+	}
 	if len(byDefault) > 0 {
 		res.Warnings = append(res.Warnings, &domain.Error{Code: CodeExcludedByDefault, Resource: resourceID, Message: fmt.Sprintf(
 			"left out as dependencies or caches: %s; install them again after restore, or list them in source.include",

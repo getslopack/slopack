@@ -137,7 +137,7 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 			continue
 		}
 		err := restoreStep(ctx, reg, g, x.Dir, resources, s)
-		if rerr := record(j, s, err); err == nil {
+		if rerr := record(j, s, err, nil); err == nil {
 			err = rerr
 		}
 		if err != nil {
@@ -168,7 +168,7 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 	cctx := context.WithoutCancel(ctx)
 	for _, s := range cleanups {
 		err := cleanup(cctx, reg, g, s.Resource)
-		if rerr := record(j, s, err); err == nil {
+		if rerr := record(j, s, err, nil); err == nil {
 			err = rerr
 		}
 		if err != nil {

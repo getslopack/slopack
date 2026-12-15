@@ -20,7 +20,9 @@ import (
 
 	"filippo.io/age"
 
+	"github.com/getslopack/slopack/internal/archive"
 	"github.com/getslopack/slopack/internal/cli"
+	"github.com/getslopack/slopack/internal/manifest"
 	"github.com/getslopack/slopack/internal/platform"
 	"github.com/getslopack/slopack/internal/policy"
 	"github.com/getslopack/slopack/internal/reporting"
@@ -130,6 +132,29 @@ func dockerCompose(t *testing.T, dir string, stdin string, args ...string) strin
 	return strings.TrimSpace(out.String())
 }
 
+func dockerOutput(t *testing.T, args ...string) string {
+	t.Helper()
+	var out bytes.Buffer
+	if err := (platform.Exec{Redactor: &policy.Redactor{}}).Run(context.Background(), platform.Command{Path: "docker", Args: args, Stdout: &out}); err != nil {
+		t.Fatalf("docker %v: %v", args, err)
+	}
+	return strings.TrimSpace(out.String())
+}
+
+func manifestOf(t *testing.T, path string, id age.Identity) *manifest.Manifest {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	x, err := archive.Extract(f, []age.Identity{id}, t.TempDir(), archive.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return x.Manifest
+}
+
 func down(t *testing.T, dir string) {
 	t.Cleanup(func() {
 		_ = (platform.Exec{Redactor: &policy.Redactor{}}).Run(context.Background(), platform.Command{
@@ -201,6 +226,31 @@ func TestEndToEnd(t *testing.T) {
 	}
 	if v := slopack(t, "verify", archivePath, "--identity", identity); v.exit != reporting.ExitOK || v.report.SnapshotID != snap.report.SnapshotID {
 		t.Fatalf("verify exit %d: %s", v.exit, v.raw)
+	}
+
+	// A quiesced snapshot stops app and starts the same container again; db
+	// keeps running for its dump.
+	started := func(svc string) string {
+		id := dockerCompose(t, src, "", "ps", "--quiet", svc)
+		return dockerOutput(t, "inspect", "--format", "{{.Id}} {{.State.StartedAt}}", id)
+	}
+	app, db := started("app"), started("db")
+	quiesced := filepath.Join(t.TempDir(), "quiesced.slopack")
+	q := slopack(t, "snapshot", "--project-dir", src, "--output", quiesced, "--recipients-file", recipients, "--consistency", "quiesced")
+	if q.exit != reporting.ExitOK {
+		t.Fatalf("quiesced snapshot exit %d: %s", q.exit, q.raw)
+	}
+	appAfter := started("app")
+	if strings.Fields(appAfter)[0] != strings.Fields(app)[0] || appAfter == app || started("db") != db {
+		t.Errorf("app %s -> %s, db %s -> %s", app, appAfter, db, started("db"))
+	}
+	if running := dockerCompose(t, src, "", "ps", "--status", "running", "--services"); running != "app\ndb" && running != "db\napp" {
+		t.Errorf("running after the snapshot: %q", running)
+	}
+	cons := manifestOf(t, quiesced, id).Consistency
+	if cons == nil || cons.Mode != "quiesced" || !cons.Resumed || len(cons.Runtimes) != 1 ||
+		!slices.Equal(cons.Runtimes[0].Stopped, []string{"app"}) || !slices.Equal(cons.Runtimes[0].Running, []string{"db"}) {
+		t.Errorf("consistency = %+v", cons)
 	}
 
 	dst := unique(t, "slopack-e2e-restored-")

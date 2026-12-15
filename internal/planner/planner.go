@@ -74,16 +74,24 @@ func fileKind(k domain.Kind) bool { return k == domain.KindSource || k == domain
 
 func notFileKind(k domain.Kind) bool { return !fileKind(k) }
 
+func runtimeKind(k domain.Kind) bool { return k == domain.KindRuntime }
+
+func notRuntimeKind(k domain.Kind) bool { return !runtimeKind(k) }
+
 func sequence(op Operation, start, quiesce bool) ([]phaseSpec, []domain.Phase, error) {
 	switch op {
 	case Snapshot:
 		seq := []phaseSpec{{phase: domain.PhasePreflight, core: true}}
 		if quiesce {
-			seq = append(seq, phaseSpec{phase: domain.PhaseQuiesce, reverse: true})
-		}
-		seq = append(seq, phaseSpec{phase: domain.PhaseCapture})
-		if quiesce {
-			seq = append(seq, phaseSpec{phase: domain.PhaseResume})
+			// Runtimes are captured first: their configuration and images
+			// do not change while writers run, and saving images is slow.
+			seq = append(seq,
+				phaseSpec{phase: domain.PhaseCapture, kinds: runtimeKind},
+				phaseSpec{phase: domain.PhaseQuiesce, reverse: true},
+				phaseSpec{phase: domain.PhaseCapture, kinds: notRuntimeKind},
+				phaseSpec{phase: domain.PhaseResume})
+		} else {
+			seq = append(seq, phaseSpec{phase: domain.PhaseCapture})
 		}
 		seq = append(seq, phaseSpec{phase: domain.PhasePack, core: true})
 		return seq, []domain.Phase{domain.PhaseCapture}, nil

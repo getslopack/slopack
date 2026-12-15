@@ -2,6 +2,7 @@ package application
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -123,8 +124,9 @@ func begin(dir, id, command string) (*journal.Lock, *journal.Journal, error) {
 	return lock, j, nil
 }
 
-func record(j *journal.Journal, s planner.Step, err error) error {
-	e := journal.Entry{Phase: s.Phase, Resource: s.Resource, Event: journal.EventCompleted}
+// record journals a step; data is what recovery needs, such as a resume token.
+func record(j *journal.Journal, s planner.Step, err error, data json.RawMessage) error {
+	e := journal.Entry{Phase: s.Phase, Resource: s.Resource, Event: journal.EventCompleted, Data: data}
 	if err != nil {
 		e.Event = journal.EventFailed
 	}

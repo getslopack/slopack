@@ -48,7 +48,7 @@ type IO struct {
 
 const usage = `usage:
   slopack inspect [--project-dir DIR] [--json]
-  slopack snapshot --output FILE.slopack (--recipient R | --recipients-file FILE)... [--project-dir DIR] [--with-images] [--require-portable] [--dry-run] [--json]
+  slopack snapshot --output FILE.slopack (--recipient R | --recipients-file FILE)... [--project-dir DIR] [--consistency live|quiesced] [--with-images] [--require-portable] [--dry-run] [--json]
   slopack archive ...    same as snapshot
   slopack restore ARCHIVE --target DIR --identity FILE [--dry-run] [--approve PLAN_ID] [--json]
   slopack verify ARCHIVE --identity FILE [--level integrity] [--json]
@@ -138,6 +138,7 @@ func snapshot(ctx context.Context, args []string, w Wiring, version string) (*re
 	dryRun := fs.Bool("dry-run", false, "")
 	portable := fs.Bool("require-portable", false, "")
 	withImages := fs.Bool("with-images", false, "")
+	consistency := fs.String("consistency", manifest.ConsistencyLive, "")
 	json := fs.Bool("json", false, "")
 	var recipients, recipientFiles list
 	fs.Var(&recipients, "recipient", "")
@@ -152,6 +153,8 @@ func snapshot(ctx context.Context, args []string, w Wiring, version string) (*re
 		return nil, *json, usageError("--output is required")
 	case filepath.Ext(*output) != ".slopack":
 		return nil, *json, usageError("--output must end in .slopack, so that the archive is never captured into itself")
+	case *consistency != manifest.ConsistencyLive && *consistency != manifest.ConsistencyQuiesced:
+		return nil, *json, usageError("--consistency must be %s or %s", manifest.ConsistencyLive, manifest.ConsistencyQuiesced)
 	}
 	var rs []age.Recipient
 	for _, r := range recipients {
@@ -179,6 +182,7 @@ func snapshot(ctx context.Context, args []string, w Wiring, version string) (*re
 	rep := application.Snapshot(ctx, application.SnapshotInput{
 		ProjectDir: p.dir, ProjectName: p.name, Output: *output, Recipients: rs,
 		Adapters: p.adapters, Declared: p.declared, DryRun: *dryRun, Version: version, Platforms: p.platforms, RequirePortable: *portable,
+		Quiesce: *consistency == manifest.ConsistencyQuiesced,
 	})
 	p.completeFragments(rep)
 	return rep, *json, nil

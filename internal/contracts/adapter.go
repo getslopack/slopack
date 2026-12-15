@@ -118,8 +118,23 @@ type QuiesceInput struct {
 // ResumeToken is opaque to the core and must be persistable in the journal.
 type ResumeToken []byte
 
+// Quiesced describes what Quiesce did, for the manifest and the report.
+type Quiesced struct {
+	Token ResumeToken
+	// Method names how writers were stopped, such as "docker compose stop".
+	Method string
+	// Stopped are the services stopped; Running those left running, such as
+	// databases that captures read through.
+	Stopped []string
+	Running []string
+	// UnknownWriters are what may still write while the snapshot is taken,
+	// such as a database reachable from outside the project.
+	UnknownWriters []string
+}
+
+// Quiescer stops the writers of a runtime for the length of a snapshot.
 type Quiescer interface {
-	Quiesce(ctx context.Context, in QuiesceInput) (ResumeToken, error)
+	Quiesce(ctx context.Context, in QuiesceInput) (Quiesced, error)
 	Resume(ctx context.Context, token ResumeToken) error
 }
 

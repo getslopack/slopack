@@ -345,7 +345,7 @@ func TestCodesAreDocumented(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []domain.Code{CodeInvalidArgument, CodeExcludedByDefault, CodeRequiredExcluded} {
+	for _, c := range []domain.Code{CodeInvalidArgument, CodeExcludedByDefault, CodeRequiredExcluded, CodeChangedWhileRead} {
 		if !regexp.MustCompile("(?m)^\\| `" + regexp.QuoteMeta(string(c)) + "` \\|").Match(b) {
 			t.Errorf("%s is not in docs/error-codes.md", c)
 		}
