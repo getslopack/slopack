@@ -98,6 +98,7 @@ var codes = map[domain.Code]codeInfo{
 	// Adapter codes are literals: the core must not import adapters. Each
 	// adapter's tests check that its codes are documented.
 	"compose.ambiguous_files":     {SeverityBlocker, ExitBlocked},
+	"compose.database_bind_mount": {SeverityWarning, ExitOK},
 	"compose.database_volume":     {SeverityWarning, ExitOK},
 	"compose.image_conflict":      {SeverityBlocker, ExitBlocked},
 	"compose.image_differs":       {SeverityWarning, ExitOK},
@@ -124,9 +125,15 @@ var codes = map[domain.Code]codeInfo{
 	"secrets.invalid_argument": {SeverityError, ExitInput},
 	"secrets.missing_file":     {SeverityBlocker, ExitBlocked},
 
-	"postgresql.invalid_argument": {SeverityError, ExitInput},
-	"postgresql.dump_unreadable":  {SeverityError, ExitFailed},
-	"postgresql.target_not_empty": {SeverityBlocker, ExitBlocked},
+	"postgresql.invalid_argument":      {SeverityError, ExitInput},
+	"postgresql.dump_unreadable":       {SeverityError, ExitFailed},
+	"postgresql.target_not_empty":      {SeverityBlocker, ExitBlocked},
+	"postgresql.incompatible":          {SeverityBlocker, ExitBlocked},
+	"postgresql.unsupported_role":      {SeverityBlocker, ExitBlocked},
+	"postgresql.password_missing":      {SeverityBlocker, ExitBlocked},
+	"postgresql.password_not_captured": {SeverityWarning, ExitPartial},
+	"postgresql.database_excluded":     {SeverityWarning, ExitOK},
+	"postgresql.database_skipped":      {SeverityWarning, ExitPartial},
 
 	"volume.changed_while_read": {SeverityWarning, ExitOK},
 	"volume.exists":             {SeverityBlocker, ExitBlocked},

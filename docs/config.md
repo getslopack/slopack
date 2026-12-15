@@ -2,7 +2,7 @@
 
 **Status:** draft. Fields may change before the first release.
 
-The config is optional: most projects with one plain Compose setup need none at all. When `slopack inspect` or a snapshot reports an issue that configuration resolves, such as two compose files or an undeclared PostgreSQL service, it shows the fragment to add, in `config_fragment` of the JSON report. For a project without the file, the fragment is a whole file, with `config_version` and `project`. Placeholders in capitals, such as `DATABASE`, must be replaced. slopack never writes or changes this file.
+The config is optional: most projects with one plain Compose setup need none at all. When `slopack inspect` or a snapshot reports an issue that configuration resolves, such as two compose files or an undeclared PostgreSQL service, it shows the fragment to add, in `config_fragment` of the JSON report. For a project without the file, the fragment is a whole file, with `config_version` and `project`. Placeholders in capitals, such as `USER`, must be replaced. slopack never writes or changes this file.
 
 Do not put passwords or tokens in it. Secrets stay in the files listed under `secrets.files`.
 
@@ -34,7 +34,17 @@ Paths in `source` and `secrets` are relative to the project root and cannot leav
 
 `platforms` is for a project that works on some systems only, for example one that runs Windows containers. The archive records it as `restore_platforms` with the reason `snapshot.declared_platform`, and restore on another system stops before it writes anything; see [archive-format.md](archive-format.md#restore-platforms). The list must include the system the snapshot is taken on, or the snapshot fails with `snapshot.platform_excluded`.
 
-The current binary supports `runtime.adapter: runtime.compose` with `runtime.config.files`, and one `db.postgresql` resource with `config.service`, `config.database`, and `config.user`. `checks` and `external_dependencies` are parsed but not used yet.
+The current binary supports `runtime.adapter: runtime.compose` with `runtime.config.files`, and `db.postgresql` resources, one for each PostgreSQL service. `checks` and `external_dependencies` are parsed but not used yet.
+
+A `db.postgresql` resource captures every database of its server except the system ones, `postgres`, `template0` and `template1`, together with the roles. Its `config`:
+
+| Key | Required | Meaning |
+|---|---|---|
+| `service` | yes | The Compose service that runs the server. |
+| `user` | yes | The role slopack connects as; it must be a superuser, such as `POSTGRES_USER`. |
+| `database` | no | The database slopack connects to; `postgres` by default. |
+| `exclude` | no | Databases to leave out of the snapshot. Each one is reported. |
+| `passwords` | no | For each role with a password, the variable of the service's environment that holds it, for example `{app_ro: APP_RO_PASSWORD}`. Without it, the role is restored without a password, with the warning `postgresql.password_not_captured`. |
 
 ## Example
 
@@ -52,6 +62,9 @@ resources:
     required: true
     config:
       service: db
+      user: app
+      passwords:
+        app_ro: APP_RO_PASSWORD
 secrets:
   files: [.env]
 checks:

@@ -62,6 +62,10 @@ type findings struct {
 	// volumes are the named volumes whose data slopack can copy, with the
 	// services that mount them.
 	volumes map[string][]string
+	// binds are the bind mounts inside the project, by service, and pgdata
+	// the PGDATA a service sets.
+	binds  map[string][]mount
+	pgdata map[string]string
 }
 
 func (f *findings) add(list *[]string, format string, args ...any) {
@@ -125,9 +129,10 @@ func classify(cfg []byte, root string) (findings, error) {
 	for _, svc := range f.services {
 		keys := c.Services[svc]
 		var s struct {
-			Image      string   `json:"image"`
-			Command    []string `json:"command"`
-			Entrypoint []string `json:"entrypoint"`
+			Image       string             `json:"image"`
+			Command     []string           `json:"command"`
+			Entrypoint  []string           `json:"entrypoint"`
+			Environment map[string]*string `json:"environment"`
 		}
 		b, _ := json.Marshal(keys)
 		if err := json.Unmarshal(b, &s); err != nil {
@@ -135,6 +140,12 @@ func classify(cfg []byte, root string) (findings, error) {
 		}
 		if postgresImage(s.Image) && postgresServer(s.Command, s.Entrypoint) {
 			f.postgres = append(f.postgres, svc)
+		}
+		if v := s.Environment["PGDATA"]; v != nil {
+			if f.pgdata == nil {
+				f.pgdata = map[string]string{}
+			}
+			f.pgdata[svc] = *v
 		}
 		for _, k := range slices.Sorted(maps.Keys(keys)) {
 			switch {
@@ -280,6 +291,11 @@ func checkMount(f *findings, root, svc string, m mount, volumes map[string]exter
 			f.add(&f.unsafe, "service %q: mounts the Docker socket %s", svc, m.Source)
 		case !inside(root, m.Source):
 			f.add(&f.notCaptured, "service %q mounts %s at %s; it is outside the project, so its contents are not in the snapshot", svc, m.Source, m.Target)
+		default:
+			if f.binds == nil {
+				f.binds = map[string][]mount{}
+			}
+			f.binds[svc] = append(f.binds[svc], m)
 		}
 	case "npipe":
 		f.add(&f.unsafe, "service %q: mounts the named pipe %s", svc, m.Source)

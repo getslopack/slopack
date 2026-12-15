@@ -25,6 +25,7 @@ const (
 	ID = "runtime.compose"
 
 	CodeAmbiguousFiles  domain.Code = "compose.ambiguous_files"
+	CodeDataBindMount   domain.Code = "compose.database_bind_mount"
 	CodeInvalidArgument domain.Code = "compose.invalid_argument"
 	CodeProjectExists   domain.Code = "compose.project_exists"
 )
@@ -203,10 +204,58 @@ func (c *Compose) Discover(ctx context.Context, in contracts.DiscoveryInput) (co
 			Message: fmt.Sprintf("service %q runs PostgreSQL, but no resource captures its database; "+
 				"declare it, with the database and user of POSTGRES_DB and POSTGRES_USER", svc),
 			ConfigFragment: fmt.Sprintf("resources:\n  - id: database:%s\n    kind: database\n    adapter: db.postgresql\n"+
-				"    required: true\n    config:\n      service: %s\n      database: DATABASE\n      user: USER\n", svc, svc)})
+				"    required: true\n    config:\n      service: %s\n      user: USER\n", svc, svc)})
 	}
 	res.Resources = append(res.Resources, c.volumes(f, &res)...)
+	for _, m := range c.dataMounts(f) {
+		res.Warnings = append(res.Warnings, &domain.Error{Code: CodeDataBindMount, Resource: resourceID, Message: fmt.Sprintf(
+			"service %q keeps its data directory in %s, a bind mount in the project; its database resource captures the data, "+
+				"so the source leaves the directory out", m.service, m.path)})
+	}
 	return res, nil
+}
+
+type dataMount struct{ service, path string }
+
+// dataMounts are the bind mounts in the project that hold the data directory
+// of a declared database service, with paths relative to the project.
+func (c *Compose) dataMounts(f findings) []dataMount {
+	root, err := filepath.Abs(c.opt.ProjectDir)
+	if err != nil {
+		return nil
+	}
+	var out []dataMount
+	for _, svc := range c.opt.Databases {
+		pgdata := f.pgdata[svc]
+		for _, m := range f.binds[svc] {
+			data := m.Target == "/var/lib/postgresql/data" || m.Target == "/var/lib/postgresql" ||
+				pgdata != "" && (m.Target == pgdata || strings.HasPrefix(pgdata, m.Target+"/"))
+			rel, err := filepath.Rel(root, m.Source)
+			if data && err == nil && filepath.IsLocal(rel) {
+				out = append(out, dataMount{svc, filepath.ToSlash(rel)})
+			}
+		}
+	}
+	return out
+}
+
+// DataMounts returns the paths, relative to the project, of bind mounts that
+// hold the data directory of a declared database service. Its resource
+// captures the data, so the source must not.
+func (c *Compose) DataMounts(ctx context.Context) ([]string, error) {
+	files, err := c.files(c.opt.ProjectDir)
+	if err != nil || len(files) == 0 {
+		return nil, err
+	}
+	f, err := c.classify(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, m := range c.dataMounts(f) {
+		out = append(out, m.path)
+	}
+	return out, nil
 }
 
 // volumes are the storage resources of the named volumes. A volume of a

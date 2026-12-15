@@ -187,6 +187,19 @@ A snapshot is blocked with `git.unsupported_state` if a restore could not reprod
 
 Payload version 1 recorded no images; its archives restore as before. Before the target is written, a restore checks every image: it must be for the platform of the Docker engine here, and present, or saved in the archive. A name that stands for another image here blocks the restore if the archive holds the image, and only warns if it does not. After `prepare_runtime`, and before any service starts, the restore loads the saved images that are not here and tags each image with the name the restored project looks it up by, `ref` or `<project>-<service>`. It never replaces a name, and never removes images, even after a failure.
 
+## PostgreSQL
+
+`db.postgresql` stores one artifact per database, `databases/<name>.dump`, the output of `pg_dump -Fc`. The adapter metadata, at `payload_version` 2, describes the server, never its data or passwords:
+
+- `service`, `user`, and `database`, the database slopack connects to, `postgres` unless configured;
+- `server_version_num`, and `libc`, the C library of the service, such as `musl 1.2.6` or `glibc 2.41`, or none if `ldd` could not tell;
+- `databases`: `name`, `owner`, `encoding`, `provider` (`libc`, `icu`, or `builtin`), `collate`, `ctype`, `locale` for ICU and builtin, the `extensions` with their versions, and `artifact`;
+- `roles`: the name, the attributes `login`, `createdb`, `createrole`, `replication`, `bypassrls`, `noinherit`, the `connection_limit`, and `password` if the role has one, without the hash;
+- `memberships`: `role`, `member`, and the options `admin`, `noinherit`, `noset`;
+- `passwords`: for each role, the variable of the service's environment that holds its password.
+
+Payload version 1 captured one database, as `database.dump`, and recorded `database` with its `encoding`, `collate`, and `ctype`; its archives restore as a server with that one database and no roles.
+
 ## Docker volumes
 
 `storage.docker-volume` stores a named volume as one artifact, `volume.tar`: an uncompressed PAX tar inside the archive's own tar. The adapter metadata records the volume's key in the compose file, such as `uploads`; the Docker name is derived again at restore, from the restored project.

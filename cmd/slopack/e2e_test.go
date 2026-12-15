@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -248,6 +249,108 @@ func TestEndToEnd(t *testing.T) {
 	}
 	if got := dockerCompose(t, src, "", "exec", "-T", "db", "psql", "-U", "app", "-d", "app", "-tAc", "select count(*) from items"); got != "3" {
 		t.Errorf("the source database changed: %q rows", got)
+	}
+}
+
+// TestPostgresEndToEnd snapshots two PostgreSQL servers, one keeping its data
+// directory in a bind mount in the project, and restores them. Had the bind
+// mount been captured as source, the restored server would start with data,
+// and restoring into it would be blocked. It needs the postgres:17-alpine and
+// postgres:18-alpine images and SLOPACK_DOCKER_TESTS=1; on Docker Desktop,
+// TMPDIR must be a shared directory.
+func TestPostgresEndToEnd(t *testing.T) {
+	if os.Getenv("SLOPACK_DOCKER_TESTS") != "1" {
+		t.Skip("set SLOPACK_DOCKER_TESTS=1 to run against Docker")
+	}
+	server := func(image, db, data string) string {
+		return fmt.Sprintf(`    image: %s
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: example
+      POSTGRES_DB: %s
+      RO_PASSWORD: ${RO_PASSWORD}
+    volumes: ["%s"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "app", "-d", "%s"]
+      interval: 1s
+      retries: 30
+`, image, db, data, db)
+	}
+	// The server's files in the bind mount belong to its user, so only a
+	// container can remove them.
+	wipe := func(dir string) {
+		t.Cleanup(func() {
+			_ = (platform.Exec{Redactor: &policy.Redactor{}}).Run(context.Background(), platform.Command{Path: "docker", Args: []string{
+				"compose", "--project-directory", dir, "run", "--rm", "--no-deps", "-T", "--entrypoint", "rm", "db", "-rf", "/var/lib/postgresql/data"}})
+		})
+	}
+	src := unique(t, "slopack-pg-")
+	for name, data := range map[string]string{
+		"compose.yaml": "services:\n  db:\n" + server("postgres:17-alpine", "app", "./pgdata:/var/lib/postgresql/data") +
+			"  analytics:\n" + server("postgres:18-alpine", "events", "events:/var/lib/postgresql") + "volumes:\n  events:\n",
+		".slopack.yaml": `config_version: 1
+project: pg
+runtime:
+  adapter: runtime.compose
+resources:
+  - {id: "database:main", kind: database, adapter: db.postgresql, required: true, config: {service: db, user: app, passwords: {ro: RO_PASSWORD}}}
+  - {id: "database:analytics", kind: database, adapter: db.postgresql, required: true, config: {service: analytics, user: app}}
+secrets:
+  files: [.env]
+`,
+		".env": "RO_PASSWORD=s3cret\n",
+	} {
+		if err := os.MkdirAll(src, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(src, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wipe(src)
+	down(t, src)
+	dockerCompose(t, src, "", "up", "--detach", "--wait")
+	dockerCompose(t, src, `create role ro login password 's3cret';
+create table items (id int primary key, name text); insert into items values (1, 'tea'), (2, 'чай');
+grant select on items to ro;`, "exec", "-T", "db", "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "app", "-d", "app", "-f", "-")
+	dockerCompose(t, src, `create database extra; \c events
+create table hits (n int); insert into hits select generate_series(1, 100);`,
+		"exec", "-T", "analytics", "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "app", "-d", "events", "-f", "-")
+
+	keys := t.TempDir()
+	id, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, recipients := filepath.Join(keys, "key.txt"), filepath.Join(keys, "recipients.txt")
+	if err := os.WriteFile(identity, []byte(id.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recipients, []byte(id.Recipient().String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archivePath := filepath.Join(t.TempDir(), "pg.slopack")
+	snap := slopack(t, "snapshot", "--project-dir", src, "--output", archivePath, "--recipients-file", recipients)
+	if snap.exit != reporting.ExitOK || !strings.Contains(snap.raw, `"compose.database_bind_mount"`) {
+		t.Fatalf("snapshot exit %d: %s", snap.exit, snap.raw)
+	}
+
+	dst := unique(t, "slopack-pg-restored-")
+	wipe(dst)
+	down(t, dst)
+	dry := slopack(t, "restore", archivePath, "--target", dst, "--identity", identity, "--dry-run")
+	r := slopack(t, "restore", archivePath, "--target", dst, "--identity", identity, "--approve", dry.report.PlanID)
+	if r.exit != reporting.ExitOK {
+		t.Fatalf("restore exit %d: %s", r.exit, r.raw)
+	}
+	dockerCompose(t, dst, "", "up", "--detach", "--wait")
+	if got := dockerCompose(t, dst, "", "exec", "-T", "db", "sh", "-c",
+		`PGPASSWORD="$RO_PASSWORD" psql -X -h "$(hostname -i)" -U ro -d app -tAc "select string_agg(name, ',' order by id) from items"`); got != "tea,чай" {
+		t.Errorf("rows read as ro = %q", got)
+	}
+	if got := dockerCompose(t, dst, "", "exec", "-T", "analytics", "psql", "-U", "app", "-d", "events", "-tAc",
+		"select (select count(*) from hits), (select count(*) from pg_database where datname = 'extra')"); got != "100|1" {
+		t.Errorf("analytics = %q", got)
 	}
 }
 
