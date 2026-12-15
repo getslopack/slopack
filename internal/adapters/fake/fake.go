@@ -5,6 +5,7 @@ package fake
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -136,10 +137,20 @@ func (d *Database) Verify(ctx context.Context, in contracts.VerifyInput) (contra
 	if err := ctx.Err(); err != nil {
 		return contracts.CheckResult{}, err
 	}
-	if _, ok := d.Data(in.Resource.ID); !ok {
+	data, ok := d.Data(in.Resource.ID)
+	if !ok {
 		return contracts.CheckResult{}, notFound(in.Resource.ID, "no such database")
 	}
-	return contracts.CheckResult{}, nil
+	// An sql check reads the data of the database, whatever its query.
+	var res contracts.CheckResult
+	for _, ch := range in.Checks {
+		var err error
+		if ch.Expected != "" && ch.Expected != string(data) {
+			err = fmt.Errorf("the query returned %q, want %q", data, ch.Expected)
+		}
+		res.Checks = append(res.Checks, err)
+	}
+	return res, nil
 }
 
 // Runtime is a runtime that runs the application. Like runtime.compose, it
@@ -275,8 +286,17 @@ func (r *Runtime) Resume(ctx context.Context, token contracts.ResumeToken) error
 	return nil
 }
 
-func (r *Runtime) Verify(ctx context.Context, _ contracts.VerifyInput) (contracts.CheckResult, error) {
-	return contracts.CheckResult{}, ctx.Err()
+// Verify passes every check but an exec check of the program false.
+func (r *Runtime) Verify(ctx context.Context, in contracts.VerifyInput) (contracts.CheckResult, error) {
+	var res contracts.CheckResult
+	for _, ch := range in.Checks {
+		var err error
+		if ch.Type == domain.CheckExec && ch.Command[0] == "false" {
+			err = errors.New("exited with 1")
+		}
+		res.Checks = append(res.Checks, err)
+	}
+	return res, ctx.Err()
 }
 
 func (r *Runtime) Cleanup(ctx context.Context, _ contracts.CleanupInput) error {

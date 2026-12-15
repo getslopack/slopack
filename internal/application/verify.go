@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"filippo.io/age"
@@ -39,6 +41,8 @@ type VerifyInput struct {
 // decryption and a check of every artifact against the manifest; nothing in
 // the archive is run. The boot level also restores the archive into a
 // sandbox, starts it, checks that it is healthy and isolated, and removes it.
+// The application level also runs the application checks of the manifest
+// in the sandbox.
 func Verify(ctx context.Context, in VerifyInput) *reporting.Report {
 	start := time.Now()
 	rep := reporting.New(NewID(), "verify")
@@ -47,11 +51,12 @@ func Verify(ctx context.Context, in VerifyInput) *reporting.Report {
 	switch in.Level {
 	case reporting.LevelIntegrity:
 		verifyIntegrity(in, rep)
-	case reporting.LevelBoot:
+	case reporting.LevelBoot, reporting.LevelApplication:
 		verifyBoot(ctx, in, rep)
 	default:
 		rep.Add(&domain.Error{Code: CodeUnsupportedLevel, Message: fmt.Sprintf(
-			"verify level %q is not available; use --level %s or %s", in.Level, reporting.LevelIntegrity, reporting.LevelBoot)})
+			"verify level %q is not available; use --level %s, %s or %s",
+			in.Level, reporting.LevelIntegrity, reporting.LevelBoot, reporting.LevelApplication)})
 	}
 	return rep
 }
@@ -90,7 +95,7 @@ func verifyBoot(ctx context.Context, in VerifyInput, rep *reporting.Report) {
 	extracted := run(ctx, RestoreInput{
 		Archive: in.Archive, Identities: in.Identities, Target: filepath.Join(parent, "project"), Adapters: in.Adapters,
 		DryRun: in.DryRun, Approve: in.Approve, Interactive: in.Interactive, Confirm: in.Confirm,
-		StagingParent: in.StagingParent, Limits: in.Limits,
+		StagingParent: in.StagingParent, Limits: in.Limits, AppChecks: in.Level == reporting.LevelApplication,
 	}, planner.Verify, rep)
 	if !extracted {
 		rep.Checks = append([]reporting.CheckResult{{ID: "integrity", Status: reporting.ItemFailed}}, rep.Checks...)
@@ -98,13 +103,22 @@ func verifyBoot(ctx context.Context, in VerifyInput, rep *reporting.Report) {
 	}
 	rep.Checks = append([]reporting.CheckResult{{ID: "integrity", Status: reporting.ItemPassed}}, rep.Checks...)
 	rep.AchievedLevel = reporting.LevelIntegrity
-	if in.DryRun || len(rep.Errors) > 0 || len(rep.Blockers) > 0 || rep.Cleanup == reporting.ItemFailed {
+	if in.DryRun || len(rep.Blockers) > 0 || rep.Cleanup == reporting.ItemFailed ||
+		slices.ContainsFunc(rep.Errors, func(e reporting.Issue) bool { return e.Code != CodeCheckFailed }) {
 		return
 	}
+	booted, passed := true, true
 	for _, c := range rep.Checks {
+		app := !slices.ContainsFunc([]string{"integrity", "start ", "check "}, func(p string) bool { return strings.HasPrefix(c.ID, p) })
 		if c.Status != reporting.ItemPassed {
-			return
+			passed = false
+			booted = booted && app
 		}
 	}
-	rep.AchievedLevel = reporting.LevelBoot
+	if booted {
+		rep.AchievedLevel = reporting.LevelBoot
+	}
+	if passed && in.Level == reporting.LevelApplication {
+		rep.AchievedLevel = reporting.LevelApplication
+	}
 }

@@ -123,7 +123,11 @@ func (w wiring) Verify(m *manifest.Manifest, target string, allowNetwork bool) (
 	if _, err := rand.Read(b); err != nil {
 		return nil, err
 	}
-	return w.restore(m, target, &compose.Sandbox{ProjectName: "slopack-verify-" + hex.EncodeToString(b), AllowNetwork: allowNetwork})
+	helper := w.helper
+	if helper == "" {
+		helper = dockervolume.Image
+	}
+	return w.restore(m, target, &compose.Sandbox{ProjectName: "slopack-verify-" + hex.EncodeToString(b), AllowNetwork: allowNetwork, Helper: helper})
 }
 
 func (w wiring) restore(m *manifest.Manifest, target string, sandbox *compose.Sandbox) (*registry.Registry, error) {

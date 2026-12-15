@@ -13,3 +13,10 @@ resources:
       user: app
 secrets:
   files: [.env]
+checks:
+  - {type: http, service: app, port: 8080, path: /, expected_status: 200}
+  - {type: exec, service: app, command: [pg_isready, -h, db, -U, app, -d, app]}
+  - type: sql
+    resource: database:main
+    query: select string_agg(name, ',' order by id) from items
+    expected: tea,café,чай

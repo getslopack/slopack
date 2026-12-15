@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"filippo.io/age"
@@ -31,6 +32,9 @@ type RestoreInput struct {
 	DryRun   bool
 	// Start starts the application after the data is imported, and leaves it running.
 	Start bool
+	// AppChecks runs the application checks of the manifest, for verify
+	// --level application.
+	AppChecks bool
 	// Approve is the plan_id approved with --approve.
 	Approve     string
 	Interactive bool
@@ -96,6 +100,16 @@ func run(ctx context.Context, in RestoreInput, op planner.Operation, rep *report
 		rep.Add(err)
 		return true
 	}
+	var assigned map[domain.ResourceID][]int
+	if in.AppChecks {
+		if assigned, err = assignChecks(m.Checks, plan); err != nil {
+			rep.Add(err)
+			return true
+		}
+		for _, c := range m.Checks {
+			plan.Checks = append(plan.Checks, c.String())
+		}
+	}
 	addPlan(rep, plan)
 	// The archive holds them, but they are not restored.
 	for _, e := range plan.Skipped {
@@ -105,6 +119,9 @@ func run(ctx context.Context, in RestoreInput, op planner.Operation, rep *report
 		return true
 	}
 	if !plan.Executable() || in.DryRun {
+		for _, c := range plan.Checks {
+			rep.Checks = append(rep.Checks, reporting.CheckResult{ID: c, Status: reporting.ItemPlanned})
+		}
 		return true
 	}
 	approval, err := planner.Approve(plan, in.Approve, in.Interactive)
@@ -138,6 +155,8 @@ func run(ctx context.Context, in RestoreInput, op planner.Operation, rep *report
 	var cleanups []planner.Step
 	// ran holds the result of each start_app and check step that ran.
 	ran := map[planner.Step]reporting.ItemStatus{}
+	// results hold the result of each application check that ran, by index.
+	results := map[int]error{}
 	failed := false
 	for _, s := range plan.Steps {
 		if s.Phase == domain.PhaseCleanup {
@@ -147,7 +166,12 @@ func run(ctx context.Context, in RestoreInput, op planner.Operation, rep *report
 		if failed || s.Phase == domain.PhasePreflight {
 			continue
 		}
-		err := restoreStep(ctx, reg, g, x.Dir, resources, s, rep)
+		var err error
+		if s.Phase == domain.PhaseCheck {
+			err = verifyStep(ctx, reg, g, s.Resource, m.Checks, assigned[s.Resource], results)
+		} else {
+			err = restoreStep(ctx, reg, g, x.Dir, resources, s, rep)
+		}
 		if rerr := record(j, s, err, nil); err == nil {
 			err = rerr
 		}
@@ -191,6 +215,17 @@ func run(ctx context.Context, in RestoreInput, op planner.Operation, rep *report
 			rep.Checks = append(rep.Checks, reporting.CheckResult{ID: name + string(s.Resource), Status: status})
 		}
 	}
+	for i, c := range plan.Checks {
+		status := reporting.ItemNotVerified
+		if err, ok := results[i]; ok {
+			status = reporting.ItemPassed
+			if err != nil {
+				status = reporting.ItemFailed
+				rep.Add(&domain.Error{Code: CodeCheckFailed, Message: fmt.Sprintf("%s: %v", c, err)})
+			}
+		}
+		rep.Checks = append(rep.Checks, reporting.CheckResult{ID: c, Status: status})
+	}
 
 	rep.Cleanup = reporting.ItemNotApplicable
 	if len(cleanups) > 0 {
@@ -210,6 +245,70 @@ func run(ctx context.Context, in RestoreInput, op planner.Operation, rep *report
 		}
 	}
 	return true
+}
+
+// assignChecks gives each application check to the check step that runs
+// it: an sql check to its database, the others to the project's runtime.
+func assignChecks(checks []domain.Check, plan planner.Plan) (map[domain.ResourceID][]int, error) {
+	if len(checks) == 0 {
+		return nil, &domain.Error{Code: CodeNoChecks, Message: "the archive has no application checks; " +
+			"add checks to .slopack.yaml and take a new snapshot, or verify --level boot"}
+	}
+	var runtimes []domain.ResourceID
+	steps := map[domain.ResourceID]bool{}
+	for _, s := range plan.Steps {
+		if s.Phase == domain.PhaseCheck {
+			steps[s.Resource] = true
+			if strings.HasPrefix(string(s.Resource), string(domain.KindRuntime)+":") {
+				runtimes = append(runtimes, s.Resource)
+			}
+		}
+	}
+	by := map[domain.ResourceID][]int{}
+	for i, c := range checks {
+		target := c.Resource
+		if c.Type != domain.CheckSQL {
+			if len(runtimes) != 1 {
+				return nil, &domain.Error{Code: CodeCheckUnsupported, Message: fmt.Sprintf(
+					"the check %q needs one runtime that runs checks; the plan has %d", c, len(runtimes))}
+			}
+			target = runtimes[0]
+		}
+		if !steps[target] {
+			return nil, &domain.Error{Code: CodeCheckUnsupported, Resource: target, Message: fmt.Sprintf(
+				"the check %q needs %s, which runs no checks here", c, target)}
+		}
+		by[target] = append(by[target], i)
+	}
+	return by, nil
+}
+
+// verifyStep runs the check step of a resource, with the application checks
+// given to it, and records their results by index.
+func verifyStep(ctx context.Context, reg *registry.Registry, g *domain.Graph, id domain.ResourceID,
+	checks []domain.Check, mine []int, results map[int]error) error {
+	r, a, err := adapterFor(reg, g, id)
+	if err != nil {
+		return err
+	}
+	in := contracts.VerifyInput{Resource: r, Exec: runtimeFor(r, g, reg)}
+	for _, i := range mine {
+		in.Checks = append(in.Checks, checks[i])
+	}
+	res, err := a.(contracts.Verifier).Verify(ctx, in)
+	if err != nil {
+		return err
+	}
+	if len(res.Checks) > len(mine) {
+		return fmt.Errorf("%s returned %d results for %d checks", id, len(res.Checks), len(mine))
+	}
+	for j, i := range mine {
+		results[i] = fmt.Errorf("%s does not run %s checks", r.AdapterID, checks[i].Type)
+		if j < len(res.Checks) {
+			results[i] = res.Checks[j]
+		}
+	}
+	return nil
 }
 
 // checked are the phases whose results the report lists as checks.
@@ -301,13 +400,6 @@ func restoreStep(ctx context.Context, reg *registry.Registry, g *domain.Graph, s
 			return err
 		}
 		return a.(contracts.RuntimeController).StartServices(ctx)
-	case domain.PhaseCheck:
-		r, a, err := adapterFor(reg, g, s.Resource)
-		if err != nil {
-			return err
-		}
-		_, err = a.(contracts.Verifier).Verify(ctx, contracts.VerifyInput{Resource: r, Exec: runtimeFor(r, g, reg)})
-		return err
 	}
 	return fmt.Errorf("%s: %w", s.Phase, errUnexpectedPhase)
 }

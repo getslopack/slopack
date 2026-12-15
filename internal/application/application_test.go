@@ -480,6 +480,127 @@ func TestVerifyBoot(t *testing.T) {
 	})
 }
 
+func TestVerifyApplication(t *testing.T) {
+	web := domain.Check{Type: domain.CheckHTTP, Service: "web", Port: 80, Path: "/health", ExpectedStatus: 200}
+	ok := domain.Check{Type: domain.CheckExec, Service: "web", Command: []string{"true"}}
+	rows := domain.Check{Type: domain.CheckSQL, Resource: "database:main", Query: "select name from items", Expected: "rows"}
+	snap := func(t *testing.T, checks ...domain.Check) *env {
+		e := newEnv(t)
+		if err := os.MkdirAll(e.project, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rep := Snapshot(context.Background(), SnapshotInput{
+			ProjectDir: e.project, ProjectName: "app", Output: e.output, Recipients: []age.Recipient{e.identity.Recipient()},
+			Adapters: register(t, source()...), Version: "0.0.0-test", Checks: checks,
+		})
+		status(t, rep, reporting.StatusPassed)
+		return e
+	}
+	verify := func(t *testing.T, e *env, level reporting.Level, mutate func(*VerifyInput)) (*reporting.Report, *target) {
+		tg := newTarget()
+		in := VerifyInput{
+			Archive: e.output, Identities: []age.Identity{e.identity}, Level: level,
+			StagingParent: t.TempDir(), Limits: archive.DefaultLimits(),
+			Adapters: func(*manifest.Manifest, string) (*registry.Registry, error) {
+				return register(t, tg.db, tg.runtime), nil
+			},
+			Interactive: true, Confirm: func(planner.Plan) bool { return true },
+		}
+		if mutate != nil {
+			mutate(&in)
+		}
+		return Verify(context.Background(), in), tg
+	}
+	statuses := func(rep *reporting.Report) map[string]reporting.ItemStatus {
+		out := map[string]reporting.ItemStatus{}
+		for _, c := range rep.Checks {
+			out[c.ID] = c.Status
+		}
+		return out
+	}
+
+	t.Run("passed", func(t *testing.T) {
+		rep, tg := verify(t, snap(t, web, ok, rows), reporting.LevelApplication, nil)
+		status(t, rep, reporting.StatusPassed)
+		got := statuses(rep)
+		for _, c := range []domain.Check{web, ok, rows} {
+			if got[c.String()] != reporting.ItemPassed {
+				t.Errorf("%s: %s", c, got[c.String()])
+			}
+		}
+		if rep.AchievedLevel != reporting.LevelApplication || tg.runtime.cleanups != 1 {
+			t.Errorf("level %s, cleanups %d", rep.AchievedLevel, tg.runtime.cleanups)
+		}
+	})
+
+	t.Run("failed", func(t *testing.T) {
+		bad := domain.Check{Type: domain.CheckExec, Service: "web", Command: []string{"false"}}
+		wrong := rows
+		wrong.Expected = "nothing"
+		rep, tg := verify(t, snap(t, web, bad, wrong), reporting.LevelApplication, nil)
+		status(t, rep, reporting.StatusFailed, CodeCheckFailed, CodeCheckFailed)
+		got := statuses(rep)
+		if got[web.String()] != reporting.ItemPassed || got[bad.String()] != reporting.ItemFailed || got[wrong.String()] != reporting.ItemFailed {
+			t.Errorf("checks %+v", rep.Checks)
+		}
+		if rep.AchievedLevel != reporting.LevelBoot || tg.runtime.cleanups != 1 {
+			t.Errorf("level %s, cleanups %d", rep.AchievedLevel, tg.runtime.cleanups)
+		}
+	})
+
+	t.Run("boot runs no application checks", func(t *testing.T) {
+		rep, _ := verify(t, snap(t, web), reporting.LevelBoot, nil)
+		status(t, rep, reporting.StatusPassed)
+		if _, ran := statuses(rep)[web.String()]; ran || rep.AchievedLevel != reporting.LevelBoot {
+			t.Errorf("level %s, checks %+v", rep.AchievedLevel, rep.Checks)
+		}
+	})
+
+	t.Run("no checks", func(t *testing.T) {
+		rep, tg := verify(t, snap(t), reporting.LevelApplication, nil)
+		status(t, rep, reporting.StatusBlocked, CodeNoChecks)
+		if rep.AchievedLevel != reporting.LevelIntegrity || tg.runtime.cleanups != 0 {
+			t.Errorf("level %s, cleanups %d", rep.AchievedLevel, tg.runtime.cleanups)
+		}
+	})
+
+	t.Run("plan", func(t *testing.T) {
+		e := snap(t, web, ok)
+		dry := func(level reporting.Level) *reporting.Report {
+			rep, _ := verify(t, e, level, func(in *VerifyInput) { in.DryRun = true })
+			return rep
+		}
+		app, boot := dry(reporting.LevelApplication), dry(reporting.LevelBoot)
+		if app.PlanID == boot.PlanID {
+			t.Error("the application checks do not change the plan")
+		}
+		if got := statuses(app); got[web.String()] != reporting.ItemPlanned || got[ok.String()] != reporting.ItemPlanned {
+			t.Errorf("planned checks %+v", app.Checks)
+		}
+		rep, _ := verify(t, e, reporting.LevelApplication, func(in *VerifyInput) { in.Interactive, in.Approve = false, boot.PlanID })
+		status(t, rep, reporting.StatusBlocked, planner.CodeStale)
+	})
+
+	t.Run("dropped", func(t *testing.T) {
+		other := domain.Check{Type: domain.CheckSQL, Resource: "database:other", Query: "select 1"}
+		e := newEnv(t)
+		if err := os.MkdirAll(e.project, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rep := Snapshot(context.Background(), SnapshotInput{
+			ProjectDir: e.project, ProjectName: "app", Output: e.output, Recipients: []age.Recipient{e.identity.Recipient()},
+			Adapters: register(t, source()...), Version: "0.0.0-test", Checks: []domain.Check{web, other},
+		})
+		if len(rep.Warnings) != 1 || rep.Warnings[0].Code != CodeCheckDropped {
+			t.Fatalf("warnings %+v", rep.Warnings)
+		}
+		v, _ := verify(t, e, reporting.LevelApplication, nil)
+		if _, kept := statuses(v)[other.String()]; kept || v.AchievedLevel != reporting.LevelApplication {
+			t.Errorf("level %s, checks %+v", v.AchievedLevel, v.Checks)
+		}
+	})
+}
+
 // checkedDB reports issues at the preflight of a restore.
 type checkedDB struct {
 	*fake.Database

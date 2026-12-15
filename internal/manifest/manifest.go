@@ -52,6 +52,9 @@ type Manifest struct {
 	Bindings []domain.Binding `yaml:"bindings,omitempty"`
 	// Secrets are the variables of the secret files, without values.
 	Secrets []domain.SecretVariable `yaml:"secrets,omitempty"`
+	// Checks are the application checks of the project's config, which
+	// verify --level application runs.
+	Checks []domain.Check `yaml:"checks,omitempty"`
 }
 
 const (
@@ -268,6 +271,17 @@ func (m *Manifest) Validate() error {
 	}
 	if m.FormatVersion < 2 && len(m.ManualActions) > 0 {
 		return invalid("manual_actions needs format_version 2")
+	}
+	if m.FormatVersion < 2 && len(m.Checks) > 0 {
+		return invalid("checks needs format_version 2")
+	}
+	for i, c := range m.Checks {
+		if err := c.Validate(); err != nil {
+			return invalid("checks[%d]: %v", i, err)
+		}
+		if c.Type == domain.CheckSQL && !slices.ContainsFunc(m.Resources, func(r Resource) bool { return r.ID == c.Resource }) {
+			return invalid("checks[%d]: resource %s is not in the manifest", i, c.Resource)
+		}
 	}
 	for _, a := range m.ManualActions {
 		optional := func(s string) bool { return s == "" || printable(s) }
