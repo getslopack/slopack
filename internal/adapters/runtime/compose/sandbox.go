@@ -80,7 +80,11 @@ func (c *Compose) isolate(ctx context.Context) error {
 		return err
 	}
 	// The configuration holds interpolated values, so the file is private.
-	if err := os.MkdirAll(filepath.Join(root, filepath.Dir(sandboxFile)), 0o700); err != nil {
+	dir := filepath.Join(root, filepath.Dir(sandboxFile))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := platform.MakePrivate(dir); err != nil {
 		return err
 	}
 	w, err := os.OpenFile(filepath.Join(root, sandboxFile), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)

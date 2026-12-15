@@ -141,9 +141,8 @@ func TestSandboxPrepareAndCleanup(t *testing.T) {
 	if err := c.PrepareRuntime(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(filepath.Join(c.opt.ProjectDir, sandboxFile))
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("sandbox file: %v, %v", info, err)
+	if private, err := platform.IsPrivate(filepath.Join(c.opt.ProjectDir, sandboxFile)); err != nil || !private {
+		t.Fatalf("sandbox file private %v, %v", private, err)
 	}
 	if !slices.ContainsFunc(e.cmds, func(cmd string) bool {
 		return strings.Contains(cmd, "-f "+filepath.Join(c.opt.ProjectDir, sandboxFile)+" -p slopack-verify-1 config")
