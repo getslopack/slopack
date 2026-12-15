@@ -191,6 +191,15 @@ func TestPrepareRuntime(t *testing.T) {
 	c, rec = newCompose(t, Options{ProjectDir: dir})
 	rec.name = "x --filter y"
 	code(t, c.PrepareRuntime(ctx), CodeInvalidArgument)
+
+	c, rec = newCompose(t, Options{ProjectDir: dir})
+	if err := c.PrepareRuntime(ctx); err != nil {
+		t.Fatal(err)
+	}
+	n := len(rec.cmds)
+	if err := c.Cleanup(ctx, contracts.CleanupInput{KeepRunning: true}); err != nil || len(rec.cmds) != n {
+		t.Errorf("cleanup of a started application ran %q, %v", rec.cmds[n:], err)
+	}
 }
 
 func TestRestoreUsesCapturedFiles(t *testing.T) {

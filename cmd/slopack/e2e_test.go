@@ -299,6 +299,18 @@ func TestEndToEnd(t *testing.T) {
 		t.Errorf("restored rows = %q", names)
 	}
 
+	// With --start, the restore leaves the project running; app is healthy
+	// only if it reads the restored rows.
+	started2 := unique(t, "slopack-e2e-started-")
+	down(t, started2)
+	dry = slopack(t, "restore", archivePath, "--target", started2, "--identity", identity, "--start", "--dry-run")
+	if s := slopack(t, "restore", archivePath, "--target", started2, "--identity", identity, "--start", "--approve", dry.report.PlanID); s.exit != reporting.ExitOK {
+		t.Fatalf("restore --start exit %d: %s", s.exit, s.raw)
+	}
+	if running := dockerCompose(t, started2, "", "ps", "--status", "running", "--services"); running != "app\ndb" && running != "db\napp" {
+		t.Errorf("running after restore --start: %q", running)
+	}
+
 	// A target named like the source would share its Compose project.
 	clash := filepath.Join(t.TempDir(), filepath.Base(src))
 	dry = slopack(t, "restore", archivePath, "--target", clash, "--identity", identity, "--dry-run")

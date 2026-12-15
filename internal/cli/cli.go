@@ -50,7 +50,7 @@ const usage = `usage:
   slopack inspect [--project-dir DIR] [--json]
   slopack snapshot --output FILE.slopack (--recipient R | --recipients-file FILE)... [--project-dir DIR] [--consistency live|quiesced] [--with-images] [--require-portable] [--dry-run] [--json]
   slopack archive ...    same as snapshot
-  slopack restore ARCHIVE --target DIR --identity FILE [--dry-run] [--approve PLAN_ID] [--json]
+  slopack restore ARCHIVE --target DIR --identity FILE [--start] [--dry-run] [--approve PLAN_ID] [--json]
   slopack verify ARCHIVE --identity FILE [--level integrity] [--json]
 `
 
@@ -280,6 +280,7 @@ func restore(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Re
 	target := fs.String("target", "", "")
 	identity := fs.String("identity", "", "")
 	dryRun := fs.Bool("dry-run", false, "")
+	start := fs.Bool("start", false, "")
 	approve := fs.String("approve", "", "")
 	json := fs.Bool("json", false, "")
 	positional, err := parse(fs, args)
@@ -301,7 +302,7 @@ func restore(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Re
 	}
 	rep := application.Restore(ctx, application.RestoreInput{
 		Archive: positional[0], Identities: ids, Target: abs, Adapters: w.Restore,
-		DryRun: *dryRun, Approve: *approve, Interactive: io.Interactive,
+		DryRun: *dryRun, Start: *start, Approve: *approve, Interactive: io.Interactive,
 		Confirm: func(p planner.Plan) bool { return confirm(io, p) },
 		Limits:  archive.DefaultLimits(),
 	})

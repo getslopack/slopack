@@ -29,6 +29,8 @@ type RestoreInput struct {
 	// restore into target.
 	Adapters func(m *manifest.Manifest, target string) (*registry.Registry, error)
 	DryRun   bool
+	// Start starts the application after the data is imported, and leaves it running.
+	Start bool
 	// Approve is the plan_id approved with --approve.
 	Approve     string
 	Interactive bool
@@ -40,7 +42,7 @@ type RestoreInput struct {
 }
 
 // Restore restores an archive into a new directory. Services started to
-// import data are stopped at the end; the application is not started.
+// import data are stopped at the end, unless Start starts the application.
 func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 	start := time.Now()
 	rep := reporting.New(NewID(), "restore")
@@ -82,7 +84,7 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 			rep.Add(err)
 		}
 	}
-	plan, err := planner.Build(planner.Input{Operation: planner.Restore, Graph: g, Adapters: payloadCheck{reg, m}})
+	plan, err := planner.Build(planner.Input{Operation: planner.Restore, Graph: g, Adapters: payloadCheck{reg, m}, Start: in.Start})
 	if err != nil {
 		rep.Add(err)
 		return rep
@@ -127,6 +129,8 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 
 	resources := resources(m)
 	var cleanups []planner.Step
+	// started holds the result of each start_app step that ran.
+	started := map[domain.ResourceID]reporting.ItemStatus{}
 	failed := false
 	for _, s := range plan.Steps {
 		if s.Phase == domain.PhaseCleanup {
@@ -139,6 +143,12 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 		err := restoreStep(ctx, reg, g, x.Dir, resources, s)
 		if rerr := record(j, s, err, nil); err == nil {
 			err = rerr
+		}
+		if s.Phase == domain.PhaseStartApp {
+			started[s.Resource] = reporting.ItemPassed
+			if err != nil {
+				started[s.Resource] = reporting.ItemFailed
+			}
 		}
 		if err != nil {
 			failed = true
@@ -159,6 +169,15 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 			rep.Resources = append(rep.Resources, reporting.ResourceResult{ID: s.Resource, Status: reporting.ItemPassed})
 		}
 	}
+	for _, s := range plan.Steps {
+		if s.Phase == domain.PhaseStartApp {
+			status, ok := started[s.Resource]
+			if !ok {
+				status = reporting.ItemNotVerified
+			}
+			rep.Checks = append(rep.Checks, reporting.CheckResult{ID: "start " + string(s.Resource), Status: status})
+		}
+	}
 
 	rep.Cleanup = reporting.ItemNotApplicable
 	if len(cleanups) > 0 {
@@ -167,7 +186,7 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 	// Cleanup runs even if the operation was canceled.
 	cctx := context.WithoutCancel(ctx)
 	for _, s := range cleanups {
-		err := cleanup(cctx, reg, g, s.Resource)
+		err := cleanup(cctx, reg, g, s.Resource, started[s.Resource] == reporting.ItemPassed && !failed)
 		if rerr := record(j, s, err, nil); err == nil {
 			err = rerr
 		}
@@ -255,16 +274,29 @@ func restoreStep(ctx context.Context, reg *registry.Registry, g *domain.Graph, s
 			return err
 		}
 		return a.(contracts.RuntimePreparer).PrepareRuntime(ctx)
+	case domain.PhaseStartApp:
+		_, a, err := adapterFor(reg, g, s.Resource)
+		if err != nil {
+			return err
+		}
+		return a.(contracts.RuntimeController).StartServices(ctx)
+	case domain.PhaseCheck:
+		r, a, err := adapterFor(reg, g, s.Resource)
+		if err != nil {
+			return err
+		}
+		_, err = a.(contracts.Verifier).Verify(ctx, contracts.VerifyInput{Resource: r, Exec: runtimeFor(r, g, reg)})
+		return err
 	}
 	return fmt.Errorf("%s: %w", s.Phase, errUnexpectedPhase)
 }
 
-func cleanup(ctx context.Context, reg *registry.Registry, g *domain.Graph, id domain.ResourceID) error {
+func cleanup(ctx context.Context, reg *registry.Registry, g *domain.Graph, id domain.ResourceID, keepRunning bool) error {
 	r, a, err := adapterFor(reg, g, id)
 	if err != nil {
 		return err
 	}
-	return a.(contracts.Cleaner).Cleanup(ctx, contracts.CleanupInput{Resource: r})
+	return a.(contracts.Cleaner).Cleanup(ctx, contracts.CleanupInput{Resource: r, KeepRunning: keepRunning})
 }
 
 // checkTarget accepts a missing directory or an empty one. A symbolic link

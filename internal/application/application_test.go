@@ -77,12 +77,22 @@ type target struct {
 
 type counting struct {
 	*fake.Runtime
-	cleanups int
+	cleanups    int
+	keepRunning bool
+	startErr    error
 }
 
 func (c *counting) Cleanup(ctx context.Context, in contracts.CleanupInput) error {
 	c.cleanups++
+	c.keepRunning = in.KeepRunning
 	return c.Runtime.Cleanup(ctx, in)
+}
+
+func (c *counting) StartServices(ctx context.Context, services ...string) error {
+	if c.startErr != nil {
+		return c.startErr
+	}
+	return c.Runtime.StartServices(ctx, services...)
 }
 
 func newTarget() *target {
@@ -320,6 +330,64 @@ func TestRestoreFailureStillCleansUp(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRestoreStart(t *testing.T) {
+	e := newEnv(t)
+	status(t, e.snapshot(false), reporting.StatusPassed)
+	approve := func(in *RestoreInput) { in.Interactive, in.Confirm = true, func(planner.Plan) bool { return true } }
+	start := func(in *RestoreInput) { approve(in); in.Start = true }
+	startCheck := func(rep *reporting.Report) reporting.ItemStatus {
+		for _, c := range rep.Checks {
+			if strings.HasPrefix(c.ID, "start ") {
+				return c.Status
+			}
+		}
+		return ""
+	}
+
+	t.Run("plan", func(t *testing.T) {
+		dry := e.restore(newTarget(), filepath.Join(t.TempDir(), "r"), func(in *RestoreInput) { in.DryRun = true })
+		dryStart := e.restore(newTarget(), filepath.Join(t.TempDir(), "r"), func(in *RestoreInput) { in.DryRun, in.Start = true, true })
+		if dry.PlanID == dryStart.PlanID {
+			t.Fatal("starting the application does not change the plan")
+		}
+		rep := e.restore(newTarget(), filepath.Join(t.TempDir(), "r"), func(in *RestoreInput) { in.Start, in.Approve = true, dry.PlanID })
+		status(t, rep, reporting.StatusBlocked, planner.CodeStale)
+	})
+
+	t.Run("started", func(t *testing.T) {
+		tg := newTarget()
+		rep := e.restore(tg, filepath.Join(t.TempDir(), "r"), start)
+		status(t, rep, reporting.StatusPassed)
+		if startCheck(rep) != reporting.ItemPassed || !tg.runtime.keepRunning || tg.runtime.Stopped() {
+			t.Errorf("checks %+v, keep running %v, stopped %v", rep.Checks, tg.runtime.keepRunning, tg.runtime.Stopped())
+		}
+	})
+
+	t.Run("start fails", func(t *testing.T) {
+		tg := newTarget()
+		tg.runtime.startErr = &domain.Error{Code: fake.CodeNotFound, Message: "boom"}
+		rep := e.restore(tg, filepath.Join(t.TempDir(), "r"), start)
+		status(t, rep, reporting.StatusFailed, fake.CodeNotFound)
+		if startCheck(rep) != reporting.ItemFailed || tg.runtime.cleanups != 1 || tg.runtime.keepRunning {
+			t.Errorf("checks %+v, cleanups %d, keep running %v", rep.Checks, tg.runtime.cleanups, tg.runtime.keepRunning)
+		}
+	})
+
+	t.Run("import fails", func(t *testing.T) {
+		tg := newTarget()
+		rep := e.restore(tg, filepath.Join(t.TempDir(), "r"), func(in *RestoreInput) {
+			start(in)
+			in.Adapters = func(*manifest.Manifest, string) (*registry.Registry, error) {
+				return register(t, failingDB{tg.db, fake.CodeNotFound}, tg.runtime), nil
+			}
+		})
+		status(t, rep, reporting.StatusFailed, fake.CodeNotFound)
+		if startCheck(rep) != reporting.ItemNotVerified || tg.runtime.keepRunning {
+			t.Errorf("checks %+v, keep running %v", rep.Checks, tg.runtime.keepRunning)
+		}
+	})
 }
 
 // checkedDB reports issues at the preflight of a restore.

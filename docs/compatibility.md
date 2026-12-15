@@ -139,7 +139,9 @@ Keys are checked against an allowlist; a key that is not listed is unsupported u
 
 **Unsupported** (`compose.unsupported_key`): any other key blocks the snapshot, for example `sysctls`, `cgroup_parent`, `label_file`, or `mac_address`, as do volume mounts of other types. The blocker lists up to 10 of them.
 
-**Kept as they are:** `container_name` and published `ports`. A restore starts the database services with them, so it fails if the original project runs on the same machine with the same names or ports; stop the original first.
+**Kept as they are:** `container_name` and published `ports`. A restore starts the database services with them, and `--start` every service, so it fails if the original project runs on the same machine with the same names or ports; stop the original first.
+
+`restore --start` runs `docker compose up --detach --wait --no-build --pull never` on the whole project once the data is imported, so a service that exits or never becomes healthy fails the restore, and the services are stopped again with their data kept. The report lists the result as the check `start runtime:main`.
 
 ### Images
 
