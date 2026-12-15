@@ -119,6 +119,15 @@ func TestUsageErrors(t *testing.T) {
 	}
 }
 
+func TestHelp(t *testing.T) {
+	for _, args := range [][]string{{"--help"}, {"restore", "--help"}, {"snapshot", "-h"}, {"verify", "app.slopack", "-help"}} {
+		r := cli(t, "", false, args...)
+		if r.exit != reporting.ExitOK || !strings.HasPrefix(r.out, "usage:") {
+			t.Errorf("%q: exit %d, %q", args, r.exit, r.out)
+		}
+	}
+}
+
 func TestFlagsAfterArguments(t *testing.T) {
 	r := cli(t, "", false, "verify", "--json", "app.slopack", "--identity", filepath.Join(t.TempDir(), "missing"))
 	if r.code() != "input.unreadable" {

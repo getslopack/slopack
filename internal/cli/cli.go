@@ -60,6 +60,10 @@ func Run(ctx context.Context, args []string, io IO, w Wiring, version string) in
 		_, _ = fmt.Fprint(io.Stderr, usage)
 		return reporting.ExitInput
 	}
+	if slices.ContainsFunc(args[1:], func(a string) bool { return a == "-h" || a == "-help" || a == "--help" }) {
+		_, _ = fmt.Fprint(io.Stdout, usage)
+		return reporting.ExitOK
+	}
 	var (
 		rep  *reporting.Report
 		json bool
