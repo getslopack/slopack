@@ -92,6 +92,9 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 	for _, e := range plan.Skipped {
 		rep.Resources = append(rep.Resources, reporting.ResourceResult{ID: e.Resource, Status: reporting.ItemNotVerified})
 	}
+	if plan.Executable() && !preflight(ctx, reg, g, resources(m), plan, rep) {
+		return rep
+	}
 	if !plan.Executable() || in.DryRun {
 		return rep
 	}
@@ -122,10 +125,7 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 	defer func() { _ = lock.Release() }()
 	defer func() { _ = j.Finish() }()
 
-	resources := map[domain.ResourceID]manifest.Resource{}
-	for _, r := range m.Resources {
-		resources[r.ID] = r
-	}
+	resources := resources(m)
 	var cleanups []planner.Step
 	failed := false
 	for _, s := range plan.Steps {
@@ -133,7 +133,7 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 			cleanups = append(cleanups, s)
 			continue
 		}
-		if failed {
+		if failed || s.Phase == domain.PhasePreflight {
 			continue
 		}
 		err := restoreStep(ctx, reg, g, x.Dir, resources, s)
@@ -177,6 +177,41 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 		}
 	}
 	return rep
+}
+
+func resources(m *manifest.Manifest) map[domain.ResourceID]manifest.Resource {
+	out := map[domain.ResourceID]manifest.Resource{}
+	for _, r := range m.Resources {
+		out[r.ID] = r
+	}
+	return out
+}
+
+// preflight runs the checks adapters make before the target is written, and
+// reports whether the restore may go on.
+func preflight(ctx context.Context, reg *registry.Registry, g *domain.Graph, resources map[domain.ResourceID]manifest.Resource,
+	plan planner.Plan, rep *reporting.Report) bool {
+	ok := true
+	for _, s := range plan.Steps {
+		if s.Phase != domain.PhasePreflight {
+			continue
+		}
+		r, a, err := adapterFor(reg, g, s.Resource)
+		var issues []error
+		if err == nil {
+			issues, err = a.(contracts.RestoreChecker).CheckRestore(ctx, contracts.RestoreInput{
+				Resource: r, DecodeMetadata: resources[s.Resource].AdapterMetadata.Decode})
+		}
+		if err != nil {
+			issues = append(issues, err)
+		}
+		for _, issue := range issues {
+			before := len(rep.Errors) + len(rep.Blockers)
+			rep.Add(issue)
+			ok = ok && len(rep.Errors)+len(rep.Blockers) == before
+		}
+	}
+	return ok
 }
 
 // payloadCheck refuses adapters that write an older payload_version than

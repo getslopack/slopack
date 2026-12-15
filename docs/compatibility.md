@@ -133,6 +133,19 @@ Keys are checked against an allowlist; a key that is not listed is unsupported u
 
 **Allowed with changes in verify and restore:** `container_name` and published `ports`. They would collide with the original stack, so the verification configuration drops them.
 
+### Images
+
+A standard snapshot records the image of each service: the image its container ran, running or stopped, or else the image its name stands for on the machine. A snapshot with `--mode portable` also saves each image with `docker save`, so that a restore needs no registry; slopack never pulls or builds. See [archive-format.md](archive-format.md#docker-compose) for what is stored and how a restore puts images back.
+
+A standard snapshot warns (`compose.image_unpinned`) about an image that is not on the machine, or that was built or loaded there and is in no registry: a restore on another machine will miss it. A portable snapshot is blocked instead (`compose.image_missing`) if an image is not on the machine.
+
+Limits:
+
+- An image is restored only on an engine of its platform, such as `linux/arm64`; slopack does not emulate (`compose.image_platform`).
+- An image pinned by digest (`image: name@sha256:…`) must be pulled even from a portable snapshot: `docker load` does not give an image its digest name back.
+- A portable restore of named volumes still needs the helper image; Docker pulls it the first time, see [Helper image](#helper-image).
+- The tests use the classic image store of Docker Engine. With the containerd image store, an image ID is the digest of its manifest rather than of its configuration; this is not tested yet.
+
 ## Docker volumes
 
 Every named volume a service mounts, with the `local` driver and no driver options, is the resource `storage:<volume>` of `storage.docker-volume`, which depends on `runtime:main`. A volume that a declared `db.postgresql` service mounts is left out: the database resource captures its data. If other services mount that volume too, the files they keep in it are not captured (`compose.not_captured`). A volume of a PostgreSQL service with no declared resource is copied, with the warning `compose.database_volume`.

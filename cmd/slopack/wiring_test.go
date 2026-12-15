@@ -25,11 +25,11 @@ func TestSourceKeepsComposeFiles(t *testing.T) {
 	}
 	cfg := &config.Config{}
 	cfg.Source.Include = []string{"node_modules"}
-	if _, _, err := (wiring{}).Snapshot(dir, cfg); err != nil {
+	if _, _, err := (wiring{}).Snapshot(dir, cfg, false); err != nil {
 		t.Fatalf("include: %v", err)
 	}
 	cfg.Source.Exclude = []string{"*.yaml"}
-	_, _, err := (wiring{}).Snapshot(dir, cfg)
+	_, _, err := (wiring{}).Snapshot(dir, cfg, false)
 	var de *domain.Error
 	if !errors.As(err, &de) || de.Code != filesystem.CodeRequiredExcluded {
 		t.Errorf("excluded compose file: error = %v", err)
@@ -72,7 +72,7 @@ resources:
 		`"db":{"image":"postgres:17","volumes":[{"type":"volume","source":"pgdata","target":"/var/lib/postgresql/data"}]},` +
 		`"old":{"image":"postgres:9","volumes":[{"type":"volume","source":"olddata","target":"/var/lib/postgresql/data"}]}},` +
 		`"volumes":{"pgdata":{},"olddata":{}}}`)}
-	reg, _, err := w.Snapshot(dir, cfg)
+	reg, _, err := w.Snapshot(dir, cfg, false)
 	if err != nil {
 		t.Fatal(err)
 	}

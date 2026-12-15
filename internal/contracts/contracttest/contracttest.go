@@ -183,6 +183,12 @@ func cancellation(t *testing.T, c Case) {
 			return err
 		}
 	}
+	if rc, ok := a.(contracts.RestoreChecker); ok {
+		calls["CheckRestore"] = func() error {
+			_, err := rc.CheckRestore(ctx, contracts.RestoreInput{Resource: r, DecodeMetadata: noMetadata})
+			return err
+		}
+	}
 	if v, ok := a.(contracts.Verifier); ok {
 		calls["Verify"] = func() error {
 			_, err := v.Verify(ctx, contracts.VerifyInput{Resource: r, Exec: target(c)})

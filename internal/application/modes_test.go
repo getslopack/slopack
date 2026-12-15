@@ -193,11 +193,12 @@ func TestDiscoveryWarnings(t *testing.T) {
 	}
 }
 
-// composeConfig stands in for docker: every command prints the config.
+// composeConfig stands in for docker: docker compose config prints the
+// config, and other commands print nothing.
 type composeConfig string
 
 func (c composeConfig) Run(_ context.Context, cmd platform.Command) error {
-	if cmd.Stdout != nil {
+	if cmd.Stdout != nil && slices.Contains(cmd.Args, "config") {
 		_, _ = io.WriteString(cmd.Stdout, string(c))
 	}
 	return nil

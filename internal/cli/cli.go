@@ -31,8 +31,9 @@ const CodeUsage domain.Code = "input.usage"
 // Wiring builds adapters. It lives in cmd/slopack, the only package that
 // may import them.
 type Wiring interface {
-	// Snapshot returns the adapters for a project and the resources its config declares.
-	Snapshot(projectDir string, cfg *config.Config) (*registry.Registry, []domain.Resource, error)
+	// Snapshot returns the adapters for a project and the resources its
+	// config declares; saveImages puts the project's images into the snapshot.
+	Snapshot(projectDir string, cfg *config.Config, saveImages bool) (*registry.Registry, []domain.Resource, error)
 	// Restore returns the adapters for an archive's resources, restoring into target.
 	Restore(m *manifest.Manifest, target string) (*registry.Registry, error)
 }
@@ -47,7 +48,7 @@ type IO struct {
 
 const usage = `usage:
   slopack inspect [--project-dir DIR] [--json]
-  slopack snapshot --output FILE.slopack (--recipient R | --recipients-file FILE)... [--project-dir DIR] [--require-portable] [--dry-run] [--json]
+  slopack snapshot --output FILE.slopack (--recipient R | --recipients-file FILE)... [--project-dir DIR] [--mode standard|portable] [--require-portable] [--dry-run] [--json]
   slopack archive ...    same as snapshot
   slopack restore ARCHIVE --target DIR --identity FILE [--dry-run] [--approve PLAN_ID] [--json]
   slopack verify ARCHIVE --identity FILE [--level integrity] [--json]
@@ -136,6 +137,7 @@ func snapshot(ctx context.Context, args []string, w Wiring, version string) (*re
 	output := fs.String("output", "", "")
 	dryRun := fs.Bool("dry-run", false, "")
 	portable := fs.Bool("require-portable", false, "")
+	mode := fs.String("mode", "standard", "")
 	json := fs.Bool("json", false, "")
 	var recipients, recipientFiles list
 	fs.Var(&recipients, "recipient", "")
@@ -150,6 +152,8 @@ func snapshot(ctx context.Context, args []string, w Wiring, version string) (*re
 		return nil, *json, usageError("--output is required")
 	case filepath.Ext(*output) != ".slopack":
 		return nil, *json, usageError("--output must end in .slopack, so that the archive is never captured into itself")
+	case *mode != "standard" && *mode != "portable":
+		return nil, *json, usageError("--mode must be standard or portable, got %q", *mode)
 	}
 	var rs []age.Recipient
 	for _, r := range recipients {
@@ -170,7 +174,7 @@ func snapshot(ctx context.Context, args []string, w Wiring, version string) (*re
 		return nil, *json, usageError("pass --recipient or --recipients-file; --passphrase is not available yet")
 	}
 
-	p, err := load(*dir, w)
+	p, err := load(*dir, w, *mode == "portable")
 	if err != nil {
 		return nil, *json, err
 	}
@@ -193,7 +197,7 @@ func inspect(ctx context.Context, args []string, w Wiring) (*reporting.Report, b
 	case len(positional) > 0:
 		return nil, *json, usageError("inspect takes no arguments, got %q", positional)
 	}
-	p, err := load(*dir, w)
+	p, err := load(*dir, w, false)
 	if err != nil {
 		return nil, *json, err
 	}
@@ -240,7 +244,7 @@ func (p project) complete(fragment string) string {
 	return fmt.Sprintf("config_version: %d\nproject: %s\n%s", config.Version, name, fragment)
 }
 
-func load(dir string, w Wiring) (project, error) {
+func load(dir string, w Wiring, saveImages bool) (project, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return project{}, usageError("%v", err)
@@ -250,7 +254,7 @@ func load(dir string, w Wiring) (project, error) {
 		return project{}, err
 	}
 	p := project{dir: abs, name: filepath.Base(abs), unconfigured: cfg == nil}
-	reg, declared, err := w.Snapshot(abs, cfg)
+	reg, declared, err := w.Snapshot(abs, cfg, saveImages)
 	var de *domain.Error
 	if errors.As(err, &de) && p.unconfigured {
 		de.ConfigFragment = p.complete(de.ConfigFragment)

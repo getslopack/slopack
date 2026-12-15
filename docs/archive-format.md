@@ -176,6 +176,17 @@ Unstaged changes and untracked files are in the worktree that `source.filesystem
 
 A snapshot is blocked with `git.unsupported_state` if a restore could not reproduce the repository: see [error-codes.md](error-codes.md#git-source). A project inside another repository, or a machine without git, gets a snapshot of the files only, with a warning.
 
+## Docker Compose
+
+`runtime.compose` stores the effective configuration, `config.json`, the output of `docker compose config --format json`. It holds interpolated values and `env_file` contents, so it is marked sensitive. The adapter metadata records the compose files, relative to the project, and the image of each service:
+
+- `service`, and `ref`, the service's `image:`; a service that only builds its image has no `ref`, because Compose names that image after the project;
+- `id`, the image of the service's container, or else the image `ref` names on the machine; none if neither is there;
+- `digests`, the registry references Docker knows for the image, and `platform`, its `os/architecture`;
+- `artifact`, in a snapshot taken with `--mode portable`: `images/<hex>.tar`, the output of `docker save` for the image ID, where `<hex>` is the ID without `sha256:`. Services with the same image share one artifact. `docker save` by ID keeps no names.
+
+Payload version 1 recorded no images; its archives restore as before. Before the target is written, a restore checks every image: it must be for the platform of the Docker engine here, and present, or saved in the archive. A name that stands for another image here blocks a portable restore and only warns in a standard one. After `prepare_runtime`, and before any service starts, the restore loads the saved images that are not here and tags each image with the name the restored project looks it up by, `ref` or `<project>-<service>`. It never replaces a name, and never removes images, even after a failure.
+
 ## Docker volumes
 
 `storage.docker-volume` stores a named volume as one artifact, `volume.tar`: an uncompressed PAX tar inside the archive's own tar. The adapter metadata records the volume's key in the compose file, such as `uploads`; the Docker name is derived again at restore, from the restored project.

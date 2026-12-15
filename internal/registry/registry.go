@@ -22,6 +22,7 @@ const (
 // implements it. Phases not listed here are run by the core.
 var phaseContracts = map[domain.Phase]func(contracts.Adapter) bool{
 	domain.PhaseDiscover:       implements[contracts.Discoverer],
+	domain.PhasePreflight:      implements[contracts.RestoreChecker],
 	domain.PhasePlan:           implements[contracts.Planner],
 	domain.PhaseQuiesce:        implements[contracts.Quiescer],
 	domain.PhaseResume:         implements[contracts.Quiescer],

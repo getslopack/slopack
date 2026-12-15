@@ -322,6 +322,69 @@ func TestRestoreFailureStillCleansUp(t *testing.T) {
 	}
 }
 
+// checkedDB reports issues at the preflight of a restore.
+type checkedDB struct {
+	*fake.Database
+	issues []error
+}
+
+func (c checkedDB) Descriptor() contracts.AdapterDescriptor {
+	d := c.Database.Descriptor()
+	var phases []domain.Phase
+	for _, p := range domain.Phases() {
+		if d.Capabilities.SupportsPhase(p) || p == domain.PhasePreflight {
+			phases = append(phases, p)
+		}
+	}
+	caps, err := domain.NewCapabilities(phases, nil)
+	if err != nil {
+		panic(err)
+	}
+	d.Capabilities = caps
+	return d
+}
+
+func (c checkedDB) CheckRestore(ctx context.Context, in contracts.RestoreInput) ([]error, error) {
+	return c.issues, ctx.Err()
+}
+
+func TestRestorePreflight(t *testing.T) {
+	e := newEnv(t)
+	status(t, e.snapshot(false), reporting.StatusPassed)
+	missing := &domain.Error{Code: "compose.image_missing", Resource: "database:main", Message: "no image"}
+	differs := &domain.Error{Code: "compose.image_differs", Resource: "database:main", Message: "another image"}
+	for name, tc := range map[string]struct {
+		issues   []error
+		dryRun   bool
+		want     reporting.Status
+		codes    []domain.Code
+		warnings int
+	}{
+		"blocker, dry run": {[]error{missing}, true, reporting.StatusBlocked, []domain.Code{"compose.image_missing"}, 0},
+		"blocker":          {[]error{differs, missing}, false, reporting.StatusBlocked, []domain.Code{"compose.image_missing"}, 1},
+		"warning":          {[]error{differs}, false, reporting.StatusPassed, nil, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tg := newTarget()
+			dir := filepath.Join(t.TempDir(), "restored")
+			rep := e.restore(tg, dir, func(in *RestoreInput) {
+				in.DryRun = tc.dryRun
+				in.Interactive, in.Confirm = true, func(planner.Plan) bool { return true }
+				in.Adapters = func(*manifest.Manifest, string) (*registry.Registry, error) {
+					return register(t, checkedDB{tg.db, tc.issues}, tg.runtime), nil
+				}
+			})
+			status(t, rep, tc.want, tc.codes...)
+			if len(rep.Warnings) != tc.warnings {
+				t.Errorf("warnings = %+v", rep.Warnings)
+			}
+			if _, err := os.Lstat(dir); (err == nil) != (tc.want == reporting.StatusPassed) {
+				t.Errorf("target created = %v", err == nil)
+			}
+		})
+	}
+}
+
 func TestVerify(t *testing.T) {
 	e := newEnv(t)
 	status(t, e.snapshot(false), reporting.StatusPassed)
