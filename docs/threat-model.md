@@ -1,6 +1,6 @@
 # Threat model
 
-**Status:** draft. An honest list of what slopack protects against today and what it does not. Sandbox isolation for boot and application checks (L3 and L4) is still being evaluated; until that is done, this document promises none.
+**Status:** draft. An honest list of what slopack protects against today and what it does not.
 
 ## What slopack protects
 
@@ -14,10 +14,10 @@
 | Input | Trusted? | What slopack does with it |
 |---|---|---|
 | The project being snapshotted | Yes, by the user who runs slopack | Reads files and talks to its containers. |
-| An archive the user made, or got from someone they trust | Yes, after integrity checks | Can be restored. L3 and L4 can run in the supported Compose subset. |
-| Any other archive | No | Integrity (L1) and completeness (L2) checks only. Nothing from it is executed. |
-| `RESTORE.md`, `AGENTS.md`, and restored code and docs | No, even in a trusted archive | Treated as data. slopack never follows instructions in them, and the agent skill must say so. |
-| Images named by the project | As trusted as the project | Pulled only in operations that allow it. They are never built from archive contents automatically. |
+| An archive the user made, or got from someone they trust | Yes, after integrity checks | Can be restored. A restore runs the project's database services to load their dumps. |
+| Any other archive | No | Verify it only. Restoring it runs its database services, from images it may carry, so do it only in a disposable VM. |
+| `RESTORE.md`, `AGENTS.md`, and restored code and docs | No, even in a trusted archive | Treated as data. slopack never follows instructions in them. |
+| Images named by the project | As trusted as the project | slopack never pulls or builds them. A restore loads the images the archive carries and runs only the database services from them. |
 
 A successful decryption makes an archive authentic to the key holder, not safe. Every reader check runs on every archive.
 
@@ -45,9 +45,9 @@ The limits are listed in [archive-format.md](archive-format.md). A damaged or tr
 
 ### Malicious code or images in a restored project
 
-A trusted project can still contain hostile dependencies. For L3 and L4, slopack is meant to run services in a fresh Compose project with its own volumes and networks, limited CPU, memory, processes, and time, and no published ports. It is also meant to refuse unsafe Compose settings: privileged mode, host namespaces, devices, the Docker socket, and host mounts outside staging. The supported Compose subset is listed in [compatibility.md](compatibility.md).
+A trusted project can still contain hostile dependencies. slopack does not start a restored application. A restore starts only the database services it loads dumps into, in a new Compose project, with the settings of the compose file, and stops them when it is done. The snapshot warns about settings that give a service power over the host, such as privileged mode, host namespaces, devices, or the Docker socket (`compose.unsafe`); see [compatibility.md](compatibility.md#supported-subset).
 
-Docker containers are not a VM. slopack does not claim protection against container escape, and blocking outbound network access is not proven on any backend yet. Until it is, L3 and L4 are blocked wherever isolation cannot be verified. For archives you do not trust, use a disposable VM with a firewall that blocks outbound traffic.
+Docker containers are not a VM, and slopack does not isolate the services it starts from the network or the host beyond what the compose file says. For archives you do not trust, restore in a disposable VM with a firewall that blocks outbound traffic.
 
 ### Other local users
 
@@ -68,7 +68,7 @@ Redacting arbitrary text is best effort: a secret slopack does not know about ca
 
 ## Docker privileges
 
-Access to the Docker daemon is close to root access on the host, especially with rootful Docker. slopack never adds users to the `docker` group, never runs `sudo`, and works only with a local Docker context. Before any change, it checks which context is in use.
+Access to the Docker daemon is close to root access on the host, especially with rootful Docker. slopack never adds users to the `docker` group and never runs `sudo`. It uses the Docker context the environment selects, through `DOCKER_HOST` or `DOCKER_CONTEXT`, as the `docker` CLI does; it is tested only with a local engine.
 
 Cleanup removes only resources that slopack created, as recorded in its journal and labels. slopack never prunes and never deletes by pattern.
 
@@ -76,12 +76,12 @@ Volumes are copied by a container of the helper image, which sees only the volum
 
 ## Side effects of a restored application
 
-An application that starts can still send email, charge cards, or call webhooks. slopack does not start the application unless `--start` is given or a check needs it, and it never switches production traffic. An application that cannot start safely without external effects does not pass L3 or L4. Do not run L3 or L4 on a production host.
+An application that starts can still send email, charge cards, or call webhooks. slopack never starts the application: a restore starts only the database services, to load their dumps. When you start the restored project yourself, it uses the secrets the archive holds, so check `.env` first if the copy must not reach production services.
 
 ## Platform limits
 
-- **macOS (Docker Desktop).** Containers run in a VM, and its networking differs from a Linux engine: host access goes through `host.docker.internal`. Isolation results from Linux do not carry over.
+- **macOS (Docker Desktop).** Containers run in a VM, and its networking differs from a Linux engine: host access goes through `host.docker.internal`.
 - **Linux.** Rootful and rootless Docker differ in what a container escape would give an attacker.
 - **Both.** Deleting a file on an SSD or a copy-on-write filesystem does not erase it. slopack removes plaintext staging, but cannot guarantee it is unrecoverable; keep staging on an encrypted disk.
 - **Windows.** Private files are protected by access lists, as above. Windows keeps no permission bits, so a snapshot taken there records derived ones, and secret files as 0600. Running Compose and PostgreSQL through Docker Desktop on Windows is not verified yet.
-- **Out of scope.** Remote Docker contexts.
+- **Out of scope.** Remote Docker engines.

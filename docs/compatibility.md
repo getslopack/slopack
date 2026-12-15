@@ -130,7 +130,7 @@ Keys are checked against an allowlist; a key that is not listed is unsupported u
 
 **Undeclared database** (`compose.undeclared_database`): a service that runs the PostgreSQL server of the `postgres` or `postgis/postgis` image, from any registry and at any tag, with no `db.postgresql` resource for it. The server runs if the service overrides no `entrypoint` and has no `command`, or a `command` that starts with `postgres` or with a flag. A service of that image that runs `psql` or a shell is a client and is not reported. Its data is not in the archive, so it is a manual action with the resource to add to `.slopack.yaml`, and the snapshot is partial.
 
-**Unsafe to run** (`compose.unsafe`): the snapshot keeps these, but a sandboxed verify (L3, L4) will refuse to start the service, so the snapshot gets a warning:
+**Unsafe to run** (`compose.unsafe`): settings that give a service power over the host. The snapshot keeps them and warns, so you know what a restored copy will be allowed to do:
 
 - `privileged`, `cap_add`, `security_opt` other than `no-new-privileges`, `devices`, `device_cgroup_rules`, `gpus`, device reservations under `deploy.resources`;
 - `network_mode`, `pid`, `ipc`, `uts`, `cgroup` or `userns_mode` set to `host`, or to `container:…`; `volumes_from: container:…`; `external_links`;
@@ -139,7 +139,7 @@ Keys are checked against an allowlist; a key that is not listed is unsupported u
 
 **Unsupported** (`compose.unsupported_key`): any other key blocks the snapshot, for example `sysctls`, `cgroup_parent`, `label_file`, or `mac_address`, as do volume mounts of other types. The blocker lists up to 10 of them.
 
-**Allowed with changes in verify and restore:** `container_name` and published `ports`. They would collide with the original stack, so the verification configuration drops them.
+**Kept as they are:** `container_name` and published `ports`. A restore starts the database services with them, so it fails if the original project runs on the same machine with the same names or ports; stop the original first.
 
 ### Images
 

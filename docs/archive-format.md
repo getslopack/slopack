@@ -120,7 +120,7 @@ RESTORE.md states the mode. Older archives have no `consistency`; they were live
 
 ### Environment, engines, bindings, and secrets
 
-Since `format_version` 2, the manifest records what any adapter, such as a future restore target, can read without knowing the adapter that captured it. All of it is optional, and none of it holds secrets.
+Since `format_version` 2, the manifest records what can be read without knowing the adapter that captured it. All of it is optional, and none of it holds secrets.
 
 - A runtime's `environment`: the `toolchains` and `package_managers` it needs, with versions and the project files that pin them; its container `images`, with digests and whether the archive holds them; and `dependencies`, `lockfile` if a restore fetches them from their registries, `offline` if the archive holds them.
 - A database's or storage's `engine`: the `name` and `version` of the server, such as `postgresql` `17.2`.
@@ -155,7 +155,7 @@ secrets:
     class: external
 ```
 
-`runtime.compose` records its images and `db.postgresql` its engine. Nothing records bindings or secrets yet.
+`runtime.compose` records its images and `db.postgresql` its engine. The current binary writes no `bindings` or `secrets`; a reader validates them when present.
 
 ### Writing
 

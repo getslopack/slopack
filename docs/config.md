@@ -26,15 +26,15 @@ The file must be one YAML document of at most 1 MiB. Unknown fields, duplicate k
 | `source.include` | no | Patterns brought back after the default exclusions; see [archive-format.md](archive-format.md#file-trees). |
 | `source.exclude` | no | Patterns dropped on top of the default exclusions. They win over `source.include`. |
 | `secrets.files` | no | Secret files to capture. |
-| `checks[]` | no | HTTP checks for verify level L4: `type: http`, `service`, `port` (1–65535), `path` (starts with `/`), `expected_status` (100–599). All are required. |
-| `external_dependencies[]` | no | Services slopack cannot back up: `id` (`external:<name>`), `kind: external`, `required`, `restore: manual`. |
+| `checks[]` | no | HTTP checks of the application: `type: http`, `service`, `port` (1–65535), `path` (starts with `/`), `expected_status` (100–599). All are required. Validated, but no command runs them. |
+| `external_dependencies[]` | no | Services slopack cannot back up: `id` (`external:<name>`), `kind: external`, `required`, `restore: manual`. Validated, but not used. |
 | `platforms` | no | The only systems the project can be restored on: `darwin`, `linux`, `windows`. Leave it out for any system. |
 
 Paths in `source` and `secrets` are relative to the project root and cannot leave it.
 
 `platforms` is for a project that works on some systems only, for example one that runs Windows containers. The archive records it as `restore_platforms` with the reason `snapshot.declared_platform`, and restore on another system stops before it writes anything; see [archive-format.md](archive-format.md#restore-platforms). The list must include the system the snapshot is taken on, or the snapshot fails with `snapshot.platform_excluded`.
 
-The current binary supports `runtime.adapter: runtime.compose` with `runtime.config.files`, and `db.postgresql` resources, one for each PostgreSQL service. `checks` and `external_dependencies` are parsed but not used yet.
+The current binary supports `runtime.adapter: runtime.compose` with `runtime.config.files`, and `db.postgresql` resources, one for each PostgreSQL service.
 
 A `db.postgresql` resource captures every database of its server except the system ones, `postgres`, `template0` and `template1`, together with the roles. Its `config`:
 
@@ -67,15 +67,4 @@ resources:
         app_ro: APP_RO_PASSWORD
 secrets:
   files: [.env]
-checks:
-  - type: http
-    service: web
-    port: 3000
-    path: /health
-    expected_status: 200
-external_dependencies:
-  - id: external:stripe
-    kind: external
-    required: true
-    restore: manual
 ```

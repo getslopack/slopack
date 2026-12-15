@@ -19,7 +19,7 @@ For a Docker Compose project:
 - `inspect` to see what a snapshot would take before taking it, `verify` to check an archive, and `restore` into a fresh directory;
 - `--consistency quiesced`, which pauses your app's services for the few seconds the snapshot takes, so the database, volumes, and files all match.
 
-Not yet: passphrases, starting the restored app for you, and checking that the restored app actually boots. They are on the way.
+What it does not do: encrypt with a passphrase instead of a key, start the restored app for you, or boot the restored app to prove it works. `verify` checks that the archive is whole and decrypts; starting the app is up to you.
 
 ## Install
 
@@ -90,6 +90,8 @@ cd ../app-restored && docker compose up --detach
 ## Good to know
 
 - The restored Compose project is named after the target directory, unless the compose file sets `name:`. slopack will not reuse a name Docker already knows, so give the copy a different directory name than the original.
+- A restore starts the database services to load their dumps, with the ports and `container_name` of the compose file. If the original project is running on the same machine and publishes the same ports, stop it first.
+- An archive that can be restored only on some systems, because of `platforms` in the config or file names another system cannot hold, says so in the snapshot report and in `RESTORE.md`. Add `--require-portable` to make that an error instead.
 - slopack keeps a lock and a small journal in `.slopack/` inside the project and never packs it. Add `.slopack/` to your `.gitignore`.
 - Most projects need no config at all. When one does, it goes in `.slopack.yaml`; see [docs/config.md](docs/config.md).
 - Every command prints a report, or JSON with `--json`, and exits with 0 (all good), 1 (failed), 2 (bad input), 3 (blocked, nothing changed), or 4 (done, but something needs your attention). The codes are in [docs/error-codes.md](docs/error-codes.md).

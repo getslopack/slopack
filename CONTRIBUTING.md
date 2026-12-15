@@ -26,7 +26,7 @@ golangci-lint run
 
 The CI workflow runs on `pull_request`, not `pull_request_target`. A pull request from a fork gets a read-only token and no repository secrets. The current checks do not need secrets.
 
-Signing, notarization, and pushes to a container registry will run only on tag pushes from the main repository. They will not run on fork pull requests.
+Signing, notarization, and pushes to the container registry run only in the main repository: releases on tag pushes, the helper image on pushes to `main` or when started by hand. They never run on fork pull requests.
 
 ## Security
 
