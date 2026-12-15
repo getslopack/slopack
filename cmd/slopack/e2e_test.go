@@ -862,9 +862,9 @@ func sshKey(t *testing.T) (key, signers string) {
 
 // TestRecipeEndToEnd snapshots the stack fixtures, which run without
 // Docker, and verifies them with their application checks: from the
-// registries, and with --offline from the archive alone, with a home whose
-// registries cannot be reached and whose package caches are empty. It
-// needs mise, sqlite3, and the network.
+// registries, and with --offline from the archive alone, behind a proxy
+// that answers nothing and with a home whose package caches are empty. It
+// needs mise, sqlite3, Poetry through mise, and the network.
 func TestRecipeEndToEnd(t *testing.T) {
 	if os.Getenv("SLOPACK_RECIPE_TESTS") != "1" {
 		t.Skip("set SLOPACK_RECIPE_TESTS=1 to run with mise and the network")
@@ -894,6 +894,16 @@ func TestRecipeEndToEnd(t *testing.T) {
 	// offline is a home with the tools mise installed, and nothing else.
 	offline := func(t *testing.T) string {
 		h := t.TempDir()
+		// virtualenv leaves read-only files in its cache, which TempDir
+		// cannot remove.
+		t.Cleanup(func() {
+			_ = filepath.WalkDir(h, func(p string, d fs.DirEntry, err error) error {
+				if err == nil && d.Type()&fs.ModeSymlink == 0 {
+					_ = os.Chmod(p, 0o700)
+				}
+				return nil
+			})
+		})
 		for name, content := range map[string]string{
 			".npmrc":             "registry=http://127.0.0.1:9/\n",
 			".config/uv/uv.toml": "[[index]]\nurl = \"http://127.0.0.1:9/simple\"\ndefault = true\n",
@@ -910,10 +920,26 @@ func TestRecipeEndToEnd(t *testing.T) {
 		if err := os.Symlink(filepath.Join(home, ".local", "share", "mise"), filepath.Join(h, ".local", "share", "mise")); err != nil {
 			t.Fatal(err)
 		}
+		// mise looks in its cache, such as pyenv's build definitions for
+		// Python, even for tools it has installed.
+		cache, err := os.UserCacheDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rel, err := filepath.Rel(home, filepath.Join(cache, "mise"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(h, rel)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(home, rel), filepath.Join(h, rel)); err != nil {
+			t.Fatal(err)
+		}
 		return h
 	}
 
-	for _, name := range []string{"next-sqlite", "fastapi-sqlite"} {
+	for _, name := range []string{"next-sqlite", "express-yarn-sqlite", "express-yarn1-sqlite", "fastapi-sqlite", "fastapi-poetry-sqlite"} {
 		t.Run(name, func(t *testing.T) {
 			src := unique(t, "slopack-"+name+"-")
 			copyFixture(t, "../../tests/fixtures/"+name, src)
@@ -948,11 +974,21 @@ func TestRecipeEndToEnd(t *testing.T) {
 					}
 				}
 
+				// Poetry reads no registry from the home, so a proxy that
+				// answers nothing keeps every package manager off the network.
+				proxies := map[string]string{}
 				if mode == "offline" {
 					t.Setenv("HOME", offline(t))
+					for _, p := range []string{"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"} {
+						proxies[p] = os.Getenv(p)
+						t.Setenv(p, "http://127.0.0.1:9")
+					}
 				}
 				v := approved("verify", archivePath, "--identity", identity, "--level", "application")
 				t.Setenv("HOME", home)
+				for p, old := range proxies {
+					t.Setenv(p, old)
+				}
 				if v.exit != reporting.ExitOK || v.report.AchievedLevel != "application" {
 					t.Fatalf("%s verify exit %d: %s", mode, v.exit, v.raw)
 				}

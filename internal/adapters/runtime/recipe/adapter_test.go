@@ -318,13 +318,47 @@ func TestCaptureNode(t *testing.T) {
 		t.Errorf("warnings %v, ran %v", res.Warnings, r.ran)
 	}
 
+	// Yarn 1 has other flags and its cache only during the install; later
+	// releases keep reading theirs, in the project.
+	for version, want := range map[string]struct{ install, cache string }{
+		"1.22.22": {"YARN_ENABLE_NETWORK= yarn install --frozen-lockfile --non-interactive --offline --cache-folder ${cache}", ""},
+		"4.19.0":  {"YARN_ENABLE_NETWORK=false yarn install --immutable", ".yarn/cache"},
+	} {
+		yarn := project(t, map[string]string{"package.json": `{"packageManager": "yarn@` + version + `"}`, "yarn.lock": "", ".nvmrc": "20.11.1"})
+		a, _ = New(Options{ProjectDir: yarn, Runner: r, Library: library(t, "", ""), Detect: true, Offline: true})
+		_, _, m := capture(t, a, MainID)
+		if len(m.Install) != 1 || "YARN_ENABLE_NETWORK="+m.Install[0].Env["YARN_ENABLE_NETWORK"]+" "+strings.Join(m.Install[0].Run, " ") != want.install || m.Cache != want.cache {
+			t.Errorf("yarn %s: install %+v, cache %q", version, m.Install, m.Cache)
+		}
+	}
+
 	// Offline with a package manager the recipe cannot fetch for.
-	yarn := project(t, map[string]string{"package.json": "{}", "yarn.lock": "", ".nvmrc": "20.11.1"})
-	a, _ = New(Options{ProjectDir: yarn, Runner: r, Library: library(t, "", ""), Detect: true, Offline: true})
+	tiny := project(t, map[string]string{"tiny.yaml": "recipe_version: 1\nid: tiny\nname: Tiny\nrevision: 1\n" +
+		"detect: {all_of: [tiny.lock]}\npackage_managers:\n  - {name: tiny, lockfile: tiny.lock, default: true, install: [{run: [tiny, install]}]}\n"})
+	a, _ = New(Options{ProjectDir: project(t, map[string]string{"tiny.lock": ""}), Runner: r, Library: library(t, "", tiny), Detect: true, Offline: true})
 	_, err := a.Capture(context.Background(), contracts.CaptureInput{Resource: domain.Resource{ID: MainID}}, memory{})
 	var de *domain.Error
 	if !errors.As(err, &de) || de.Code != CodeOfflineUnsupported {
-		t.Errorf("offline yarn: %v", err)
+		t.Errorf("offline tiny: %v", err)
+	}
+}
+
+func TestCopyInputs(t *testing.T) {
+	dir := project(t, map[string]string{"package.json": "{}", ".yarn/releases/yarn-4.19.0.cjs": "yarn", ".yarn/cache/x.zip": "zip"})
+	scratch := t.TempDir()
+	if err := copyInputs(dir, scratch, []string{"package.json", ".yarn/releases", ".yarnrc.yml"}); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"package.json": "{}", ".yarn/releases/yarn-4.19.0.cjs": "yarn"} {
+		if b, err := os.ReadFile(filepath.Join(scratch, filepath.FromSlash(name))); err != nil || string(b) != want {
+			t.Errorf("%s: %q, %v", name, b, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(scratch, ".yarn", "cache")); err == nil {
+		t.Error("copied a directory that is not an input")
+	}
+	if err := copyInputs(dir, scratch, []string{"../x"}); err == nil {
+		t.Error("copied a path outside the project")
 	}
 }
 
@@ -412,21 +446,54 @@ func TestRestore(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(target, ".slopack", "dependencies", "runtime-main", "_cacache", "index")); err != nil || string(b) != "x" {
 		t.Errorf("cache: %q, %v", b, err)
 	}
+	real, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		t.Fatal(err)
+	}
 	wantRan := []string{
 		"MISE_YES=1 mise install node@20.11.1",
-		"MISE_YES=1 mise exec node@20.11.1 -- npm ci --offline --cache " + filepath.Join(target, ".slopack", "dependencies", "runtime-main"),
+		"MISE_YES=1 mise exec node@20.11.1 -- npm ci --offline --cache " + filepath.Join(real, ".slopack", "dependencies", "runtime-main"),
 		"NODE_ENV=production MISE_YES=1 mise exec node@20.11.1 -- npm run build",
 	}
 	if len(r.ran) != 3 || r.ran[0] != wantRan[0] || r.ran[1] != wantRan[1] || !strings.HasSuffix(r.ran[2], "mise exec node@20.11.1 -- npm run build") {
 		t.Errorf("ran %q\nwant %q", r.ran, wantRan)
 	}
 
+	// A cache in the project keeps the files it already holds.
+	meta.Cache = ".yarn/cache"
+	web := filepath.Join(target, "web")
+	write(t, web, map[string]string{".yarn/cache/a.zip": "old"})
+	deps.Reset()
+	if err := writeCache(context.Background(), project(t, map[string]string{"a.zip": "new", "b.zip": "b"}), &deps); err != nil {
+		t.Fatal(err)
+	}
+	r.ran = nil
+	a, err = ForRestore(RestoreOptions{Dir: target, State: filepath.Join(target, ".slopack"), Runner: r,
+		Metadata: map[domain.ResourceID]func(any) error{MainID: decode}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Restore(context.Background(), in, memory{dependenciesArtifact: &deps}); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"a.zip": "old", "b.zip": "b"} {
+		if b, err := os.ReadFile(filepath.Join(web, ".yarn", "cache", name)); err != nil || string(b) != want {
+			t.Errorf("%s: %q, %v", name, b, err)
+		}
+	}
+	if want := "--cache " + filepath.Join(real, "web", ".yarn", "cache"); len(r.ran) != 3 || !strings.HasSuffix(r.ran[1], want) {
+		t.Errorf("ran %q, want %s", r.ran, want)
+	}
+	meta.Cache = ""
+
 	for name, bad := range map[string]func(*metadata){
-		"tool":       func(m *metadata) { m.Tools = []string{"node"} },
-		"dir":        func(m *metadata) { m.Dir = "../x" },
-		"no command": func(m *metadata) { m.Build = []command{{}} },
-		"variable":   func(m *metadata) { m.Build = []command{{Run: []string{"${pm}"}}} },
-		"no health":  func(m *metadata) { m.Health = nil },
+		"tool":          func(m *metadata) { m.Tools = []string{"node"} },
+		"dir":           func(m *metadata) { m.Dir = "../x" },
+		"no command":    func(m *metadata) { m.Build = []command{{}} },
+		"variable":      func(m *metadata) { m.Build = []command{{Run: []string{"${pm}"}}} },
+		"no health":     func(m *metadata) { m.Health = nil },
+		"cache outside": func(m *metadata) { m.Cache = "../x" },
+		"cache online":  func(m *metadata) { m.Offline, m.Cache = false, ".yarn/cache" },
 	} {
 		m := meta
 		bad(&m)

@@ -7,10 +7,11 @@ All notable changes to slopack are listed here. Versions follow [Semantic Versio
 ### Added
 
 - Projects without Docker: `runtime.recipe` recognizes a Node.js (npm, pnpm, yarn), Python (uv, poetry, pip), Go, or Ruby application, or a static site, by a recipe, records its toolchains and package manager with their versions and the commands it installs, builds, and starts with, and keeps the recipe in the archive. A restore installs the toolchains with mise and runs those commands; `--start` starts the application in the background and waits for its health check. Your own recipes go in `~/.config/slopack/recipes/` or `.slopack/recipes/`. A project without a compose file gets a recipe runtime without config.
-- `snapshot --offline` puts the dependencies of npm, pnpm, uv, Go, and Bundler projects into the archive, and a restore installs them without the registry.
+- `snapshot --offline` puts the dependencies of npm, pnpm, Yarn, uv, Poetry, Go, and Bundler projects into the archive, and a restore installs them without the registry. Poetry then puts the virtual environment into the project, as `.venv`, and Yarn 2 and later, whose Plug'n'Play reads the packages from the cache, the cache, as `.yarn/cache`. Yarn 1, which has other flags, gets its own commands.
 - `db.sqlite` copies an SQLite database with the online backup while the application writes, and checks the copy. Undeclared database files in the project are reported with `sqlite.undeclared`.
 - `verify --level boot` and `application` run recipe projects on this machine, in a temporary directory, and say so with `recipe.not_isolated`: there is no sandbox for them yet.
 - Restore and verify plans list every command they will run, and the plan ID covers them.
+- Commands slopack runs inherit `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, and `NO_PROXY`, in upper or lower case, so package managers and mise work behind a proxy.
 
 - `snapshot --passphrase` encrypts the archive to a passphrase instead of age keys, and `verify --passphrase` and `restore --passphrase` open it. The passphrase is asked twice on the terminal, without echo, and never read from arguments, the environment, or a pipe.
 - `runtime.config.quiesce.keep` lists the services a quiesced snapshot leaves running; they are reported as possible writers.

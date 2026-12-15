@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/getslopack/slopack/internal/contracts"
@@ -35,6 +36,9 @@ type metadata struct {
 	// Static is the directory of a static site's files.
 	Static  string `yaml:"static,omitempty"`
 	Offline bool   `yaml:"offline,omitempty"`
+	// Cache is the directory of the project the dependencies go into, or
+	// else one of slopack's.
+	Cache string `yaml:"cache,omitempty"`
 }
 
 type command struct {
@@ -57,6 +61,8 @@ func (m *metadata) validate() error {
 		return fmt.Errorf("dir %q is not a directory of the project", m.Dir)
 	case m.Static != "" && m.Static != "." && !projectFile(m.Static):
 		return fmt.Errorf("static %q is not a directory of the project", m.Static)
+	case m.Cache != "" && (!m.Offline || !projectFile(m.Cache)):
+		return fmt.Errorf("cache %q is not a directory of the project", m.Cache)
 	}
 	for _, t := range m.Tools {
 		name, version, ok := strings.Cut(t, "@")
@@ -180,19 +186,24 @@ func (a *Adapter) Capture(ctx context.Context, in contracts.CaptureInput, out co
 		}
 		env.PackageManagers = append(env.PackageManagers, domain.PackageManager{Name: pm.Name, Version: version, Lockfile: lock})
 
-		install := pm.Install
-		if a.opt.Offline {
-			if pm.Offline == nil {
-				return res, &domain.Error{Code: CodeOfflineUnsupported, Resource: r.ID, Message: fmt.Sprintf(
-					"recipe %s cannot put the dependencies of %s into the archive; take the snapshot without --offline", r.recipe.ID, pm.Name)}
+		install, offline := pm.Install, pm.Offline
+		if b := pm.Before; b != nil {
+			if major, err := strconv.Atoi(strings.SplitN(version, ".", 2)[0]); err == nil && major < b.Version {
+				install, offline = b.Install, b.Offline
 			}
-			install = pm.Offline.Install
-			if err := a.fetch(ctx, *r, pm.Offline, vars, meta.Tools, out); err != nil {
+		}
+		if a.opt.Offline {
+			if offline == nil {
+				return res, &domain.Error{Code: CodeOfflineUnsupported, Resource: r.ID, Message: fmt.Sprintf(
+					"recipe %s cannot put the dependencies of %s %s into the archive; take the snapshot without --offline", r.recipe.ID, pm.Name, version)}
+			}
+			install = offline.Install
+			if err := a.fetch(ctx, *r, offline, vars, meta.Tools, out); err != nil {
 				return res, err
 			}
-			meta.Offline = true
+			meta.Offline, meta.Cache = true, offline.Cache
 			env.Dependencies = domain.DependenciesOffline
-			if pm.Offline.PlatformBound {
+			if offline.PlatformBound {
 				res.Platforms = append(res.Platforms, domain.PlatformLimit{OS: []string{runtime.GOOS}, Code: CodePlatformBound, Message: fmt.Sprintf(
 					"the dependencies of %s in the archive were fetched for %s/%s and may hold native code", r.ID, runtime.GOOS, runtime.GOARCH)})
 			}
@@ -312,21 +323,8 @@ func (a *Adapter) fetch(ctx context.Context, r resolved, o *Offline, vars map[st
 		return err
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
-	for _, name := range o.Inputs {
-		data, err := readInput(r.dir, name)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		dst := filepath.Join(scratch, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-			return err
-		}
-		if err := os.WriteFile(dst, data, 0o600); err != nil {
-			return err
-		}
+	if err := copyInputs(r.dir, scratch, o.Inputs); err != nil {
+		return err
 	}
 	cache := filepath.Join(scratch, "cache")
 	if err := os.Mkdir(cache, 0o700); err != nil {
@@ -363,13 +361,33 @@ func (a *Adapter) fetch(ctx context.Context, r resolved, o *Offline, vars map[st
 	return w.Close()
 }
 
-// readInput reads an offline input of the runtime, which may be large, such
-// as a lock file.
-func readInput(dir, name string) ([]byte, error) {
+// copyInputs copies the offline inputs that exist from dir to scratch: a
+// file, or the regular files of a directory, such as Yarn's releases.
+func copyInputs(dir, scratch string, inputs []string) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() { _ = root.Close() }()
-	return root.ReadFile(filepath.FromSlash(name))
+	project := root.FS()
+	for _, input := range inputs {
+		err := fs.WalkDir(project, input, func(name string, d fs.DirEntry, err error) error {
+			if err != nil || !d.Type().IsRegular() {
+				return err
+			}
+			data, err := fs.ReadFile(project, name)
+			if err != nil {
+				return err
+			}
+			dst := filepath.Join(scratch, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+				return err
+			}
+			return os.WriteFile(dst, data, 0o600)
+		})
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }

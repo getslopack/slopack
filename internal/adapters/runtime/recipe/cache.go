@@ -120,6 +120,11 @@ func extractCache(ctx context.Context, dir string, r io.Reader) error {
 			}
 		case tar.TypeReg:
 			f, err := root.OpenFile(native, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+			// A cache in the project may already hold files, as Yarn's does
+			// with zero-installs; its names are their checksums.
+			if errors.Is(err, fs.ErrExist) {
+				continue
+			}
 			if err != nil {
 				return err
 			}

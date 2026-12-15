@@ -34,6 +34,31 @@ package_managers:
     version: {file: package.json, format: json, key: packageManager, prefix: "yarn@"}
     install:
       - run: [yarn, install, --immutable]
+    # Yarn 2 and later have no offline flag but read no network with
+    # enableNetwork off. Plug'n'Play keeps reading the packages from the
+    # cache after the install, so it goes where Yarn keeps a project's own,
+    # as zero-installs do.
+    offline:
+      inputs: [package.json, yarn.lock, .yarnrc.yml, .yarn/releases, .yarn/plugins, .yarn/patches]
+      fetch:
+        - run: [yarn, install, --immutable, --mode=skip-build]
+          env: {YARN_CACHE_FOLDER: "${cache}", YARN_ENABLE_GLOBAL_CACHE: "false"}
+      cache: .yarn/cache
+      install:
+        - run: [yarn, install, --immutable]
+          env: {YARN_CACHE_FOLDER: "${cache}", YARN_ENABLE_GLOBAL_CACHE: "false", YARN_ENABLE_NETWORK: "false"}
+      platform_bound: true
+    before:
+      version: 2
+      install:
+        - run: [yarn, install, --frozen-lockfile, --non-interactive]
+      offline:
+        inputs: [package.json, yarn.lock, .yarnrc]
+        fetch:
+          - run: [yarn, install, --frozen-lockfile, --non-interactive, --ignore-scripts, --cache-folder, "${cache}"]
+        install:
+          - run: [yarn, install, --frozen-lockfile, --non-interactive, --offline, --cache-folder, "${cache}"]
+        platform_bound: true
   - name: npm
     tool: node
     lockfile: package-lock.json

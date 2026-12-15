@@ -47,11 +47,11 @@ func TestCheckArgs(t *testing.T) {
 
 func TestChildEnvDropsEverythingNotAllowed(t *testing.T) {
 	parent := []string{
-		"PATH=/usr/bin", "HOME=/home/u", "DOCKER_HOST=unix:///run/docker.sock",
+		"PATH=/usr/bin", "HOME=/home/u", "DOCKER_HOST=unix:///run/docker.sock", "https_proxy=http://proxy:3128",
 		"SLOPACK_PASSPHRASE=x", "AGE_IDENTITY=AGE-SECRET-KEY-1", "AWS_SECRET_ACCESS_KEY=y", "COMPOSE_FILE=other.yaml",
 	}
 	got := ChildEnv(parent, map[string]string{"PGPASSWORD": "pw", "PATH": "/opt/bin"})
-	want := []string{"DOCKER_HOST=unix:///run/docker.sock", "HOME=/home/u", "PATH=/opt/bin", "PGPASSWORD=pw"}
+	want := []string{"DOCKER_HOST=unix:///run/docker.sock", "HOME=/home/u", "PATH=/opt/bin", "PGPASSWORD=pw", "https_proxy=http://proxy:3128"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("env = %v, want %v", got, want)
 	}

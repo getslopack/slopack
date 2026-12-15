@@ -34,6 +34,18 @@ package_managers:
     lockfile: poetry.lock
     install:
       - run: [poetry, install, --no-root, --no-interaction]
+    # Poetry has no offline flag, but installs from its artifact cache
+    # without asking the index. The virtual environment goes into the
+    # project, or else Poetry would create it inside the cache.
+    offline:
+      inputs: [pyproject.toml, poetry.lock, poetry.toml]
+      fetch:
+        - run: [poetry, install, --no-root, --no-interaction]
+          env: {POETRY_CACHE_DIR: "${cache}", POETRY_VIRTUALENVS_IN_PROJECT: "true"}
+      install:
+        - run: [poetry, install, --no-root, --no-interaction]
+          env: {POETRY_CACHE_DIR: "${cache}", POETRY_VIRTUALENVS_IN_PROJECT: "true"}
+      platform_bound: true
   # Plain pip projects are installed through uv, which creates the virtual
   # environment the same way on every system.
   - name: pip

@@ -80,13 +80,30 @@ type PackageManager struct {
 	Version  *Value    `yaml:"version"`
 	Install  []Command `yaml:"install"`
 	Offline  *Offline  `yaml:"offline"`
+	// Before replaces Install and Offline for older releases, such as
+	// Yarn 1, which has other flags and another cache.
+	Before *Before `yaml:"before"`
+}
+
+// Before applies to the releases whose major version is below Version. An
+// unknown release is taken to be newer.
+type Before struct {
+	Version int       `yaml:"version"`
+	Install []Command `yaml:"install"`
+	Offline *Offline  `yaml:"offline"`
 }
 
 // Offline fetches the dependencies at snapshot, in a scratch directory that
-// holds copies of Inputs, and installs them at restore.
+// holds copies of Inputs, files or directories, and installs them at
+// restore.
 type Offline struct {
-	Inputs        []string  `yaml:"inputs"`
-	Fetch         []Command `yaml:"fetch"`
+	Inputs []string  `yaml:"inputs"`
+	Fetch  []Command `yaml:"fetch"`
+	// Cache is the directory of the project a restore puts the
+	// dependencies into, for package managers that keep reading them after
+	// the install, as Yarn's Plug'n'Play does; a directory of slopack's if
+	// empty.
+	Cache         string    `yaml:"cache"`
 	Install       []Command `yaml:"install"`
 	PlatformBound bool      `yaml:"platform_bound"`
 }
@@ -241,24 +258,42 @@ func (r *Recipe) validatePackageManagers(vars map[string]bool) error {
 				return invalid("%s: package manager %s: version: %v", r.ID, p.Name, err)
 			}
 		}
-		if err := commands(p.Install, vars); err != nil {
-			return invalid("%s: package manager %s: install: %v", r.ID, p.Name, err)
+		if err := validateInstall(p.Install, p.Offline, vars); err != nil {
+			return invalid("%s: package manager %s: %v", r.ID, p.Name, err)
 		}
-		if o := p.Offline; o != nil {
-			offline := with(vars, map[string]bool{"cache": true})
-			if len(o.Inputs) == 0 || slices.ContainsFunc(o.Inputs, func(s string) bool { return !projectFile(s) }) {
-				return invalid("%s: package manager %s: offline needs its input files", r.ID, p.Name)
+		if b := p.Before; b != nil {
+			if b.Version < 1 || len(b.Install) == 0 {
+				return invalid("%s: package manager %s: before needs a major version and install commands", r.ID, p.Name)
 			}
-			if len(o.Fetch) == 0 || len(o.Install) == 0 {
-				return invalid("%s: package manager %s: offline needs fetch and install commands", r.ID, p.Name)
-			}
-			if err := commands(slices.Concat(o.Fetch, o.Install), offline); err != nil {
-				return invalid("%s: package manager %s: offline: %v", r.ID, p.Name, err)
+			if err := validateInstall(b.Install, b.Offline, vars); err != nil {
+				return invalid("%s: package manager %s: before: %v", r.ID, p.Name, err)
 			}
 		}
 	}
 	if len(r.PackageManagers) > 0 && defaults != 1 {
 		return invalid("%s: exactly one package manager must be the default", r.ID)
+	}
+	return nil
+}
+
+func validateInstall(install []Command, o *Offline, vars map[string]bool) error {
+	if err := commands(install, vars); err != nil {
+		return fmt.Errorf("install: %v", err)
+	}
+	if o == nil {
+		return nil
+	}
+	if len(o.Inputs) == 0 || slices.ContainsFunc(o.Inputs, func(s string) bool { return !projectFile(s) }) {
+		return fmt.Errorf("offline needs its input files")
+	}
+	if len(o.Fetch) == 0 || len(o.Install) == 0 {
+		return fmt.Errorf("offline needs fetch and install commands")
+	}
+	if o.Cache != "" && !projectFile(o.Cache) {
+		return fmt.Errorf("offline: cache %q is not a directory of the project", o.Cache)
+	}
+	if err := commands(slices.Concat(o.Fetch, o.Install), with(vars, map[string]bool{"cache": true})); err != nil {
+		return fmt.Errorf("offline: %v", err)
 	}
 	return nil
 }

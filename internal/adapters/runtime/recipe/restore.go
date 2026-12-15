@@ -160,7 +160,24 @@ func (a *Adapter) Restore(ctx context.Context, in contracts.RestoreInput, artifa
 	vars := map[string]string{"port": strconv.Itoa(a.defaultPort(m))}
 	if m.Offline {
 		cache := cacheDir(a.rs.opt.State, in.Resource.ID)
-		if err := os.MkdirAll(cache, 0o700); err != nil {
+		if m.Cache != "" {
+			root, err := os.OpenRoot(a.dir(m))
+			if err != nil {
+				return contracts.RestoreResult{}, err
+			}
+			err = root.MkdirAll(filepath.FromSlash(m.Cache), 0o700)
+			_ = root.Close()
+			if err != nil {
+				return contracts.RestoreResult{}, err
+			}
+			cache = filepath.Join(a.dir(m), filepath.FromSlash(m.Cache))
+		} else if err := os.MkdirAll(cache, 0o700); err != nil {
+			return contracts.RestoreResult{}, err
+		}
+		// Package managers that record where the cache is, as Plug'n'Play
+		// does, get lost between two names of one directory, such as /tmp
+		// and /private/tmp on macOS.
+		if cache, err = filepath.EvalSymlinks(cache); err != nil {
 			return contracts.RestoreResult{}, err
 		}
 		r, err := artifacts.Open(dependenciesArtifact)

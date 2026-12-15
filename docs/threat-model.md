@@ -69,7 +69,7 @@ A restore does not isolate the services it starts from the network or the host b
 
 - Staging directories are 0700 and secret files are 0600. On Windows, which has no permission bits, they get an access list that is not inherited and allows only the current user and the system.
 - Secret values are never passed as process arguments, which other users can read. They go through the environment of the child process.
-- Child processes inherit only an allowlist of environment variables.
+- Child processes inherit only an allowlist of environment variables: the user's paths and locale, Docker's connection, and the proxy variables, which package managers need behind a proxy.
 - A project lock and an operation journal prevent two operations from racing on the same project.
 
 Not covered: a local user with root, with access to the Docker daemon, or in the `docker` group. Such a user can already read everything slopack can.
