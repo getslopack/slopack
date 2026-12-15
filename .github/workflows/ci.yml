@@ -1,7 +1,7 @@
 # Fork pull requests run this workflow with a read-only token and without
 # repository secrets. Do not add secret-dependent steps here.
-# Release signing and registry pushes belong on tag pushes of the main
-# repository only.
+# Release signing belongs on tag pushes of the main repository only, and
+# registry pushes in helper.yml.
 
 name: CI
 
@@ -31,6 +31,9 @@ jobs:
         run: |
           go version
           go test -race ./...
+
+      - name: Helper image digest
+        run: go run ./tools/helperimage -out "$RUNNER_TEMP/helper" -check
 
       - name: govulncheck
         run: |

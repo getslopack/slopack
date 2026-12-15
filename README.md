@@ -4,7 +4,7 @@ Git saves your code. slopack saves your entire project.
 
 slopack is a local-first CLI for portable, encrypted, verifiable snapshots of a software project: source, data, configuration, secrets, and the execution environment, with an explicit report of what can and cannot be restored.
 
-**Status:** early development. `inspect`, `snapshot`, `verify --level integrity`, and `restore` work for a Docker Compose project with one PostgreSQL database, files, and secret files. `inspect` does not compare the files with the running containers or estimate sizes yet. Passphrases and starting the restored application are not implemented. Some documents in [docs/](docs/) describe planned contracts.
+**Status:** early development. `inspect`, `snapshot`, `verify --level integrity`, and `restore` work for a Docker Compose project with one PostgreSQL database, named volumes, files, and secret files. `inspect` does not compare the files with the running containers or estimate sizes yet. Passphrases and starting the restored application are not implemented. Some documents in [docs/](docs/) describe planned contracts.
 
 ## Module
 
@@ -14,7 +14,7 @@ Releases are not published yet. Build from a checkout.
 
 ## Requirements
 
-Go 1.27 or newer to build. Docker with Compose v2 to snapshot and restore a project, and [age](https://github.com/FiloSottile/age) v1.3 or newer to create keys.
+Go 1.27 or newer to build. Docker with Compose v2 to snapshot and restore a project, and [age](https://github.com/FiloSottile/age) v1.3 or newer to create keys. The first snapshot or restore of a named volume pulls slopack's helper image; see [docs/compatibility.md](docs/compatibility.md#docker-volumes).
 
 ## Build
 
@@ -63,7 +63,7 @@ Every command prints a report, or JSON with `--json`, and exits with 0 (passed),
 
 ```bash
 go test -race ./...
-SLOPACK_DOCKER_TESTS=1 go test ./...   # also against Docker; needs the postgres:17-alpine image
+SLOPACK_DOCKER_TESTS=1 go test ./...   # also against Docker; needs the postgres:17-alpine and busybox:1.37 images
 ```
 
 ## License

@@ -72,6 +72,8 @@ Access to the Docker daemon is close to root access on the host, especially with
 
 Cleanup removes only resources that slopack created, as recorded in its journal and labels. slopack never prunes and never deletes by pattern.
 
+Volumes are copied by a container of the helper image, which sees only the volume. The image is pinned by digest and can be rebuilt from source with the same digest, so a registry cannot substitute another one. The container has no network and only the capabilities to read the volume, or to set owners and modes when it fills a new one. Its stream is untrusted on both sides: at capture, a process in the volume shapes its names, so slopack checks every entry before it stores it; at restore, the helper creates every path inside the volume, which no symbolic link in the stream can leave. See [compatibility.md](compatibility.md#helper-image).
+
 ## Side effects of a restored application
 
 An application that starts can still send email, charge cards, or call webhooks. slopack does not start the application unless `--start` is given or a check needs it, and it never switches production traffic. An application that cannot start safely without external effects does not pass L3 or L4. Do not run L3 or L4 on a production host.

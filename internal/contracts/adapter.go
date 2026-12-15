@@ -159,6 +159,14 @@ type RuntimeController interface {
 	StopServices(ctx context.Context, services ...string) error
 }
 
+// VolumeProvider names the volumes of a runtime. A storage adapter finds the
+// volume it copies through it, in CaptureInput.Exec or RestoreInput.Runtime.
+type VolumeProvider interface {
+	// Volume returns the engine name of the volume with the given key, and
+	// the labels a new volume needs for the runtime to adopt it.
+	Volume(ctx context.Context, key string) (name string, labels map[string]string, err error)
+}
+
 // ArtifactWriter stores payload files of one resource. The core decides where
 // they live in the archive; name is relative to the resource namespace.
 type ArtifactWriter interface {

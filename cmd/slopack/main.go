@@ -15,6 +15,9 @@ import (
 // version is set at release build time.
 var version = "0.0.0-dev"
 
+// helperImage overrides the pinned helper image; tests set it.
+var helperImage string
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := run(ctx, os.Args[1:], cli.IO{
@@ -28,7 +31,7 @@ func main() {
 func run(ctx context.Context, args []string, io cli.IO) int {
 	red := &policy.Redactor{}
 	io.Redactor = red
-	return cli.Run(ctx, args, io, wiring{runner: platform.Exec{Redactor: red}}, version)
+	return cli.Run(ctx, args, io, wiring{runner: platform.Exec{Redactor: red}, helper: helperImage}, version)
 }
 
 func terminal(f *os.File) bool {

@@ -163,6 +163,16 @@ Unstaged changes and untracked files are in the worktree that `source.filesystem
 
 A snapshot is blocked with `git.unsupported_state` if a restore could not reproduce the repository: see [error-codes.md](error-codes.md#git-source). A project inside another repository, or a machine without git, gets a snapshot of the files only, with a warning.
 
+## Docker volumes
+
+`storage.docker-volume` stores a named volume as one artifact, `volume.tar`: an uncompressed PAX tar inside the archive's own tar. The adapter metadata records the volume's key in the compose file, such as `uploads`; the Docker name is derived again at restore, from the restored project.
+
+The tar starts with the directory `.`, the volume's root, and lists every directory before its entries. It holds directories, regular files, symbolic links, and hard links to a regular file earlier in the tar, each with a clean relative path, its numeric owner and group, its permission and sticky bits, and its modification time. A symbolic link keeps its target as written, even one outside the volume. User and group names, extended attributes, ACLs, and setuid and setgid bits are not kept; a restored symbolic link gets the time of the restore.
+
+The helper writes two entry types of its own, which never reach the archive: `s` for a socket, and `C` after a file that changed while it was read. slopack reads the helper's tar as untrusted, since a process in the volume shapes its names, and rewrites it before anything is stored. It drops pipes, sockets and devices with the warning `volume.special_files`, clears setuid and setgid bits with `volume.setid_removed`, and turns `C` marks into the warning `volume.changed_while_read`. Anything else, such as a path outside the volume, a name twice, an entry before its directory, or a hard link to nothing, stops the capture with `volume.invalid_stream`.
+
+A restore creates the volume, and fails with `volume.exists` if it already exists. The helper then extracts the tar into it: it requires the volume to be empty, refuses entries of other types, creates every path through a root that no symbolic link can leave, and never replaces an entry.
+
 ## Versioning
 
 The archive's `format_version` lives in `manifest.yaml`. Because the manifest is last and encrypted, a reader learns the format version only after a full authenticated read. A reader that does not support the version stops without publishing anything and reports which slopack version it needs. Which versions are read and what counts as a breaking change is in [compatibility.md](compatibility.md#format-versions).

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -46,7 +47,8 @@ func (p printConfig) Run(_ context.Context, cmd platform.Command) error {
 }
 
 // TestDeclaredDatabaseIsCaptured checks that only a PostgreSQL service no
-// declared resource names is reported as not captured.
+// declared resource names is reported as not captured, and that only its
+// volume is copied.
 func TestDeclaredDatabaseIsCaptured(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("services: {}\n"), 0o644); err != nil {
@@ -66,7 +68,10 @@ resources:
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := wiring{runner: printConfig(`{"name":"app","services":{"db":{"image":"postgres:17"},"old":{"image":"postgres:9"}}}`)}
+	w := wiring{runner: printConfig(`{"name":"app","services":{` +
+		`"db":{"image":"postgres:17","volumes":[{"type":"volume","source":"pgdata","target":"/var/lib/postgresql/data"}]},` +
+		`"old":{"image":"postgres:9","volumes":[{"type":"volume","source":"olddata","target":"/var/lib/postgresql/data"}]}},` +
+		`"volumes":{"pgdata":{},"olddata":{}}}`)}
 	reg, _, err := w.Snapshot(dir, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -78,5 +83,14 @@ resources:
 	res, err := a.(contracts.Discoverer).Discover(context.Background(), contracts.DiscoveryInput{ProjectDir: dir})
 	if err != nil || len(res.NotCaptured) != 1 || !strings.Contains(res.NotCaptured[0].Error(), `"old"`) {
 		t.Errorf("not captured %v, %v", res.NotCaptured, err)
+	}
+	var ids []domain.ResourceID
+	for _, r := range res.Resources {
+		ids = append(ids, r.ID)
+	}
+	var de *domain.Error
+	if !slices.Equal(ids, []domain.ResourceID{"runtime:main", "storage:olddata"}) || len(res.Warnings) != 1 ||
+		!errors.As(res.Warnings[0], &de) || de.Code != compose.CodeDatabaseVolume || de.Resource != "storage:olddata" {
+		t.Errorf("resources %v, warnings %v", ids, res.Warnings)
 	}
 }
