@@ -80,7 +80,7 @@ func TestPlatformBoundArchive(t *testing.T) {
 			t.Errorf("dry run %v: a blocked restore created the target", dryRun)
 		}
 	}
-	v := Verify(VerifyInput{Archive: e.output, Identities: []age.Identity{e.identity}, Level: reporting.LevelIntegrity,
+	v := Verify(context.Background(), VerifyInput{Archive: e.output, Identities: []age.Identity{e.identity}, Level: reporting.LevelIntegrity,
 		StagingParent: t.TempDir(), Limits: archive.DefaultLimits()})
 	status(t, v, reporting.StatusPassed)
 	if !hasWarning(v, CodePlatformUnsupported) {

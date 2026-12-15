@@ -145,7 +145,7 @@ func TestSnapshotVerifyRestore(t *testing.T) {
 		t.Fatalf("report = %+v", rep)
 	}
 
-	v := Verify(VerifyInput{Archive: e.output, Identities: []age.Identity{e.identity}, Level: reporting.LevelIntegrity,
+	v := Verify(context.Background(), VerifyInput{Archive: e.output, Identities: []age.Identity{e.identity}, Level: reporting.LevelIntegrity,
 		StagingParent: t.TempDir(), Limits: archive.DefaultLimits()})
 	status(t, v, reporting.StatusPassed)
 	if v.SnapshotID != rep.SnapshotID || v.AchievedLevel != reporting.LevelIntegrity {
@@ -390,6 +390,96 @@ func TestRestoreStart(t *testing.T) {
 	})
 }
 
+func TestVerifyBoot(t *testing.T) {
+	e := newEnv(t)
+	status(t, e.snapshot(false), reporting.StatusPassed)
+	verify := func(tg *target, staging string, mutate func(*VerifyInput)) *reporting.Report {
+		in := VerifyInput{
+			Archive: e.output, Identities: []age.Identity{e.identity}, Level: reporting.LevelBoot,
+			StagingParent: staging, Limits: archive.DefaultLimits(),
+			Adapters: func(*manifest.Manifest, string) (*registry.Registry, error) {
+				return register(t, tg.db, tg.runtime), nil
+			},
+			Interactive: true, Confirm: func(planner.Plan) bool { return true },
+		}
+		if mutate != nil {
+			mutate(&in)
+		}
+		return Verify(context.Background(), in)
+	}
+	check := func(rep *reporting.Report, id string) reporting.ItemStatus {
+		for _, c := range rep.Checks {
+			if c.ID == id {
+				return c.Status
+			}
+		}
+		return ""
+	}
+	// removed fails if the sandbox directory is left behind.
+	removed := func(t *testing.T, staging string) {
+		t.Helper()
+		if entries, err := os.ReadDir(staging); err != nil || len(entries) > 0 {
+			t.Errorf("staging holds %v, %v", entries, err)
+		}
+	}
+
+	t.Run("booted", func(t *testing.T) {
+		tg, staging := newTarget(), t.TempDir()
+		rep := verify(tg, staging, nil)
+		status(t, rep, reporting.StatusPassed)
+		if rep.AchievedLevel != reporting.LevelBoot || check(rep, "integrity") != reporting.ItemPassed ||
+			check(rep, "start runtime:app") != reporting.ItemPassed {
+			t.Errorf("level %s, checks %+v", rep.AchievedLevel, rep.Checks)
+		}
+		if tg.runtime.cleanups != 1 || tg.runtime.keepRunning || rep.Cleanup != reporting.ItemPassed {
+			t.Errorf("cleanups %d, keep running %v, cleanup %s", tg.runtime.cleanups, tg.runtime.keepRunning, rep.Cleanup)
+		}
+		removed(t, staging)
+	})
+
+	t.Run("start fails", func(t *testing.T) {
+		tg, staging := newTarget(), t.TempDir()
+		tg.runtime.startErr = &domain.Error{Code: fake.CodeNotFound, Message: "boom"}
+		rep := verify(tg, staging, nil)
+		status(t, rep, reporting.StatusFailed, fake.CodeNotFound)
+		if rep.AchievedLevel != reporting.LevelIntegrity || check(rep, "start runtime:app") != reporting.ItemFailed {
+			t.Errorf("level %s, checks %+v", rep.AchievedLevel, rep.Checks)
+		}
+		if tg.runtime.cleanups != 1 || len(rep.ManualActions) != 0 {
+			t.Errorf("cleanups %d, manual actions %v", tg.runtime.cleanups, rep.ManualActions)
+		}
+		removed(t, staging)
+	})
+
+	t.Run("dry run", func(t *testing.T) {
+		tg, staging := newTarget(), t.TempDir()
+		rep := verify(tg, staging, func(in *VerifyInput) { in.DryRun = true })
+		// Planning does not boot the archive.
+		status(t, rep, reporting.StatusPartial)
+		if rep.AchievedLevel != reporting.LevelIntegrity || rep.PlanID == "" || tg.runtime.cleanups != 0 {
+			t.Errorf("level %s, plan %q, cleanups %d", rep.AchievedLevel, rep.PlanID, tg.runtime.cleanups)
+		}
+		removed(t, staging)
+	})
+
+	t.Run("not approved", func(t *testing.T) {
+		tg, staging := newTarget(), t.TempDir()
+		rep := verify(tg, staging, func(in *VerifyInput) { in.Interactive = false })
+		status(t, rep, reporting.StatusBlocked, planner.CodeApprovalRequired)
+		if rep.AchievedLevel != reporting.LevelIntegrity || tg.runtime.cleanups != 0 {
+			t.Errorf("level %s, cleanups %d", rep.AchievedLevel, tg.runtime.cleanups)
+		}
+	})
+
+	t.Run("network allowed", func(t *testing.T) {
+		rep := verify(newTarget(), t.TempDir(), func(in *VerifyInput) { in.AllowNetwork = true })
+		status(t, rep, reporting.StatusPassed)
+		if rep.AchievedLevel != reporting.LevelBoot || len(rep.Warnings) != 1 || rep.Warnings[0].Code != CodeNetworkAllowed {
+			t.Errorf("level %s, warnings %+v", rep.AchievedLevel, rep.Warnings)
+		}
+	})
+}
+
 // checkedDB reports issues at the preflight of a restore.
 type checkedDB struct {
 	*fake.Database
@@ -461,11 +551,11 @@ func TestVerify(t *testing.T) {
 		t.Fatal(err)
 	}
 	verify := func(path string, id age.Identity, level reporting.Level) *reporting.Report {
-		return Verify(VerifyInput{Archive: path, Identities: []age.Identity{id}, Level: level,
+		return Verify(context.Background(), VerifyInput{Archive: path, Identities: []age.Identity{id}, Level: level,
 			StagingParent: t.TempDir(), Limits: archive.DefaultLimits()})
 	}
 	status(t, verify(e.output, other, reporting.LevelIntegrity), reporting.StatusFailed, archive.CodeDecryptFailed)
-	status(t, verify(e.output, e.identity, reporting.LevelBoot), reporting.StatusBlocked, CodeUnsupportedLevel)
+	status(t, verify(e.output, e.identity, reporting.LevelCompleteness), reporting.StatusBlocked, CodeUnsupportedLevel)
 	status(t, verify(e.output+".missing", e.identity, reporting.LevelIntegrity), reporting.StatusFailed, CodeUnreadable)
 }
 
@@ -551,7 +641,7 @@ func TestDamagedArchiveChangesNothing(t *testing.T) {
 			if _, err := os.Lstat(dir); err == nil {
 				t.Error("the target was created")
 			}
-			v := Verify(VerifyInput{Archive: path, Identities: []age.Identity{tc.id}, Level: reporting.LevelIntegrity,
+			v := Verify(context.Background(), VerifyInput{Archive: path, Identities: []age.Identity{tc.id}, Level: reporting.LevelIntegrity,
 				StagingParent: staging, Limits: archive.DefaultLimits()})
 			failed(t, v, tc.codes)
 			if len(v.Checks) != 1 || v.Checks[0].Status != reporting.ItemFailed || v.AchievedLevel != "" {

@@ -26,6 +26,7 @@ const (
 	CodeUnreadable         domain.Code = "input.unreadable"
 	CodeTargetNotEmpty     domain.Code = "restore.target_not_empty"
 	CodeUnsupportedLevel   domain.Code = "verify.unsupported_level"
+	CodeNetworkAllowed     domain.Code = "verify.network_allowed"
 	CodeUnsupportedPayload domain.Code = "restore.unsupported_payload"
 	CodeModesDerived       domain.Code = "snapshot.modes_derived"
 )

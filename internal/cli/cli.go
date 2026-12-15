@@ -36,6 +36,9 @@ type Wiring interface {
 	Snapshot(projectDir string, cfg *config.Config, saveImages bool) (*registry.Registry, []domain.Resource, error)
 	// Restore returns the adapters for an archive's resources, restoring into target.
 	Restore(m *manifest.Manifest, target string) (*registry.Registry, error)
+	// Verify returns the adapters that restore into target as a sandbox,
+	// which reaches outside only if allowNetwork is set.
+	Verify(m *manifest.Manifest, target string, allowNetwork bool) (*registry.Registry, error)
 }
 
 type IO struct {
@@ -51,7 +54,7 @@ const usage = `usage:
   slopack snapshot --output FILE.slopack (--recipient R | --recipients-file FILE)... [--project-dir DIR] [--consistency live|quiesced] [--with-images] [--require-portable] [--dry-run] [--json]
   slopack archive ...    same as snapshot
   slopack restore ARCHIVE --target DIR --identity FILE [--start] [--dry-run] [--approve PLAN_ID] [--json]
-  slopack verify ARCHIVE --identity FILE [--level integrity] [--json]
+  slopack verify ARCHIVE --identity FILE [--level integrity|boot] [--allow-network] [--dry-run] [--approve PLAN_ID] [--json]
 `
 
 // Run runs one command and returns its exit code.
@@ -77,7 +80,7 @@ func Run(ctx context.Context, args []string, io IO, w Wiring, version string) in
 	case "restore":
 		rep, json, err = restore(ctx, args[1:], io, w)
 	case "verify":
-		rep, json, err = verify(args[1:])
+		rep, json, err = verify(ctx, args[1:], io, w)
 	case "version", "--version":
 		_, _ = fmt.Fprintln(io.Stdout, "slopack", version)
 		return reporting.ExitOK
@@ -313,10 +316,13 @@ func restore(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Re
 	return rep, *json, nil
 }
 
-func verify(args []string) (*reporting.Report, bool, error) {
+func verify(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Report, bool, error) {
 	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
 	identity := fs.String("identity", "", "")
 	level := fs.String("level", string(reporting.LevelIntegrity), "")
+	allowNetwork := fs.Bool("allow-network", false, "")
+	dryRun := fs.Bool("dry-run", false, "")
+	approve := fs.String("approve", "", "")
 	json := fs.Bool("json", false, "")
 	positional, err := parse(fs, args)
 	switch {
@@ -329,8 +335,13 @@ func verify(args []string) (*reporting.Report, bool, error) {
 	if err != nil {
 		return nil, *json, err
 	}
-	rep := application.Verify(application.VerifyInput{
+	rep := application.Verify(ctx, application.VerifyInput{
 		Archive: positional[0], Identities: ids, Level: reporting.Level(*level), Limits: archive.DefaultLimits(),
+		Adapters: func(m *manifest.Manifest, target string) (*registry.Registry, error) {
+			return w.Verify(m, target, *allowNetwork)
+		},
+		AllowNetwork: *allowNetwork, DryRun: *dryRun, Approve: *approve, Interactive: io.Interactive,
+		Confirm: func(p planner.Plan) bool { return confirm(io, p) },
 	})
 	return rep, *json, nil
 }

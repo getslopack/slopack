@@ -42,6 +42,10 @@ func (wiring) Snapshot(string, *config.Config, bool) (*registry.Registry, []doma
 	return reg, nil, err
 }
 
+func (w wiring) Verify(m *manifest.Manifest, target string, _ bool) (*registry.Registry, error) {
+	return w.Restore(m, target)
+}
+
 func (wiring) Restore(*manifest.Manifest, string) (*registry.Registry, error) {
 	return register(fake.NewDatabase("db.fake", nil), fake.NewRuntime(nil, "database:main"))
 }
