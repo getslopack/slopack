@@ -121,8 +121,8 @@ func invalid(format string, args ...any) error {
 
 func (c *Compose) Descriptor() contracts.AdapterDescriptor {
 	caps, err := domain.NewCapabilities([]domain.Phase{
-		domain.PhaseDiscover, domain.PhasePreflight, domain.PhaseCapture, domain.PhasePrepareRuntime, domain.PhaseImportData,
-		domain.PhaseStartApp, domain.PhaseCleanup,
+		domain.PhaseDiscover, domain.PhasePreflight, domain.PhaseQuiesce, domain.PhaseCapture, domain.PhaseResume,
+		domain.PhasePrepareRuntime, domain.PhaseImportData, domain.PhaseStartApp, domain.PhaseCleanup,
 	}, nil)
 	if err != nil {
 		panic(err)

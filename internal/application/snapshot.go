@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -38,10 +39,14 @@ type SnapshotInput struct {
 	Platforms []domain.PlatformLimit
 	// RequirePortable refuses an archive that some systems could not restore.
 	RequirePortable bool
+	// Quiesce stops the writers of the runtimes while the data is captured,
+	// and starts them again after.
+	Quiesce bool
 }
 
-// Snapshot captures the project into a new archive. A snapshot is live: no
-// service is stopped. It changes nothing in the project except slopack's
+// Snapshot captures the project into a new archive. A live snapshot stops
+// no service; a quiesced one stops writers while it captures the data, and
+// starts them again. It changes nothing in the project except slopack's
 // state directory.
 func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 	start := time.Now()
@@ -87,9 +92,12 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 		m.ManualActions = append(m.ManualActions, manifest.ManualAction{Resource: a.Resource, Code: a.Code, Message: a.Message})
 	}
 	c := captured{limits: slices.Clone(in.Platforms)}
+	var qs quiescence
 	for _, s := range plan.Steps {
 		var err error
+		var data json.RawMessage
 		if s.Phase == domain.PhasePack {
+			m.Consistency = qs.consistency(in.Quiesce)
 			for _, w := range c.warnings {
 				rep.Warn(w)
 			}
@@ -101,12 +109,20 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 			}
 		}
 		if err == nil {
-			err = snapshotStep(ctx, in.Adapters, g, w, m, s, &c)
+			switch s.Phase {
+			case domain.PhaseQuiesce:
+				data, err = qs.quiesce(ctx, in.Adapters, g, s.Resource, rep)
+			case domain.PhaseResume:
+				qs.resume(ctx, s.Resource, rep)
+			default:
+				err = snapshotStep(ctx, in.Adapters, g, w, m, s, &c)
+			}
 		}
-		if rerr := record(j, s, err); err == nil {
+		if rerr := record(j, s, err, data); err == nil {
 			err = rerr
 		}
 		if err != nil {
+			qs.resume(ctx, "", rep)
 			w.Abort()
 			rep.Add(err)
 			if s.Resource != "" {
@@ -154,12 +170,16 @@ func prepare(ctx context.Context, in SnapshotInput, rep *reporting.Report) (prep
 		rep.Add(err)
 		return prepared{}, false
 	}
-	plan, err := planner.Build(planner.Input{Operation: planner.Snapshot, Graph: g, Adapters: in.Adapters})
+	plan, err := planner.Build(planner.Input{Operation: planner.Snapshot, Graph: g, Adapters: in.Adapters, Quiesce: in.Quiesce})
 	if err != nil {
 		rep.Add(err)
 		return prepared{}, false
 	}
 	addPlan(rep, plan)
+	if in.Quiesce && !slices.ContainsFunc(plan.Steps, func(s planner.Step) bool { return s.Phase == domain.PhaseQuiesce }) {
+		rep.Add(&domain.Error{Code: CodeQuiesceUnavailable, Message: "no runtime of the project can stop its services, so the snapshot cannot be quiesced; take a live one"})
+		return prepared{}, false
+	}
 	// The declared limits are checked before anything is written; those of
 	// file names are known only after the capture.
 	declared, err := restorePlatforms(in.Platforms)

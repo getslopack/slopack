@@ -62,6 +62,20 @@ func Inspect(ctx context.Context, in InspectInput) *reporting.Report {
 // unfinished reports the operation whose journal is left in dir, and how to
 // clean up after it. Nil if there is none. locked means the caller holds the
 // project lock, so the operation no longer runs.
+// stoppedServices reports whether a runtime was quiesced and not resumed.
+func stoppedServices(entries []journal.Entry) bool {
+	stopped := map[domain.ResourceID]bool{}
+	for _, e := range entries {
+		switch {
+		case e.Phase == domain.PhaseQuiesce && e.Event == journal.EventCompleted:
+			stopped[e.Resource] = true
+		case e.Phase == domain.PhaseResume:
+			delete(stopped, e.Resource)
+		}
+	}
+	return len(stopped) > 0
+}
+
 func unfinished(dir string, locked bool) error {
 	op, entries, err := journal.Read(filepath.Join(dir, StateDir))
 	if err != nil || op == nil {
@@ -72,6 +86,10 @@ func unfinished(dir string, locked bool) error {
 	if op.Command == "restore" {
 		cleanup = "this directory is partly restored, and services it started may still run; " +
 			"run docker compose down --volumes here, delete the directory, and restore again"
+	}
+	if stoppedServices(entries) {
+		cleanup = "it stopped services for a quiesced snapshot and may not have started them again; " +
+			"check with docker compose ps and start them. Then " + cleanup
 	}
 	state := "it stopped. To clean up"
 	if !locked {

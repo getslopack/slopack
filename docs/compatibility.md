@@ -101,6 +101,14 @@ Matching the running stack to the files uses container labels: `com.docker.compo
 
 `config --hash` cannot be used for drift. In v5.1.3 it differs from the container's `config-hash` label for every service with `env_file`, even when Compose itself considers the container up to date.
 
+### Quiesced snapshots
+
+`snapshot --consistency quiesced` stops the project's writers while the data is captured. The runtime is captured first, its configuration and images, while everything runs. Then slopack lists the running services with `ps --status running --services` and runs `docker compose stop` on all of them except the declared PostgreSQL services, which the dumps read through. It captures the databases, volumes, files, and secrets, then runs `docker compose start` on the same services, which starts their containers as they were, without creating them again. Services that were not running stay stopped.
+
+The services are started again even if the capture fails or is canceled. If slopack itself is killed in between, the journal keeps what it stopped, and the next `inspect` or snapshot says so. A failed start leaves the snapshot `partial`, with `snapshot.resume_failed`.
+
+A quiesced snapshot is consistent across databases, volumes, and files only if nothing else writes during the interval, which slopack cannot prove. It warns with `snapshot.unknown_writers` about what it knows can still write, a database service that publishes ports to the host, and records it in the manifest. Processes on the host can still change project files; such changes are reported with `source.changed_while_read`.
+
 `include` and `extends` are already resolved in `config` output, so the files they reference are not listed anywhere. slopack finds them by reading the `include` and `extends.file` keys of the source compose files, recursively. Every referenced file must be inside the project root.
 
 ### Supported subset
@@ -158,7 +166,7 @@ Docker pulls the image the first time a volume is copied; after that, snapshot a
 
 ### Limits
 
-- **Live copy.** A snapshot does not stop services, so a volume is copied while they may write to it. A file that changes while it is read is reported with `volume.changed_while_read`; files that change one after another are not checked against each other. Stop the services that write to the volume for a consistent copy.
+- **Live copy.** A live snapshot does not stop services, so a volume is copied while they may write to it. A file that changes while it is read is reported with `volume.changed_while_read`; files that change one after another are not checked against each other. Take the snapshot with `--consistency quiesced`, or stop the services that write to the volume, for a consistent copy.
 - **Missing volumes.** A volume Docker has not created yet, because the project never started, blocks the snapshot with `volume.missing`.
 - **What is kept.** Directories, regular files, symbolic and hard links, numeric owners, modes and modification times. Pipes, sockets and devices are dropped, setuid and setgid bits are cleared, and extended attributes and ACLs are not kept; see [archive-format.md](archive-format.md#docker-volumes).
 - **Restore.** The restore creates each volume, with the labels Compose expects, before the project starts, so Compose adopts it. It writes only into a volume it created.

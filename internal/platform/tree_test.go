@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -56,7 +57,7 @@ func TestTreeRoundTrip(t *testing.T) {
 
 	paths := []string{"conf", "conf/app.conf", "conf/empty", "ro", "ro/kept", "ro/nested", "run.sh"}
 	var buf bytes.Buffer
-	if err := WriteTree(context.Background(), src, paths, nil, &buf); err != nil {
+	if _, err := WriteTree(context.Background(), src, paths, nil, &buf); err != nil {
 		t.Fatal(err)
 	}
 	dst := t.TempDir()
@@ -94,6 +95,33 @@ func TestTreeRoundTrip(t *testing.T) {
 	}
 }
 
+func TestWriteTreeReportsChangedFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"log", "calm"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("old"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A writer rewrites log in place, with the same length, while it is read.
+	afterRead = func(p string) {
+		if p == "log" {
+			later := time.Now().Add(time.Minute)
+			if err := os.WriteFile(filepath.Join(dir, p), []byte("new"), 0o644); err != nil {
+				t.Error(err)
+			}
+			if err := os.Chtimes(filepath.Join(dir, p), later, later); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	t.Cleanup(func() { afterRead = func(string) {} })
+	var buf bytes.Buffer
+	changed, err := WriteTree(context.Background(), dir, []string{"calm", "log"}, nil, &buf)
+	if err != nil || !slices.Equal(changed, []string{"log"}) {
+		t.Errorf("changed = %q, %v", changed, err)
+	}
+}
+
 func TestWriteTreeRejectsSpecialFiles(t *testing.T) {
 	dir := t.TempDir()
 	special := specialFiles(t, dir)
@@ -102,10 +130,11 @@ func TestWriteTreeRejectsSpecialFiles(t *testing.T) {
 	}
 	for _, p := range append(special, "link") {
 		var buf bytes.Buffer
-		wantCode(t, WriteTree(context.Background(), dir, []string{p}, nil, &buf), CodeUnsupportedFile)
+		_, err := WriteTree(context.Background(), dir, []string{p}, nil, &buf)
+		wantCode(t, err, CodeUnsupportedFile)
 	}
 	var buf bytes.Buffer
-	if err := WriteTree(context.Background(), dir, []string{"../outside"}, nil, &buf); err == nil {
+	if _, err := WriteTree(context.Background(), dir, []string{"../outside"}, nil, &buf); err == nil {
 		t.Error("a path outside the directory was read")
 	}
 }
@@ -175,7 +204,7 @@ func TestExtractTreeRejectsTruncatedStream(t *testing.T) {
 	src := t.TempDir()
 	write(t, filepath.Join(src, "big"), string(bytes.Repeat([]byte("x"), 10000)), 0o644)
 	var buf bytes.Buffer
-	if err := WriteTree(context.Background(), src, []string{"big"}, nil, &buf); err != nil {
+	if _, err := WriteTree(context.Background(), src, []string{"big"}, nil, &buf); err != nil {
 		t.Fatal(err)
 	}
 	wantCode(t, ExtractTree(context.Background(), t.TempDir(), bytes.NewReader(buf.Bytes()[:5000])), CodeInvalidTree)
@@ -283,7 +312,7 @@ func TestPrivateFiles(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := WriteTree(context.Background(), dst, []string{".env", "state", "state/journal"}, nil, &buf); err != nil {
+	if _, err := WriteTree(context.Background(), dst, []string{".env", "state", "state/journal"}, nil, &buf); err != nil {
 		t.Fatal(err)
 	}
 	tr := tar.NewReader(&buf)
@@ -308,7 +337,7 @@ func TestWriteTreeExecutable(t *testing.T) {
 	modes := func(executable []string) map[string]int64 {
 		t.Helper()
 		var buf bytes.Buffer
-		if err := WriteTree(context.Background(), src, paths, executable, &buf); err != nil {
+		if _, err := WriteTree(context.Background(), src, paths, executable, &buf); err != nil {
 			t.Fatal(err)
 		}
 		got := map[string]int64{}

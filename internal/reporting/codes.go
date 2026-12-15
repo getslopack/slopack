@@ -93,6 +93,9 @@ var codes = map[domain.Code]codeInfo{
 	"snapshot.platform_bound":      {SeverityWarning, ExitOK},
 	"snapshot.platform_excluded":   {SeverityError, ExitInput},
 	"snapshot.not_portable":        {SeverityBlocker, ExitBlocked},
+	"snapshot.quiesce_unavailable": {SeverityBlocker, ExitBlocked},
+	"snapshot.unknown_writers":     {SeverityWarning, ExitOK},
+	"snapshot.resume_failed":       {SeverityWarning, ExitPartial},
 	"restore.platform_unsupported": {SeverityBlocker, ExitBlocked},
 
 	// Adapter codes are literals: the core must not import adapters. Each
@@ -115,6 +118,7 @@ var codes = map[domain.Code]codeInfo{
 	"source.invalid_argument":    {SeverityError, ExitInput},
 	"source.excluded_by_default": {SeverityWarning, ExitOK},
 	"source.required_excluded":   {SeverityBlocker, ExitBlocked},
+	"source.changed_while_read":  {SeverityWarning, ExitOK},
 
 	"git.invalid_argument":  {SeverityError, ExitInput},
 	"git.not_installed":     {SeverityWarning, ExitOK},

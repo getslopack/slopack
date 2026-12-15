@@ -90,6 +90,9 @@ These come from discovery and adapters, not from the user: the configuration rej
 | `restore.target_not_empty` | blocker | 3 | The restore target exists and is not an empty directory. Restore only writes to a missing or empty directory. |
 | `restore.unsupported_payload` | blocker | 3 | The archive holds a `payload_version` newer than the resource's adapter in this slopack reads. Restore with a newer slopack. Integrity can still be verified. |
 | `snapshot.modes_derived` | warning | 0 | The snapshot was taken on Windows, which keeps no permission bits, so its files have derived ones, and only files Git tracks as executable have an executable bit. Reported by the snapshot, and by a restore on Linux or macOS; run `chmod +x` on other scripts that need it. |
+| `snapshot.quiesce_unavailable` | blocker | 3 | `--consistency quiesced` was given, but no runtime of the project can stop its services, for example because the project has no compose file. Take a live snapshot. |
+| `snapshot.unknown_writers` | warning | 0 | A quiesced snapshot left something running that may write to the data, such as a database service that publishes its port to the host. The snapshot is consistent only if nothing wrote through it; the manifest records the writers. |
+| `snapshot.resume_failed` | warning | 4 | A quiesced snapshot could not start again the services it stopped. The archive is complete, but the services are down: start them by hand, as the manual action says. |
 | `snapshot.not_portable` | blocker | 3 | `--require-portable` was given, and the archive could be restored only on some systems, for a reason in `.slopack.yaml` or in the file names. Nothing is published. |
 | `snapshot.platform_bound` | warning | 0 | The archive can be restored only on some systems. The report and RESTORE.md say which and why. |
 | `snapshot.platform_excluded` | error | 2 | The snapshot is limited to systems that do not include the one it is taken on, so it could not be restored where it was made. |
@@ -159,6 +162,7 @@ These come from discovery and adapters, not from the user: the configuration rej
 |---|---|---|---|
 | `source.excluded_by_default` | warning | 0 | The default exclusions left out dependencies or caches, such as `node_modules`. Install them again after restore, or list them in `source.include`. |
 | `source.invalid_argument` | error | 2 | An include or exclude pattern, or a skipped or required path, is not valid, or the worktree is missing from the archive. |
+| `source.changed_while_read` | warning | 0 | Project files changed while they were read, so their copy may mix old and new content. The message names the first ones. Stop what writes them and snapshot again. |
 | `source.required_excluded` | blocker | 3 | `source.exclude` or a default exclusion drops a compose file, or a directory above it. |
 
 ### Git source

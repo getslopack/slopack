@@ -252,14 +252,14 @@ func (r *Runtime) Discover(ctx context.Context, _ contracts.DiscoveryInput) (con
 	return contracts.DiscoveryResult{Resources: []domain.Resource{res}}, nil
 }
 
-func (r *Runtime) Quiesce(ctx context.Context, in contracts.QuiesceInput) (contracts.ResumeToken, error) {
+func (r *Runtime) Quiesce(ctx context.Context, in contracts.QuiesceInput) (contracts.Quiesced, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return contracts.Quiesced{}, err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.stopped = true
-	return contracts.ResumeToken(in.Resource.ID), nil
+	return contracts.Quiesced{Token: contracts.ResumeToken(in.Resource.ID), Method: "fake", Stopped: []string{"app"}}, nil
 }
 
 func (r *Runtime) Resume(ctx context.Context, token contracts.ResumeToken) error {

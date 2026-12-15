@@ -16,7 +16,8 @@ For a Docker Compose project:
 - secret files, such as `.env`;
 - PostgreSQL: every database of each server, with its roles, as proper dumps;
 - named Docker volumes;
-- `inspect` to see what a snapshot would take before taking it, `verify` to check an archive, and `restore` into a fresh directory.
+- `inspect` to see what a snapshot would take before taking it, `verify` to check an archive, and `restore` into a fresh directory;
+- `--consistency quiesced`, which pauses your app's services for the few seconds the snapshot takes, so the database, volumes, and files all match.
 
 Not yet: passphrases, starting the restored app for you, and checking that the restored app actually boots. They are on the way.
 

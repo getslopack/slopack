@@ -32,24 +32,28 @@ const (
 // setuid, setgid and sticky bits are not. On Windows the bits are derived
 // from what it keeps, see captureMode, and the files in executable, with
 // forward slashes, get an executable bit for each read bit.
-func WriteTree(ctx context.Context, dir string, paths []string, executable []string, w io.Writer) error {
+//
+// It returns the files whose size or modification time changed while they
+// were read: their content may mix old and new data.
+func WriteTree(ctx context.Context, dir string, paths []string, executable []string, w io.Writer) (changed []string, err error) {
 	return writeTree(ctx, dir, paths, executable, w, false)
 }
 
 // WritePrivateTree is WriteTree for secrets: where the bits are derived, on
 // Windows, entries are recorded without group and other bits.
 func WritePrivateTree(ctx context.Context, dir string, paths []string, w io.Writer) error {
-	return writeTree(ctx, dir, paths, nil, w, true)
+	_, err := writeTree(ctx, dir, paths, nil, w, true)
+	return err
 }
 
 // derivedModes reports whether the system keeps no permission bits, so
 // that captureMode derives them; tests change it.
 var derivedModes = runtime.GOOS == "windows"
 
-func writeTree(ctx context.Context, dir string, paths, executable []string, w io.Writer, private bool) error {
+func writeTree(ctx context.Context, dir string, paths, executable []string, w io.Writer, private bool) ([]string, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = root.Close() }()
 	exec := make(map[string]bool, len(executable))
@@ -57,25 +61,35 @@ func writeTree(ctx context.Context, dir string, paths, executable []string, w io
 		exec[p] = derivedModes
 	}
 	tw := tar.NewWriter(w)
+	var changed []string
 	for _, p := range paths {
 		if err := ctx.Err(); err != nil {
-			return err
+			return nil, err
 		}
-		if err := writeEntry(root, p, tw, private, exec[filepath.ToSlash(p)]); err != nil {
-			return err
+		same, err := writeEntry(root, p, tw, private, exec[filepath.ToSlash(p)])
+		if err != nil {
+			return nil, err
+		}
+		if !same {
+			changed = append(changed, filepath.ToSlash(p))
 		}
 	}
-	return tw.Close()
+	return changed, tw.Close()
 }
 
-func writeEntry(root *os.Root, p string, tw *tar.Writer, private, executable bool) error {
+// afterRead runs after a file is copied; tests change the file in it.
+var afterRead = func(string) {}
+
+// writeEntry writes one entry, and reports whether a file is still as it
+// was when it was opened.
+func writeEntry(root *os.Root, p string, tw *tar.Writer, private, executable bool) (same bool, err error) {
 	info, err := root.Lstat(p)
 	if err != nil {
-		return err
+		return false, err
 	}
 	mode, err := captureMode(filepath.Join(root.Name(), p), info, private)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if executable {
 		mode |= mode & 0o444 >> 2
@@ -90,37 +104,42 @@ func writeEntry(root *os.Root, p string, tw *tar.Writer, private, executable boo
 	case info.IsDir():
 		hdr.Typeflag = tar.TypeDir
 		hdr.Name += "/"
-		return tw.WriteHeader(hdr)
+		return true, tw.WriteHeader(hdr)
 	case !info.Mode().IsRegular():
-		return &domain.Error{Code: CodeUnsupportedFile, Message: fmt.Sprintf(
+		return false, &domain.Error{Code: CodeUnsupportedFile, Message: fmt.Sprintf(
 			"%s is a %s; only regular files and directories are supported", p, kind(info.Mode()))}
 	}
 	f, err := root.Open(p)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = f.Close() }()
 	opened, err := f.Stat()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !os.SameFile(info, opened) {
-		return changed(p)
+		return false, changed(p)
 	}
 	hdr.Typeflag = tar.TypeReg
 	hdr.Size = opened.Size()
 	if err := tw.WriteHeader(hdr); err != nil {
-		return err
+		return false, err
 	}
 	if _, err := io.CopyN(tw, f, hdr.Size); errors.Is(err, io.EOF) {
-		return changed(p)
+		return false, changed(p)
 	} else if err != nil {
-		return err
+		return false, err
 	}
 	if n, _ := f.Read(make([]byte, 1)); n > 0 {
-		return changed(p)
+		return false, changed(p)
 	}
-	return nil
+	afterRead(p)
+	after, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	return after.Size() == opened.Size() && after.ModTime().Equal(opened.ModTime()), nil
 }
 
 func changed(p string) error {

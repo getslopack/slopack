@@ -95,11 +95,11 @@ func TestSnapshotQuiescesDependentsFirst(t *testing.T) {
 	}
 	want := []Step{
 		{Phase: domain.PhasePreflight},
+		{Phase: domain.PhaseCapture, Resource: "runtime:app"},
+		{Phase: domain.PhaseCapture, Resource: "runtime:worker"},
 		{Phase: domain.PhaseQuiesce, Resource: "runtime:worker"},
 		{Phase: domain.PhaseQuiesce, Resource: "runtime:app"},
 		{Phase: domain.PhaseCapture, Resource: "database:main"},
-		{Phase: domain.PhaseCapture, Resource: "runtime:app"},
-		{Phase: domain.PhaseCapture, Resource: "runtime:worker"},
 		{Phase: domain.PhaseResume, Resource: "runtime:app"},
 		{Phase: domain.PhaseResume, Resource: "runtime:worker"},
 		{Phase: domain.PhasePack},

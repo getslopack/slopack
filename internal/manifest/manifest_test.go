@@ -146,6 +146,53 @@ func TestRestorePlatforms(t *testing.T) {
 	}
 }
 
+func quiesced() *Manifest {
+	m := valid()
+	m.Consistency = &Consistency{Mode: ConsistencyQuiesced, StartedAt: "2026-12-14T00:00:01.5Z", EndedAt: "2026-12-14T00:00:03Z",
+		Runtimes:       []QuiescedRuntime{{Resource: "runtime:main", Method: "docker compose stop", Stopped: []string{"web"}, Running: []string{"db"}}},
+		UnknownWriters: []string{`service "db" publishes ports`}, Resumed: true}
+	return m
+}
+
+func TestConsistency(t *testing.T) {
+	b, err := quiesced().Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Parse(b)
+	if err != nil || got.Consistency == nil || got.Consistency.Runtimes[0].Stopped[0] != "web" || !got.Consistency.Resumed {
+		t.Fatalf("Parse = %+v, %v\n%s", got, err, b)
+	}
+	live := valid()
+	live.Consistency = &Consistency{Mode: ConsistencyLive}
+	if err := live.Validate(); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := map[string]func(*Manifest){
+		"unknown mode":     func(m *Manifest) { m.Consistency.Mode = "frozen" },
+		"live interval":    func(m *Manifest) { m.Consistency.Mode = ConsistencyLive },
+		"no interval":      func(m *Manifest) { m.Consistency.EndedAt = "" },
+		"local time":       func(m *Manifest) { m.Consistency.StartedAt = "2026-12-14T05:00:01+05:00" },
+		"no runtimes":      func(m *Manifest) { m.Consistency.Runtimes = nil },
+		"not a runtime":    func(m *Manifest) { m.Consistency.Runtimes[0].Resource = "database:main" },
+		"unknown resource": func(m *Manifest) { m.Consistency.Runtimes[0].Resource = "runtime:other" },
+		"no method":        func(m *Manifest) { m.Consistency.Runtimes[0].Method = "" },
+		"escape":           func(m *Manifest) { m.Consistency.UnknownWriters[0] = "a\x1b[2Jb" },
+		"empty service":    func(m *Manifest) { m.Consistency.Runtimes[0].Stopped = []string{""} },
+		"format 1":         func(m *Manifest) { m.FormatVersion = 1 },
+	}
+	for name, change := range tests {
+		m := quiesced()
+		change(m)
+		if err := m.Validate(); err == nil {
+			t.Errorf("%s: Validate accepted the manifest", name)
+		} else {
+			wantCode(t, err, CodeInvalid)
+		}
+	}
+}
+
 func TestValidate(t *testing.T) {
 	tests := map[string]func(*Manifest){
 		"snapshot id":       func(m *Manifest) { m.SnapshotID = "F322DF5E-1111-4444-8888-6F047323E07B" },
