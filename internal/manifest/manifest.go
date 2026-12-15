@@ -50,6 +50,8 @@ type Manifest struct {
 	// Bindings are the variables through which runtimes reach services.
 	// Format version 2 added them.
 	Bindings []domain.Binding `yaml:"bindings,omitempty"`
+	// Secrets are the variables of the secret files, without values.
+	Secrets []domain.SecretVariable `yaml:"secrets,omitempty"`
 }
 
 const (
@@ -413,13 +415,13 @@ var variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // format version 2 added.
 func (m *Manifest) validateModel() error {
 	kinds := map[domain.ResourceID]domain.Kind{}
-	modeled := len(m.Bindings) > 0
+	modeled := len(m.Bindings) > 0 || len(m.Secrets) > 0
 	for _, r := range m.Resources {
 		kinds[r.ID] = r.Kind
 		modeled = modeled || r.Environment != nil || r.Engine != nil
 	}
 	if modeled && m.FormatVersion < 2 {
-		return invalid("environment, engine, and bindings need format_version 2")
+		return invalid("environment, engine, bindings, and secrets need format_version 2")
 	}
 	served := func(k domain.Kind) bool { return k == domain.KindDatabase || k == domain.KindStorage }
 	for _, r := range m.Resources {
@@ -436,7 +438,9 @@ func (m *Manifest) validateModel() error {
 		}
 	}
 	seen := map[string]bool{}
+	bound := map[string]bool{}
 	for _, b := range m.Bindings {
+		bound[b.Variable] = true
 		key := string(b.Consumer) + "\x00" + b.Variable
 		switch {
 		case kinds[b.Consumer] != domain.KindRuntime || !served(kinds[b.Service]):
@@ -449,6 +453,43 @@ func (m *Manifest) validateModel() error {
 			return invalid("binding %s of %s is listed twice", b.Variable, b.Consumer)
 		}
 		seen[key] = true
+	}
+	return validateSecrets(m.Secrets, bound)
+}
+
+var secretClasses = []domain.SecretClass{domain.SecretBinding, domain.SecretExternal, domain.SecretData, domain.SecretGenerated, domain.SecretSetting}
+
+// validateSecrets checks the schema of the secret files. A file is either
+// opaque, with one external entry without a name, or a list of variables.
+func validateSecrets(secrets []domain.SecretVariable, bound map[string]bool) error {
+	opaque := map[string]bool{}
+	named := map[string]bool{}
+	seen := map[string]bool{}
+	for _, s := range secrets {
+		key := s.File + "\x00" + s.Name
+		switch {
+		case !projectFile(s.File):
+			return invalid("secret %q: %q is not a file of the project", s.Name, s.File)
+		case !slices.Contains(secretClasses, s.Class):
+			return invalid("secret %q of %s: class %q is not one of %q", s.Name, s.File, s.Class, secretClasses)
+		case s.Name == "" && s.Class != domain.SecretExternal:
+			return invalid("secret file %s: a file kept whole is external", s.File)
+		case s.Name != "" && !variableName.MatchString(s.Name):
+			return invalid("secret %q of %s: not a variable name", s.Name, s.File)
+		case s.Class == domain.SecretBinding && !bound[s.Name]:
+			return invalid("secret %s of %s: no binding names it", s.Name, s.File)
+		case seen[key]:
+			return invalid("secret %q of %s is listed twice", s.Name, s.File)
+		}
+		seen[key] = true
+		if s.Name == "" {
+			opaque[s.File] = true
+		} else {
+			named[s.File] = true
+		}
+		if opaque[s.File] && named[s.File] {
+			return invalid("secret file %s is kept whole and also has variables", s.File)
+		}
 	}
 	return nil
 }

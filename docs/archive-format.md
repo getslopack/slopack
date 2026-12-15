@@ -118,13 +118,14 @@ consistency:
 
 RESTORE.md states the mode. Older archives have no `consistency`; they were live.
 
-### Environment, engines, and bindings
+### Environment, engines, bindings, and secrets
 
 Since `format_version` 2, the manifest records what any adapter, such as a future restore target, can read without knowing the adapter that captured it. All of it is optional, and none of it holds secrets.
 
 - A runtime's `environment`: the `toolchains` and `package_managers` it needs, with versions and the project files that pin them; its container `images`, with digests and whether the archive holds them; and `dependencies`, `lockfile` if a restore fetches them from their registries, `offline` if the archive holds them.
 - A database's or storage's `engine`: the `name` and `version` of the server, such as `postgresql` `17.2`.
 - `bindings`: the variables through which a runtime reaches a database or storage, such as `DATABASE_URL`, without their values.
+- `secrets`: the variables of the secret files, by `name` and `file`, without their values, each with the `class` that says where a restore takes its value: `binding`, the address of a service, which a binding must name; `external`, a credential for something outside the project; `data`, a key the data was written with; `generated`, a secret the application can have anew; `setting`, a value that is not secret. A file kept whole has one `external` entry without a name.
 
 ```yaml
 resources:
@@ -145,9 +146,16 @@ bindings:
     variable: DATABASE_URL
     service: database:main
     database: app
+secrets:
+  - name: DATABASE_URL
+    file: .env
+    class: binding
+  - name: STRIPE_SECRET_KEY
+    file: .env
+    class: external
 ```
 
-`runtime.compose` records its images and `db.postgresql` its engine. Nothing records bindings yet.
+`runtime.compose` records its images and `db.postgresql` its engine. Nothing records bindings or secrets yet.
 
 ### Writing
 

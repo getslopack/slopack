@@ -203,6 +203,11 @@ func modeled() *Manifest {
 		Dependencies:    domain.DependenciesOffline,
 	}
 	m.Bindings = []domain.Binding{{Consumer: "runtime:main", Variable: "DATABASE_URL", Service: "database:main", Database: "app"}}
+	m.Secrets = []domain.SecretVariable{
+		{Name: "DATABASE_URL", File: ".env", Class: domain.SecretBinding},
+		{Name: "STRIPE_SECRET_KEY", File: ".env", Class: domain.SecretExternal},
+		{File: "config/master.key", Class: domain.SecretExternal},
+	}
 	return m
 }
 
@@ -225,6 +230,18 @@ func TestModel(t *testing.T) {
 		"unknown service":         func(m *Manifest) { m.Bindings[0].Service = "database:other" },
 		"bad variable":            func(m *Manifest) { m.Bindings[0].Variable = "DATABASE-URL" },
 		"binding twice":           func(m *Manifest) { m.Bindings = append(m.Bindings, m.Bindings[0]) },
+		"secret outside":          func(m *Manifest) { m.Secrets[1].File = "../.env" },
+		"unknown class":           func(m *Manifest) { m.Secrets[1].Class = "password" },
+		"bad secret name":         func(m *Manifest) { m.Secrets[1].Name = "STRIPE-KEY" },
+		"unbound binding":         func(m *Manifest) { m.Secrets[1].Class = domain.SecretBinding },
+		"secret twice":            func(m *Manifest) { m.Secrets = append(m.Secrets, m.Secrets[1]) },
+		"opaque not external":     func(m *Manifest) { m.Secrets[2].Class = domain.SecretData },
+		"opaque and named":        func(m *Manifest) { m.Secrets[2].File = ".env" },
+		"secrets in format 1": func(m *Manifest) {
+			m.FormatVersion, m.Bindings = 1, nil
+			m.Resources[0].Engine, m.Resources[1].Environment = nil, nil
+			m.Secrets = m.Secrets[2:]
+		},
 	}
 	for name, change := range tests {
 		m := modeled()

@@ -62,3 +62,27 @@ type Binding struct {
 	// points to one.
 	Database string `yaml:"database,omitempty"`
 }
+
+// SecretClass says where a restore takes the value of a secret variable.
+type SecretClass string
+
+const (
+	// SecretBinding is the address of a service; the target supplies it.
+	SecretBinding SecretClass = "binding"
+	// SecretExternal is a credential for something outside the project.
+	SecretExternal SecretClass = "external"
+	// SecretData is a key the data was written with; it comes from the archive.
+	SecretData SecretClass = "data"
+	// SecretGenerated is a secret of the application that can be new.
+	SecretGenerated SecretClass = "generated"
+	// SecretSetting is not a secret but is kept with them.
+	SecretSetting SecretClass = "setting"
+)
+
+// SecretVariable is a variable of a secret file, without its value. A file
+// slopack cannot parse has one entry without a name.
+type SecretVariable struct {
+	Name  string      `yaml:"name,omitempty"`
+	File  string      `yaml:"file"`
+	Class SecretClass `yaml:"class"`
+}
