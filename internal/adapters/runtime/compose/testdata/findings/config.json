@@ -1,0 +1,122 @@
+{
+  "name": "p",
+  "networks": {
+    "shared": {
+      "name": "shared",
+      "ipam": {},
+      "external": true
+    }
+  },
+  "secrets": {
+    "outside": {
+      "name": "p_outside",
+      "file": "@ROOT@/../ext/s.txt"
+    }
+  },
+  "services": {
+    "agent": {
+      "command": null,
+      "deploy": {
+        "resources": {
+          "reservations": {
+            "devices": [
+              {
+                "capabilities": [
+                  "gpu"
+                ],
+                "count": -1
+              }
+            ]
+          }
+        },
+        "placement": {}
+      },
+      "entrypoint": null,
+      "image": "example/agent:1",
+      "ipc": "host",
+      "network_mode": "host",
+      "runtime": "nvidia"
+    },
+    "app": {
+      "build": {
+        "context": "@ROOT@/../ext",
+        "dockerfile": "Dockerfile"
+      },
+      "cap_add": [
+        "NET_ADMIN"
+      ],
+      "command": null,
+      "devices": [
+        {
+          "source": "/dev/fuse",
+          "target": "/dev/fuse",
+          "permissions": "rwm"
+        }
+      ],
+      "entrypoint": null,
+      "env_file": [
+        {
+          "path": "@ROOT@/../ext/.env"
+        }
+      ],
+      "external_links": [
+        "other_db"
+      ],
+      "image": "example/app:1",
+      "networks": {
+        "shared": null
+      },
+      "pid": "host",
+      "privileged": true,
+      "secrets": [
+        {
+          "source": "outside",
+          "target": "/run/secrets/outside"
+        }
+      ],
+      "security_opt": [
+        "seccomp:unconfined"
+      ],
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "/var/run/docker.sock",
+          "target": "/var/run/docker.sock",
+          "bind": {}
+        },
+        {
+          "type": "bind",
+          "source": "@ROOT@/../ext",
+          "target": "/outside",
+          "bind": {}
+        },
+        {
+          "type": "volume",
+          "source": "legacy",
+          "target": "/legacy",
+          "volume": {}
+        },
+        {
+          "type": "volume",
+          "source": "nfs",
+          "target": "/nfs",
+          "volume": {}
+        }
+      ]
+    }
+  },
+  "volumes": {
+    "legacy": {
+      "name": "legacy",
+      "external": true
+    },
+    "nfs": {
+      "name": "p_nfs",
+      "driver_opts": {
+        "device": ":/srv",
+        "o": "addr=10.0.0.2",
+        "type": "nfs"
+      }
+    }
+  }
+}

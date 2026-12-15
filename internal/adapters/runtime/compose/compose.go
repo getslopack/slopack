@@ -146,9 +146,55 @@ func (c *Compose) Discover(ctx context.Context, in contracts.DiscoveryInput) (co
 	if err != nil || len(files) == 0 {
 		return contracts.DiscoveryResult{}, err
 	}
-	return contracts.DiscoveryResult{Resources: []domain.Resource{
+	f, err := c.classify(ctx)
+	if err != nil {
+		return contracts.DiscoveryResult{}, err
+	}
+	if n := len(f.unsupported); n > 0 {
+		msg := strings.Join(f.unsupported[:min(n, maxUnsupported)], "; ")
+		if n > maxUnsupported {
+			msg += fmt.Sprintf("; and %d more", n-maxUnsupported)
+		}
+		return contracts.DiscoveryResult{}, &domain.Error{Code: CodeUnsupportedKey, Resource: resourceID, Message: fmt.Sprintf(
+			"slopack does not support these Compose settings yet: %s; see docs/compatibility.md", msg)}
+	}
+	res := contracts.DiscoveryResult{Resources: []domain.Resource{
 		{ID: resourceID, Kind: domain.KindRuntime, AdapterID: ID, Required: true},
-	}}, nil
+	}}
+	for _, msg := range f.unsafe {
+		res.Warnings = append(res.Warnings, &domain.Error{Code: CodeUnsafe, Resource: resourceID,
+			Message: msg + "; a sandboxed verify (L3, L4) will refuse to start it"})
+	}
+	for _, msg := range f.notCaptured {
+		res.NotCaptured = append(res.NotCaptured, &domain.Error{Code: CodeNotCaptured, Resource: resourceID, Message: msg})
+	}
+	return res, nil
+}
+
+// classify checks the effective configuration. It holds interpolated
+// values, so it stays in memory, and findings name no values.
+func (c *Compose) classify(ctx context.Context) (findings, error) {
+	root, err := filepath.Abs(c.opt.ProjectDir)
+	if err != nil {
+		return findings{}, err
+	}
+	var cfg bytes.Buffer
+	if err := c.run(ctx, platform.Command{Stdout: &cfg}, "config", "--no-env-resolution", "--format", "json"); err != nil {
+		return findings{}, err
+	}
+	f, err := classify(cfg.Bytes(), root)
+	if err != nil {
+		return f, err
+	}
+	files, err := c.files(c.opt.ProjectDir)
+	if err != nil {
+		return f, err
+	}
+	paths := make([]string, len(files))
+	for i, file := range files {
+		paths[i] = filepath.Join(root, file)
+	}
+	return f, references(&f, root, paths)
 }
 
 // run runs docker compose with the project's files and name.

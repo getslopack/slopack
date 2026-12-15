@@ -1,0 +1,31 @@
+services:
+  app:
+    image: example/app:1
+    privileged: true
+    cap_add: [NET_ADMIN]
+    security_opt: ["seccomp:unconfined"]
+    devices: [/dev/fuse]
+    pid: host
+    external_links: [other_db]
+    env_file: [../ext/.env]
+    build: ../ext
+    networks: [shared]
+    secrets: [outside]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ../ext:/outside
+      - legacy:/legacy
+      - nfs:/nfs
+  agent:
+    image: example/agent:1
+    network_mode: host
+    ipc: host
+    runtime: nvidia
+    deploy: {resources: {reservations: {devices: [{capabilities: [gpu]}]}}}
+networks:
+  shared: {external: true}
+volumes:
+  legacy: {external: true}
+  nfs: {driver_opts: {type: nfs, o: addr=10.0.0.2, device: ":/srv"}}
+secrets:
+  outside: {file: ../ext/s.txt}

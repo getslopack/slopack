@@ -100,6 +100,9 @@ var codes = map[domain.Code]codeInfo{
 	"compose.ambiguous_files":  {SeverityBlocker, ExitBlocked},
 	"compose.invalid_argument": {SeverityError, ExitInput},
 	"compose.project_exists":   {SeverityBlocker, ExitBlocked},
+	"compose.not_captured":     {SeverityWarning, ExitPartial},
+	"compose.unsafe":           {SeverityWarning, ExitOK},
+	"compose.unsupported_key":  {SeverityBlocker, ExitBlocked},
 
 	"source.invalid_argument":    {SeverityError, ExitInput},
 	"source.excluded_by_default": {SeverityWarning, ExitOK},

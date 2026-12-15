@@ -30,6 +30,10 @@ type DiscoveryResult struct {
 	Resources []domain.Resource
 	// Warnings say what the snapshot will leave out, as in CaptureResult.
 	Warnings []error
+	// NotCaptured say what the snapshot cannot keep, such as data outside
+	// the project. Each is a *domain.Error with a stable code; it becomes a
+	// manual action, and the snapshot is partial.
+	NotCaptured []error
 }
 
 // Discoverer finds resources in a project. It must not mutate anything.

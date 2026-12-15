@@ -24,11 +24,13 @@ import (
 	"github.com/getslopack/slopack/internal/policy"
 )
 
-// recorder stands in for docker: it records commands, prints a config, and
-// lists the objects in existing, keyed by the first argument.
+// recorder stands in for docker: it records commands, prints config or a
+// config naming the project name, and lists the objects in existing, keyed
+// by the first argument.
 type recorder struct {
 	cmds     []platform.Command
 	name     string
+	config   string
 	existing map[string]string
 }
 
@@ -40,7 +42,9 @@ func (r *recorder) Run(ctx context.Context, c platform.Command) error {
 	if c.Stdout == nil {
 		return nil
 	}
-	if slices.Contains(c.Args, "config") {
+	if slices.Contains(c.Args, "config") && r.config != "" {
+		_, _ = io.WriteString(c.Stdout, r.config)
+	} else if slices.Contains(c.Args, "config") {
 		name := r.name
 		if name == "" {
 			name = "restored"
@@ -239,7 +243,7 @@ func TestCodesAreDocumented(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []domain.Code{CodeAmbiguousFiles, CodeInvalidArgument, CodeProjectExists} {
+	for _, c := range []domain.Code{CodeAmbiguousFiles, CodeInvalidArgument, CodeNotCaptured, CodeProjectExists, CodeUnsafe, CodeUnsupportedKey} {
 		if !regexp.MustCompile("(?m)^\\| `" + regexp.QuoteMeta(string(c)) + "` \\|").Match(b) {
 			t.Errorf("%s is not in docs/error-codes.md", c)
 		}

@@ -1,0 +1,71 @@
+x-defaults: &defaults
+  restart: unless-stopped
+services:
+  web:
+    <<: *defaults
+    build: {context: ./web, args: {X: "1"}}
+    image: example/web:1
+    command: ["serve"]
+    entrypoint: ["/entry"]
+    env_file: [app.env]
+    environment: {MODE: prod}
+    ports: ["8080:80"]
+    expose: ["81"]
+    depends_on: {db: {condition: service_healthy}}
+    healthcheck: {test: ["CMD", "true"], interval: 5s}
+    working_dir: /app
+    user: "1000:1000"
+    labels: {team: a}
+    annotations: {a: b}
+    container_name: web
+    hostname: web
+    domainname: example.test
+    extra_hosts: ["api.local:10.0.0.1"]
+    logging: {driver: json-file, options: {max-size: 1m}}
+    init: true
+    ulimits: {nofile: {soft: 1024, hard: 2048}}
+    platform: linux/amd64
+    pull_policy: missing
+    stop_grace_period: 5s
+    stop_signal: SIGTERM
+    tty: true
+    stdin_open: true
+    read_only: true
+    shm_size: 64m
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    group_add: [audio]
+    dns: [1.1.1.1]
+    security_opt: [no-new-privileges:true]
+    deploy: {replicas: 1, resources: {limits: {memory: 128M}}, restart_policy: {condition: on-failure}}
+    networks: [front]
+    secrets: [token]
+    configs: [settings]
+    volumes:
+      - ./data:/data
+      - cache:/cache
+      - /anon
+      - type: tmpfs
+        target: /run
+  sidecar:
+    image: busybox
+    network_mode: service:web
+    volumes_from: [web]
+    links: [web]
+  tools:
+    image: busybox
+    profiles: [tools]
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 100
+  db:
+    image: postgres:17
+    healthcheck: {test: ["CMD", "pg_isready"]}
+networks:
+  front: {}
+volumes:
+  cache: {driver: local}
+secrets:
+  token: {file: ./secret.txt}
+configs:
+  settings: {content: "a=1"}

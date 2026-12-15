@@ -1,0 +1,231 @@
+{
+  "configs": {
+    "settings": {
+      "name": "tmp1lf9diyv0e_settings",
+      "content": "a=1"
+    }
+  },
+  "name": "tmp1lf9diyv0e",
+  "networks": {
+    "default": {
+      "name": "tmp1lf9diyv0e_default",
+      "ipam": {}
+    },
+    "front": {
+      "name": "tmp1lf9diyv0e_front",
+      "ipam": {}
+    }
+  },
+  "secrets": {
+    "token": {
+      "name": "tmp1lf9diyv0e_token",
+      "file": "@ROOT@/secret.txt"
+    }
+  },
+  "services": {
+    "db": {
+      "command": null,
+      "entrypoint": null,
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "pg_isready"
+        ]
+      },
+      "image": "postgres:17",
+      "networks": {
+        "default": null
+      }
+    },
+    "sidecar": {
+      "command": null,
+      "depends_on": {
+        "web": {
+          "condition": "service_started",
+          "restart": true,
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "image": "busybox",
+      "links": [
+        "web"
+      ],
+      "network_mode": "service:web",
+      "volumes_from": [
+        "web"
+      ]
+    },
+    "tools": {
+      "profiles": [
+        "tools"
+      ],
+      "cpus": 0.5,
+      "command": null,
+      "entrypoint": null,
+      "image": "busybox",
+      "mem_limit": "268435456",
+      "networks": {
+        "default": null
+      },
+      "pids_limit": 100
+    },
+    "web": {
+      "annotations": {
+        "a": "b"
+      },
+      "build": {
+        "context": "@ROOT@/web",
+        "dockerfile": "Dockerfile",
+        "args": {
+          "X": "1"
+        }
+      },
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "serve"
+      ],
+      "configs": [
+        {
+          "source": "settings"
+        }
+      ],
+      "container_name": "web",
+      "depends_on": {
+        "db": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "deploy": {
+        "replicas": 1,
+        "resources": {
+          "limits": {
+            "memory": "134217728"
+          }
+        },
+        "restart_policy": {
+          "condition": "on-failure"
+        },
+        "placement": {}
+      },
+      "dns": [
+        "1.1.1.1"
+      ],
+      "domainname": "example.test",
+      "entrypoint": [
+        "/entry"
+      ],
+      "environment": {
+        "MODE": "prod"
+      },
+      "env_file": [
+        {
+          "path": "@ROOT@/app.env"
+        }
+      ],
+      "expose": [
+        "81"
+      ],
+      "extra_hosts": [
+        "api.local=10.0.0.1"
+      ],
+      "group_add": [
+        "audio"
+      ],
+      "hostname": "web",
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "true"
+        ],
+        "interval": "5s"
+      },
+      "image": "example/web:1",
+      "init": true,
+      "labels": {
+        "team": "a"
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "1m"
+        }
+      },
+      "networks": {
+        "front": null
+      },
+      "platform": "linux/amd64",
+      "ports": [
+        {
+          "mode": "ingress",
+          "target": 80,
+          "published": "8080",
+          "protocol": "tcp"
+        }
+      ],
+      "pull_policy": "missing",
+      "read_only": true,
+      "restart": "unless-stopped",
+      "secrets": [
+        {
+          "source": "token",
+          "target": "/run/secrets/token"
+        }
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "shm_size": "67108864",
+      "stdin_open": true,
+      "stop_grace_period": "5s",
+      "stop_signal": "SIGTERM",
+      "tmpfs": [
+        "/tmp"
+      ],
+      "tty": true,
+      "ulimits": {
+        "nofile": {
+          "soft": 1024,
+          "hard": 2048
+        }
+      },
+      "user": "1000:1000",
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "@ROOT@/data",
+          "target": "/data",
+          "bind": {}
+        },
+        {
+          "type": "volume",
+          "source": "cache",
+          "target": "/cache",
+          "volume": {}
+        },
+        {
+          "type": "volume",
+          "target": "/anon",
+          "volume": {}
+        },
+        {
+          "type": "tmpfs",
+          "target": "/run"
+        }
+      ],
+      "working_dir": "/app"
+    }
+  },
+  "volumes": {
+    "cache": {
+      "name": "tmp1lf9diyv0e_cache",
+      "driver": "local"
+    }
+  },
+  "x-defaults": {
+    "restart": "unless-stopped"
+  }
+}

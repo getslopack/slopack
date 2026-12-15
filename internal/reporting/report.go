@@ -73,6 +73,7 @@ type CheckResult struct {
 
 type ManualAction struct {
 	Resource domain.ResourceID `json:"resource,omitempty"`
+	Code     domain.Code       `json:"code,omitempty"`
 	Message  string            `json:"message"`
 }
 

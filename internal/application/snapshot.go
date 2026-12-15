@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -47,9 +48,17 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 	rep := reporting.New(NewID(), "snapshot")
 	defer finish(rep, start)
 
-	resources, warnings, err := discover(ctx, in.Adapters, in.ProjectDir, in.Declared)
-	for _, w := range warnings {
+	resources, d, err := discover(ctx, in.Adapters, in.ProjectDir, in.Declared)
+	for _, w := range d.Warnings {
 		rep.Warn(w)
+	}
+	for _, e := range d.NotCaptured {
+		a := reporting.ManualAction{Message: e.Error()}
+		var de *domain.Error
+		if errors.As(e, &de) {
+			a = reporting.ManualAction{Resource: de.Resource, Code: de.Code, Message: de.Message}
+		}
+		rep.ManualActions = append(rep.ManualActions, a)
 	}
 	if err != nil {
 		rep.Add(err)
@@ -231,9 +240,11 @@ func pack(w *archive.Writer, m *manifest.Manifest) error {
 
 // discover returns the declared resources and those the adapters find. When
 // the project has one runtime, each database runs inside it.
-func discover(ctx context.Context, reg *registry.Registry, dir string, declared []domain.Resource) ([]domain.Resource, []error, error) {
+// discover returns the resources, and in a DiscoveryResult without
+// resources what the adapters reported beyond them.
+func discover(ctx context.Context, reg *registry.Registry, dir string, declared []domain.Resource) ([]domain.Resource, contracts.DiscoveryResult, error) {
 	out := slices.Clone(declared)
-	var warnings []error
+	var found contracts.DiscoveryResult
 	for _, a := range reg.Adapters() {
 		d, ok := a.(contracts.Discoverer)
 		if !ok {
@@ -241,10 +252,11 @@ func discover(ctx context.Context, reg *registry.Registry, dir string, declared 
 		}
 		res, err := d.Discover(ctx, contracts.DiscoveryInput{ProjectDir: dir})
 		if err != nil {
-			return nil, warnings, err
+			return nil, found, err
 		}
 		out = append(out, res.Resources...)
-		warnings = append(warnings, res.Warnings...)
+		found.Warnings = append(found.Warnings, res.Warnings...)
+		found.NotCaptured = append(found.NotCaptured, res.NotCaptured...)
 	}
 	var runtimes []domain.ResourceID
 	for _, r := range out {
@@ -264,5 +276,5 @@ func discover(ctx context.Context, reg *registry.Registry, dir string, declared 
 			}
 		}
 	}
-	return out, warnings, nil
+	return out, found, nil
 }
