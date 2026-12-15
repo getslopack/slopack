@@ -105,23 +105,31 @@ Matching the running stack to the files uses container labels: `com.docker.compo
 
 ### Supported subset
 
-Service keys are checked against an allowlist. A key that is not listed here is unsupported until it is tested; an unsupported key in a required service blocks a complete snapshot.
+slopack checks the effective configuration from `config --no-env-resolution --format json` when it discovers the project, so a dry run reports the same as a snapshot. That output has variables resolved, so mount sources are real paths, and keeps `env_file` paths. It holds interpolated values, so it stays in memory; findings name services, keys, volumes, networks and paths, never values. `include` and `extends` are resolved in that output, so slopack reads them from the compose files, recursively.
 
-**Supported:** `image`, `build` with a context inside the project, `command`, `entrypoint`, `environment`, `env_file` inside the project, `ports`, `expose`, `depends_on`, `healthcheck`, `profiles`, `restart`, `working_dir`, `user`, `labels`, `networks` that the project creates, `secrets` and `configs` with a `file` inside the project.
+Keys are checked against an allowlist; a key that is not listed is unsupported until it is tested.
 
-**Volumes:** named volumes the project creates with the `local` driver, and bind mounts whose source is inside the project root.
+**Supported:** `annotations`, `attach`, `build`, `cap_drop`, `command`, `configs`, `container_name`, `cpu_shares`, `cpus`, `depends_on`, `deploy` (`endpoint_mode`, `labels`, `mode`, `placement`, `replicas`, `resources`, `restart_policy`, `rollback_config`, `update_config`), `develop`, `dns`, `dns_opt`, `dns_search`, `domainname`, `entrypoint`, `env_file`, `environment`, `expose`, `extra_hosts`, `group_add`, `healthcheck`, `hostname`, `image`, `init`, `labels`, `links`, `logging`, `mem_limit`, `mem_reservation`, `memswap_limit`, `networks`, `pids_limit`, `platform`, `ports`, `post_start`, `pre_stop`, `profiles`, `pull_policy`, `read_only`, `restart`, `scale`, `secrets`, `shm_size`, `stdin_open`, `stop_grace_period`, `stop_signal`, `tmpfs`, `tty`, `ulimits`, `user`, `volumes`, `volumes_from`, `working_dir`, and `x-` extensions. At the top level: `name`, `services`, `networks`, `volumes`, `secrets`, `configs`, and `x-` extensions. `network_mode: service:…` shares a network namespace inside the project and is supported; `security_opt: no-new-privileges` only restricts the service.
+
+**Volumes:** named volumes with the `local` driver and no driver options, anonymous volumes, `tmpfs` and `image` mounts, and bind mounts whose source is inside the project root.
+
+**Not captured** (`compose.not_captured`): what lives outside the project is not in the archive. Each finding is a manual action, and the snapshot is partial (exit 4):
+
+- bind mounts, `env_file`, build contexts, and secret or config files outside the project root;
+- files that `include` or `extends` name outside the project root, or with variables or URLs slopack cannot check;
+- external volumes, networks, secrets and configs;
+- volumes with a driver other than `local`, or with driver options, such as NFS.
+
+**Unsafe to run** (`compose.unsafe`): the snapshot keeps these, but a sandboxed verify (L3, L4) will refuse to start the service, so the snapshot gets a warning:
+
+- `privileged`, `cap_add`, `security_opt` other than `no-new-privileges`, `devices`, `device_cgroup_rules`, `gpus`, device reservations under `deploy.resources`;
+- `network_mode`, `pid`, `ipc`, `uts`, `cgroup` or `userns_mode` set to `host`, or to `container:…`; `volumes_from: container:…`; `external_links`;
+- a `runtime` other than `runc`, and `use_api_socket`;
+- the Docker socket (`docker.sock`, `podman.sock`, `containerd.sock`) as a bind mount, and named pipes.
+
+**Unsupported** (`compose.unsupported_key`): any other key blocks the snapshot, for example `sysctls`, `cgroup_parent`, `label_file`, or `mac_address`, as do volume mounts of other types. The blocker lists up to 10 of them.
 
 **Allowed with changes in verify and restore:** `container_name` and published `ports`. They would collide with the original stack, so the verification configuration drops them.
-
-**Blocked:**
-
-- `privileged`, `cap_add`, `security_opt`, `devices`, `userns_mode: host`
-- `network_mode` `host`, `service:…`, or `container:…`; `pid: host`; `ipc: host`
-- the Docker socket or any bind mount outside the project root
-- external volumes and networks, and volume drivers other than `local`
-- `include` or `extends` pointing outside the project root
-
-All of these appear as plain keys in `config --format json`, so the checks need no extra parsing.
 
 ## PostgreSQL
 

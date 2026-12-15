@@ -52,6 +52,7 @@ Registration fails if an adapter declares a phase without implementing its inter
 - Payload files go through `ArtifactWriter` and `ArtifactReader`. The core decides where they live in the archive; the adapter names files relative to its resource namespace and marks sensitive ones.
 - An adapter does not encrypt or compress the archive and does not import another adapter.
 - If some systems cannot hold what it captured, `Capture` says so in `CaptureResult.Platforms`. An adapter that captures files passes their paths to `platform.PortabilityLimits`.
+- What a snapshot leaves out goes in `Warnings` of `DiscoveryResult` or `CaptureResult`. What the user must restore by hand, such as data outside the project, goes in `DiscoveryResult.NotCaptured`: each becomes a manual action, and the snapshot is partial. Discovery reports both, so a dry run shows them.
 
 ## Registration
 

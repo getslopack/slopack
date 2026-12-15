@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,6 +12,7 @@ import (
 
 	"filippo.io/age"
 
+	"github.com/getslopack/slopack/internal/adapters/runtime/compose"
 	"github.com/getslopack/slopack/internal/adapters/source/filesystem"
 	"github.com/getslopack/slopack/internal/adapters/source/git"
 	"github.com/getslopack/slopack/internal/archive"
@@ -188,5 +190,46 @@ func TestDiscoveryWarnings(t *testing.T) {
 	status(t, rep, reporting.StatusPassed)
 	if !hasWarning(rep, git.CodeNotInstalled) {
 		t.Errorf("warnings = %+v", rep.Warnings)
+	}
+}
+
+// composeConfig stands in for docker: every command prints the config.
+type composeConfig string
+
+func (c composeConfig) Run(_ context.Context, cmd platform.Command) error {
+	if cmd.Stdout != nil {
+		_, _ = io.WriteString(cmd.Stdout, string(c))
+	}
+	return nil
+}
+
+// TestNotCapturedMakesSnapshotPartial checks that data a snapshot cannot
+// keep becomes a manual action, in a dry run and in the snapshot.
+func TestNotCapturedMakesSnapshotPartial(t *testing.T) {
+	e := newEnv(t)
+	if err := os.MkdirAll(e.project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.project, "compose.yaml"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := compose.New(compose.Options{ProjectDir: e.project, Runner: composeConfig(
+		`{"name":"app","services":{"web":{"volumes":[{"type":"bind","source":"/srv/data","target":"/d"}]}}}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dryRun := range []bool{true, false} {
+		rep := Snapshot(context.Background(), SnapshotInput{
+			ProjectDir: e.project, ProjectName: "app", Output: e.output, DryRun: dryRun,
+			Recipients: []age.Recipient{e.identity.Recipient()}, Adapters: register(t, c), Version: "0.0.0-test",
+		})
+		status(t, rep, reporting.StatusPartial)
+		if len(rep.ManualActions) != 1 || rep.ManualActions[0].Code != compose.CodeNotCaptured ||
+			rep.ManualActions[0].Resource != "runtime:main" || !strings.Contains(rep.ManualActions[0].Message, "/srv/data") {
+			t.Errorf("dry run %v: manual actions %+v", dryRun, rep.ManualActions)
+		}
+	}
+	if _, err := os.Stat(e.output); err != nil {
+		t.Errorf("a partial snapshot is still written: %v", err)
 	}
 }

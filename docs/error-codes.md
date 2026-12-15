@@ -140,7 +140,10 @@ These come from discovery and adapters, not from the user: the configuration rej
 |---|---|---|---|
 | `compose.ambiguous_files` | blocker | 3 | The project has more than one default compose file. Name the files in `.slopack.yaml`. |
 | `compose.invalid_argument` | error | 2 | A project name, compose file, service, or variable name is not valid, or a variable would change how `docker` itself runs. |
+| `compose.not_captured` | warning | 4 | Part of the project lives outside it: a bind mount, `env_file`, build context, secret or config file outside the project, a file that `include` or `extends` names outside it, an external volume or network, or a volume with a non-local driver or driver options. It is reported as a manual action, and the snapshot is partial. |
 | `compose.project_exists` | blocker | 3 | Docker already has containers, volumes, or networks of the Compose project a restore would create. The project name comes from the target directory's name or from `name:` in the compose file. Restore into a directory with another name. |
+| `compose.unsafe` | warning | 0 | A service uses a setting a sandbox must refuse, such as `privileged`, `cap_add`, devices, host namespaces, or the Docker socket. The snapshot keeps it, but a sandboxed verify (L3, L4) will not start it. |
+| `compose.unsupported_key` | blocker | 3 | A service or the project uses a Compose setting slopack does not support yet; see [compatibility.md](compatibility.md#supported-subset). |
 
 ### Filesystem source
 
