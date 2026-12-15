@@ -459,11 +459,11 @@ func (c *Compose) PrepareRuntime(ctx context.Context) error {
 	return nil
 }
 
-// Cleanup stops the services started for the restore, keeping their data.
-// Without a successful PrepareRuntime the name may belong to another
-// project, so it does nothing.
-func (c *Compose) Cleanup(ctx context.Context, _ contracts.CleanupInput) error {
-	if !c.prepared {
+// Cleanup stops the services started for the restore, keeping their data,
+// unless the application was started. Without a successful PrepareRuntime
+// the name may belong to another project, so it does nothing.
+func (c *Compose) Cleanup(ctx context.Context, in contracts.CleanupInput) error {
+	if !c.prepared || in.KeepRunning {
 		return ctx.Err()
 	}
 	return c.StopServices(ctx)

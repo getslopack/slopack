@@ -19,7 +19,7 @@ For a Docker Compose project:
 - `inspect` to see what a snapshot would take before taking it, `verify` to check an archive, and `restore` into a fresh directory;
 - `--consistency quiesced`, which pauses your app's services for the few seconds the snapshot takes, so the database, volumes, and files all match.
 
-What it does not do: encrypt with a passphrase instead of a key, start the restored app for you, or boot the restored app to prove it works. `verify` checks that the archive is whole and decrypts; starting the app is up to you.
+What it does not do: encrypt with a passphrase instead of a key, or boot the restored app to prove it works. `verify` checks that the archive is whole and decrypts.
 
 ## Install
 
@@ -87,10 +87,12 @@ slopack restore ../app.slopack --target ../app-restored --identity ~/keys/app.ag
 cd ../app-restored && docker compose up --detach
 ```
 
+Or add `--start`, and the restore brings the whole project up once the data is in, waits until its services are healthy, and leaves it running.
+
 ## Good to know
 
 - The restored Compose project is named after the target directory, unless the compose file sets `name:`. slopack will not reuse a name Docker already knows, so give the copy a different directory name than the original.
-- A restore starts the database services to load their dumps, with the ports and `container_name` of the compose file. If the original project is running on the same machine and publishes the same ports, stop it first.
+- A restore starts the database services to load their dumps, and with `--start` the whole project, with the ports and `container_name` of the compose file. If the original project is running on the same machine and publishes the same ports, stop it first.
 - An archive that can be restored only on some systems, because of `platforms` in the config or file names another system cannot hold, says so in the snapshot report and in `RESTORE.md`. Add `--require-portable` to make that an error instead.
 - slopack keeps a lock and a small journal in `.slopack/` inside the project and never packs it. Add `.slopack/` to your `.gitignore`.
 - Most projects need no config at all. When one does, it goes in `.slopack.yaml`; see [docs/config.md](docs/config.md).

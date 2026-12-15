@@ -45,7 +45,7 @@ The limits are listed in [archive-format.md](archive-format.md). A damaged or tr
 
 ### Malicious code or images in a restored project
 
-A trusted project can still contain hostile dependencies. slopack does not start a restored application. A restore starts only the database services it loads dumps into, in a new Compose project, with the settings of the compose file, and stops them when it is done. The snapshot warns about settings that give a service power over the host, such as privileged mode, host namespaces, devices, or the Docker socket (`compose.unsafe`); see [compatibility.md](compatibility.md#supported-subset).
+A trusted project can still contain hostile dependencies. A restore starts the database services it loads dumps into, in a new Compose project, with the settings of the compose file, and stops them when it is done. It starts the whole application only with `--start`, which the plan shows before it is approved. The snapshot warns about settings that give a service power over the host, such as privileged mode, host namespaces, devices, or the Docker socket (`compose.unsafe`); see [compatibility.md](compatibility.md#supported-subset).
 
 Docker containers are not a VM, and slopack does not isolate the services it starts from the network or the host beyond what the compose file says. For archives you do not trust, restore in a disposable VM with a firewall that blocks outbound traffic.
 
@@ -76,7 +76,7 @@ Volumes are copied by a container of the helper image, which sees only the volum
 
 ## Side effects of a restored application
 
-An application that starts can still send email, charge cards, or call webhooks. slopack never starts the application: a restore starts only the database services, to load their dumps. When you start the restored project yourself, it uses the secrets the archive holds, so check `.env` first if the copy must not reach production services.
+An application that starts can still send email, charge cards, or call webhooks. slopack starts the application only when `restore --start` asks for it; otherwise a restore starts only the database services, to load their dumps. A started copy uses the secrets the archive holds, so check `.env` before starting it if the copy must not reach production services.
 
 ## Platform limits
 

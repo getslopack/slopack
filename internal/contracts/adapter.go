@@ -144,6 +144,9 @@ type Quiescer interface {
 
 type CleanupInput struct {
 	Resource domain.Resource
+	// KeepRunning is set when the restore started the application from
+	// this resource, which must stay running.
+	KeepRunning bool
 }
 
 type Cleaner interface {
