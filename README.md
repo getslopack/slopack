@@ -10,7 +10,21 @@ slopack is a local-first CLI for portable, encrypted, verifiable snapshots of a 
 
 `github.com/getslopack/slopack`
 
-Releases are not published yet. Build from a checkout.
+## Install
+
+Alpha releases are on [GitHub Releases](https://github.com/getslopack/slopack/releases), for Linux, macOS, and Windows on amd64 and arm64. The archive format, flags, and reports may change between alpha releases. macOS binaries are signed and notarized.
+
+Check a download before you run it. `checksums.txt` is signed with [Sigstore](https://www.sigstore.dev/) by the release workflow, and every archive has build provenance and an SPDX SBOM:
+
+```bash
+cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github.com/getslopack/slopack/\.github/workflows/release\.yml@refs/tags/v'
+sha256sum --ignore-missing -c checksums.txt
+gh attestation verify slopack_0.1.0-alpha.1_linux_amd64.tar.gz --repo getslopack/slopack
+```
+
+Or build from a checkout, below.
 
 ## Requirements
 
