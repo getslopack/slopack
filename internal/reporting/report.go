@@ -100,6 +100,8 @@ type Report struct {
 	RequestedLevel Level            `json:"requested_level,omitempty"`
 	AchievedLevel  Level            `json:"achieved_level,omitempty"`
 	Signature      *Signature       `json:"signature,omitempty"`
+	FileSignature  *Signature       `json:"file_signature,omitempty"`
+	Attestations   []Attestation    `json:"attestations,omitempty"`
 	Resources      []ResourceResult `json:"resources"`
 	Checks         []CheckResult    `json:"checks"`
 	Errors         []Issue          `json:"errors"`
@@ -116,6 +118,39 @@ type Signature struct {
 	Status      string `json:"status"`
 	Principals  string `json:"principals,omitempty"`
 	Fingerprint string `json:"fingerprint,omitempty"`
+}
+
+// AttestationMismatch is the status of an attestation of another archive.
+const AttestationMismatch = "mismatch"
+
+// Attestation is a signed statement that the archive was checked: status
+// is the trust of its signer as for Signature, or mismatch. New marks the
+// one this command wrote.
+type Attestation struct {
+	Status      string `json:"status"`
+	Level       string `json:"level,omitempty"`
+	FinishedAt  string `json:"finished_at,omitempty"`
+	Principals  string `json:"principals,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+	New         bool   `json:"new,omitempty"`
+}
+
+// Merge adds the report of a check run after this command, such as the
+// verify of snapshot --verify, keeping this report's command and ids.
+func (r *Report) Merge(o *Report) {
+	r.RequestedLevel, r.AchievedLevel = o.RequestedLevel, o.AchievedLevel
+	r.FileSignature, r.Attestations = o.FileSignature, o.Attestations
+	if o.Signature != nil {
+		r.Signature = o.Signature
+	}
+	r.Checks = append(r.Checks, o.Checks...)
+	r.Errors = append(r.Errors, o.Errors...)
+	r.Warnings = append(r.Warnings, o.Warnings...)
+	r.Blockers = append(r.Blockers, o.Blockers...)
+	r.ManualActions = append(r.ManualActions, o.ManualActions...)
+	if o.Cleanup == ItemFailed {
+		r.Cleanup = ItemFailed
+	}
 }
 
 func New(operationID, command string) *Report {

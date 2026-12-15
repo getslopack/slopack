@@ -8,12 +8,24 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 
 	"golang.org/x/crypto/ssh"
 )
 
-// NamespaceArchive is the SSHSIG namespace of an archive's manifest.
-const NamespaceArchive = "slopack-archive@getslopack.dev"
+// SSHSIG namespaces: what a signature is for.
+const (
+	// NamespaceArchive signs an archive's manifest, inside the encryption.
+	NamespaceArchive = "slopack-archive@getslopack.dev"
+	// NamespaceFile signs an encrypted archive file, beside it.
+	NamespaceFile = "slopack-file@getslopack.dev"
+	// NamespaceAttestation signs the DSSE envelope of an attestation.
+	NamespaceAttestation = "slopack-attestation@getslopack.dev"
+)
+
+// SignatureSuffix names the detached signature of an archive file:
+// app.slopack.sig.
+const SignatureSuffix = ".sig"
 
 // MaxSignature bounds the size of an armored signature.
 const MaxSignature = 16 << 10
@@ -30,6 +42,15 @@ type Signature struct {
 
 // ParseSignature reads an armored SSHSIG.
 func ParseSignature(armored []byte) (*Signature, error) {
+	blob, err := Unarmor(armored)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSignatureBlob(blob)
+}
+
+// Unarmor returns the binary SSHSIG of an armored one.
+func Unarmor(armored []byte) ([]byte, error) {
 	if len(armored) > MaxSignature {
 		return nil, fmt.Errorf("signature is larger than %d bytes", MaxSignature)
 	}
@@ -37,7 +58,15 @@ func ParseSignature(armored []byte) (*Signature, error) {
 	if block == nil || block.Type != "SSH SIGNATURE" || len(bytes.TrimSpace(rest)) > 0 {
 		return nil, errors.New("not an armored SSH signature")
 	}
-	blob, ok := bytes.CutPrefix(block.Bytes, []byte(magic))
+	return block.Bytes, nil
+}
+
+// ParseSignatureBlob reads a binary SSHSIG.
+func ParseSignatureBlob(blob []byte) (*Signature, error) {
+	if len(blob) > MaxSignature {
+		return nil, fmt.Errorf("signature is larger than %d bytes", MaxSignature)
+	}
+	blob, ok := bytes.CutPrefix(blob, []byte(magic))
 	if !ok {
 		return nil, errors.New("not an SSHSIG")
 	}
@@ -74,6 +103,12 @@ func ParseSignature(armored []byte) (*Signature, error) {
 
 // Verify checks that the signature is over message in namespace.
 func (s *Signature) Verify(message []byte, namespace string) error {
+	return s.VerifyReader(bytes.NewReader(message), namespace)
+}
+
+// VerifyReader checks that the signature is over what r reads, in
+// namespace, without holding it in memory.
+func (s *Signature) VerifyReader(r io.Reader, namespace string) error {
 	if s.Namespace != namespace {
 		return fmt.Errorf("signed for namespace %q, not %q", s.Namespace, namespace)
 	}
@@ -81,14 +116,14 @@ func (s *Signature) Verify(message []byte, namespace string) error {
 	if s.Key.Type() == ssh.KeyAlgoRSA && s.sig.Format != ssh.KeyAlgoRSASHA256 && s.sig.Format != ssh.KeyAlgoRSASHA512 {
 		return fmt.Errorf("RSA signature format %q is not allowed", s.sig.Format)
 	}
-	var digest []byte
+	h := sha512.New()
 	if s.hashAlg == "sha256" {
-		h := sha256.Sum256(message)
-		digest = h[:]
-	} else {
-		h := sha512.Sum512(message)
-		digest = h[:]
+		h = sha256.New()
 	}
+	if _, err := io.Copy(h, r); err != nil {
+		return err
+	}
+	digest := h.Sum(nil)
 	signed := append([]byte(magic), ssh.Marshal(struct {
 		Namespace string
 		Reserved  string

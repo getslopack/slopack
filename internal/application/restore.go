@@ -38,6 +38,9 @@ type RestoreInput struct {
 	AppChecks bool
 	// Trust is whom the signature check trusts.
 	Trust trust.Policy
+	// manifestData, if set, receives the manifest of an archive that
+	// passed its integrity and signature checks.
+	manifestData *[]byte
 	// Approve is the plan_id approved with --approve.
 	Approve     string
 	Interactive bool
@@ -76,6 +79,9 @@ func run(ctx context.Context, in RestoreInput, op planner.Operation, rep *report
 	rep.SnapshotID = m.SnapshotID
 	if !checkSignature(x, in.Trust, rep) {
 		return false
+	}
+	if in.manifestData != nil {
+		*in.manifestData = x.ManifestData
 	}
 	if err := platformCheck(m); err != nil {
 		rep.Add(err)

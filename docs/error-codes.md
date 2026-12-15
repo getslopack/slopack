@@ -137,7 +137,10 @@ An archive signed with `snapshot --sign` holds a signature of its manifest; `ver
 
 | Code | Severity | Exit | Meaning |
 |---|---|---|---|
-| `trust.signature_invalid` | blocker | 3 | The archive's signature does not match its manifest, is for another use, or cannot be read. The archive may have been changed after it was signed: the integrity check is blocked, and restore writes nothing. |
+| `trust.attest_failed` | error | 1 | `verify --attest` or `snapshot --verify` checked the archive, but could not sign or write its attestation. The report of the check stands. |
+| `trust.attestation_invalid` | warning | 0 | An envelope in the archive's `.att` file cannot be read, or none of its signatures holds. It is listed as `invalid` and not trusted. |
+| `trust.attestation_mismatch` | warning | 0 | An attestation in the archive's `.att` file names another manifest, so it is about another archive. It is listed as `mismatch` and not trusted. |
+| `trust.signature_invalid` | blocker | 3 | The archive's signature does not match its manifest, or its detached signature `app.slopack.sig` does not match the file; or a signature is for another use, or cannot be read. The archive may have been changed after it was signed: the integrity check is blocked, and restore writes nothing. |
 | `trust.signature_required` | blocker | 3 | `--require-signature` or `SLOPACK_REQUIRE_SIGNATURE=1` was given, and the archive is not signed, or is signed by a key no allowed signer lists for its date. The integrity check is blocked, and restore writes nothing. |
 | `trust.sign_failed` | error | 1 | `ssh-keygen` could not sign the manifest with the signing key: the key is missing, the agent does not hold it, or a hardware key was not touched. Nothing is published. |
 | `trust.signers_invalid` | error | 2 | The allowed signers file cannot be read or has a line slopack does not understand, or the keys of a GitHub user cannot be fetched. |

@@ -55,6 +55,10 @@ What a signature does not prove:
 
 `--require-signature` is a flag and an environment variable, not part of `.slopack.yaml`, because that file comes inside the archive being checked.
 
+`snapshot --detached-signature` also signs the encrypted file into `app.slopack.sig`, which anyone can check without decrypting: it tells whoever has the file who signed it. `verify` refuses an archive whose detached signature does not hold, before it decrypts it.
+
+An attestation, written by `verify --attest` or `snapshot --verify`, says that its signer restored the archive in a sandbox and what the checks found, no more: a check that was not run is not in it, and resources that were not verified are listed. It is not encrypted, so it holds no paths, host names, or secrets, and names application checks without their commands, queries, or request paths. `verify` lists the attestations beside an archive with the trust of each signer, as for archives, and reports one whose manifest is not the archive's as `mismatch`, not trusted. Its dates are written by its signer, as an archive's are.
+
 ### Malicious code or images in a restored project
 
 A trusted project can still contain hostile dependencies. A restore starts the database services it loads dumps into, in a new Compose project, with the settings of the compose file, and stops them when it is done. It starts the whole application only with `--start`, which the plan shows before it is approved. The snapshot warns about settings that give a service power over the host, such as privileged mode, host namespaces, devices, or the Docker socket (`compose.unsafe`); see [compatibility.md](compatibility.md#supported-subset).

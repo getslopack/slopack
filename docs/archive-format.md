@@ -284,6 +284,38 @@ The helper writes two entry types of its own, which never reach the archive: `s`
 
 A restore creates the volume, and fails with `volume.exists` if it already exists. The helper then extracts the tar into it: it requires the volume to be empty, refuses entries of other types, creates every path through a root that no symbolic link can leave, and never replaces an entry.
 
+## Files beside an archive
+
+Two files may sit beside `app.slopack`. Neither is encrypted, and neither is needed to restore it.
+
+- **`app.slopack.sig`**, written by `snapshot --detached-signature`: an armored SSHSIG of the encrypted file in the namespace `slopack-file@getslopack.dev`. Anyone can check it without decrypting, at the cost of telling them who signed. `verify` checks it, if it is there, before it decrypts the archive.
+- **`app.slopack.att`**, the archive's attestations, one per line, each a [DSSE](https://github.com/secure-systems-lab/dsse/blob/master/envelope.md) envelope as compact JSON. A new attestation is appended; the others are never rewritten. The envelope's payload type is `application/vnd.in-toto+json`, its payload an [in-toto Statement v1](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md) with the predicate type `https://getslopack.dev/attestation/verify/v1`, and each signature a binary SSHSIG, base64-encoded, over DSSE's pre-authentication encoding in the namespace `slopack-attestation@getslopack.dev`, with the key's SHA-256 fingerprint as `keyid`.
+
+The statement's subjects are `manifest.yaml`, with the SHA-256 of the manifest's bytes, and the archive file by its base name, with the SHA-256 of the encrypted file. An attestation applies to an archive whose manifest it names, even if the file was encrypted again. The predicate:
+
+```json
+{
+  "snapshot_id": "…",
+  "level": "application",
+  "slopack": "0.4.0",
+  "platform": {"os": "linux", "arch": "amd64"},
+  "target": "local",
+  "started_at": "2026-12-15T10:00:00Z",
+  "finished_at": "2026-12-15T10:03:12Z",
+  "checks": [
+    {"check": "integrity", "result": "passed"},
+    {"check": "start runtime:main", "result": "passed"},
+    {"check": "http GET app:8080", "result": "passed"},
+    {"check": "exec app", "result": "passed"}
+  ],
+  "not_verified": []
+}
+```
+
+`level` is the level the check reached, `checks` are the checks of the report in order, and `not_verified` the resources it could not verify. An application check is named by its type and where it runs, without its command, query, or request path: the file is not encrypted, and those come from inside the archive.
+
+A reader limits `.att` to 64 MiB and one envelope to 1 MiB, and `.sig` to 16 KiB.
+
 ## Versioning
 
 The archive's `format_version` lives in `manifest.yaml`. Because the manifest is last and encrypted, a reader learns the format version only after a full authenticated read. A reader that does not support the version stops without publishing anything and reports which slopack version it needs. Which versions are read and what counts as a breaking change is in [compatibility.md](compatibility.md#format-versions).

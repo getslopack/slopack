@@ -73,11 +73,9 @@ func Check(manifestData, signature []byte, createdAt time.Time, p Policy) (res R
 		res.Status = StatusInvalid
 		return res, nil, &domain.Error{Code: CodeSignatureInvalid, Message: "the archive's signature is not valid: " + perr.Error()}
 	}
-	if s, ok := Find(p.Signers, sig.Key, NamespaceArchive, createdAt); ok {
-		res.Status, res.Principals = StatusSigned, s.Principals
+	if res = Trusted(p.Signers, sig.Key, NamespaceArchive, createdAt); res.Status == StatusSigned {
 		return res, nil, nil
 	}
-	res.Status = StatusUnknownSigner
 	e := &domain.Error{Code: CodeUnknownSigner, Message: fmt.Sprintf(
 		"the archive is signed by %s, which is not a trusted signer; add the key to allowed_signers to trust it", res.Fingerprint)}
 	if p.Require {
@@ -85,6 +83,16 @@ func Check(manifestData, signature []byte, createdAt time.Time, p Policy) (res R
 		return res, nil, e
 	}
 	return res, e, nil
+}
+
+// Trusted says whether a signer of signers may sign with key in namespace
+// at t: signed, with its principals, or unknown_signer.
+func Trusted(signers []Signer, key ssh.PublicKey, namespace string, t time.Time) Result {
+	res := Result{Status: StatusUnknownSigner, Fingerprint: Fingerprint(key)}
+	if s, ok := Find(signers, key, namespace, t); ok {
+		res.Status, res.Principals = StatusSigned, s.Principals
+	}
+	return res
 }
 
 // DefaultSigners is the allowed signers file read when none is given:
@@ -168,6 +176,9 @@ func GitHubSigners(ctx context.Context, user string) ([]Signer, error) {
 	return out, nil
 }
 
+// SignFunc returns the armored SSHSIG of what r reads, in namespace.
+type SignFunc func(ctx context.Context, namespace string, r io.Reader) ([]byte, error)
+
 // KeygenSigner signs with ssh-keygen -Y sign, so the private key stays in
 // ssh-agent, on a hardware key, or in its file. Key is a public key whose
 // private half is in the agent or beside it, or a private key file.
@@ -176,8 +187,8 @@ type KeygenSigner struct {
 	Key    string
 }
 
-// Sign returns the armored SSHSIG of data in the archive namespace.
-func (k KeygenSigner) Sign(ctx context.Context, data []byte) ([]byte, error) {
+// SignIn returns the armored SSHSIG of what r reads, in namespace.
+func (k KeygenSigner) SignIn(ctx context.Context, namespace string, r io.Reader) ([]byte, error) {
 	var out bytes.Buffer
 	// Only ssh-keygen reaches the agent; other commands do not inherit it.
 	var settings map[string]string
@@ -185,8 +196,8 @@ func (k KeygenSigner) Sign(ctx context.Context, data []byte) ([]byte, error) {
 		settings = map[string]string{"SSH_AUTH_SOCK": sock}
 	}
 	err := k.Runner.Run(ctx, platform.Command{
-		Path: "ssh-keygen", Args: []string{"-Y", "sign", "-n", NamespaceArchive, "-f", k.Key},
-		Settings: settings, Stdin: bytes.NewReader(data), Stdout: &out,
+		Path: "ssh-keygen", Args: []string{"-Y", "sign", "-n", namespace, "-f", k.Key},
+		Settings: settings, Stdin: r, Stdout: &out,
 	})
 	if err != nil {
 		return nil, &domain.Error{Code: CodeSignFailed, Message: fmt.Sprintf("ssh-keygen could not sign with %s: %v", k.Key, err)}

@@ -61,15 +61,34 @@ func (r *Report) WriteText(w io.Writer, red *policy.Redactor) error {
 		}
 		fmt.Fprintf(&b, "Level: %s requested, %s achieved\n", out.RequestedLevel, achieved)
 	}
-	if s := out.Signature; s != nil {
-		fmt.Fprintf(&b, "Signature: %s", s.Status)
-		if s.Principals != "" {
-			fmt.Fprintf(&b, " by %s", s.Principals)
+	signer := func(status, principals, fingerprint string) {
+		b.WriteString(status)
+		if principals != "" {
+			fmt.Fprintf(&b, " by %s", principals)
 		}
-		if s.Fingerprint != "" {
-			fmt.Fprintf(&b, ", key %s", s.Fingerprint)
+		if fingerprint != "" {
+			fmt.Fprintf(&b, ", key %s", fingerprint)
 		}
 		b.WriteString("\n")
+	}
+	if s := out.Signature; s != nil {
+		b.WriteString("Signature: ")
+		signer(s.Status, s.Principals, s.Fingerprint)
+	}
+	if s := out.FileSignature; s != nil {
+		b.WriteString("File signature: ")
+		signer(s.Status, s.Principals, s.Fingerprint)
+	}
+	for _, a := range out.Attestations {
+		b.WriteString("Attestation")
+		if a.New {
+			b.WriteString(" (new)")
+		}
+		if a.Level != "" {
+			fmt.Fprintf(&b, " %s at %s", a.Level, a.FinishedAt)
+		}
+		b.WriteString(": ")
+		signer(a.Status, a.Principals, a.Fingerprint)
 	}
 	for _, res := range out.Resources {
 		id := string(res.ID)
