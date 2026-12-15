@@ -46,7 +46,7 @@ A successful snapshot (exit 0) proves only that the archive was written. Whether
    - each blocker and how to fix it. Offer the `config_fragment` as a change to `.slopack.yaml` and make it only if they agree;
    - what will not be in the archive (`warnings`, `manual_actions`), such as files outside the project or a database read live;
    - the consistency mode: `live` (default, nothing stops) or `quiesced` (stops the app's services for the capture; `runtime.config.quiesce.keep` leaves some running);
-   - the image mode: by default images are pinned by digest and a restore pulls them; `--offline` puts the images into the archive, which then gets as big as they are;
+   - the image mode: by default images are pinned by digest and a restore pulls them from their registries, which may delete them or go away over the years; `--offline` puts the images into the archive, which then gets as big as they are. For an archive meant to be kept for years, say plainly that only `--offline` restores without those registries;
    - the encryption: post-quantum age keys, and that losing the key or passphrase makes the archive unrecoverable.
 
 3. After the user agrees, take the snapshot with the keys they name. If they have none, they make them with `age-keygen -pq -o KEY` and `age-keygen -y KEY > RECIPIENTS`, outside the project:
