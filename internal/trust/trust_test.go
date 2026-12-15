@@ -1,6 +1,7 @@
 package trust
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ed25519"
@@ -118,7 +119,8 @@ func TestKeygen(t *testing.T) {
 		t.Fatalf("%v: %s", err, out)
 	}
 	msg := []byte("manifest")
-	out, err := KeygenSigner{Runner: platform.Exec{Redactor: &policy.Redactor{}}, Key: key}.Sign(context.Background(), msg)
+	keygen := KeygenSigner{Runner: platform.Exec{Redactor: &policy.Redactor{}}, Key: key}
+	out, err := keygen.SignIn(context.Background(), NamespaceArchive, bytes.NewReader(msg))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,9 +138,28 @@ func TestKeygen(t *testing.T) {
 	if want := strings.TrimSpace(string(pub)); authorized(sig.Key) != want {
 		t.Errorf("key %s, want %s", authorized(sig.Key), want)
 	}
-	_, err = KeygenSigner{Runner: platform.Exec{Redactor: &policy.Redactor{}}, Key: filepath.Join(dir, "missing")}.Sign(context.Background(), msg)
+	_, err = KeygenSigner{Runner: platform.Exec{Redactor: &policy.Redactor{}}, Key: filepath.Join(dir, "missing")}.SignIn(context.Background(), NamespaceArchive, bytes.NewReader(msg))
 	if !hasCode(err, CodeSignFailed) {
 		t.Errorf("err = %v", err)
+	}
+
+	// A file is signed and checked as a stream, in its own namespace.
+	big := bytes.Repeat([]byte("archive"), 1<<20)
+	out, err = keygen.SignIn(context.Background(), NamespaceFile, bytes.NewReader(big))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sig, err = ParseSignature(out); err != nil {
+		t.Fatal(err)
+	}
+	if err := sig.VerifyReader(bytes.NewReader(big), NamespaceFile); err != nil {
+		t.Error(err)
+	}
+	if err := sig.VerifyReader(bytes.NewReader(big[1:]), NamespaceFile); err == nil {
+		t.Error("a changed file verified")
+	}
+	if err := sig.VerifyReader(bytes.NewReader(big), NamespaceArchive); err == nil {
+		t.Error("a file signature verified as an archive signature")
 	}
 }
 

@@ -1,12 +1,14 @@
 package application
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
@@ -46,7 +48,9 @@ type SnapshotInput struct {
 	// Checks are the application checks of the config, kept in the manifest.
 	Checks []domain.Check
 	// Sign, if set, signs the manifest.
-	Sign func(ctx context.Context, manifest []byte) ([]byte, error)
+	Sign trust.SignFunc
+	// DetachedSignature also signs the encrypted file, into Output + ".sig".
+	DetachedSignature bool
 }
 
 // Snapshot captures the project into a new archive. A live snapshot stops
@@ -87,7 +91,7 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 	}
 	if in.Sign != nil {
 		w.Sign = func(b []byte) ([]byte, error) {
-			sig, err := in.Sign(ctx, b)
+			sig, err := in.Sign(ctx, trust.NamespaceArchive, bytes.NewReader(b))
 			if s, perr := trust.ParseSignature(sig); err == nil && perr == nil {
 				rep.Signature = &reporting.Signature{Status: string(trust.StatusSigned), Fingerprint: trust.Fingerprint(s.Key)}
 			}
@@ -157,7 +161,36 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 		}
 	}
 	rep.SnapshotID = m.SnapshotID
+	if in.DetachedSignature && in.Sign != nil {
+		if err := signFile(ctx, in.Output, in.Sign); err != nil {
+			rep.Add(&domain.Error{Code: trust.CodeSignFailed, Message: fmt.Sprintf(
+				"the archive is published, but its detached signature is not: %v", err)})
+		}
+	}
 	return rep
+}
+
+// signFile writes the detached signature of an archive file beside it,
+// which anyone can check without decrypting the archive.
+func signFile(ctx context.Context, path string, sign trust.SignFunc) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	sig, err := sign(ctx, trust.NamespaceFile, f)
+	_ = f.Close()
+	if err != nil {
+		return err
+	}
+	out, err := os.OpenFile(path+trust.SignatureSuffix, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = out.Write(sig)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // prepared is a planned snapshot, before anything is captured.

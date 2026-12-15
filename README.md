@@ -97,7 +97,13 @@ slopack snapshot --project-dir . --output ../app.slopack --recipients-file ~/key
 slopack verify ../app.slopack --identity ~/keys/app.agekey --signer github:alice --require-signature
 ```
 
-`verify` and `restore` report who signed the archive. A signature that does not match always stops them; `--require-signature` also refuses unsigned archives and unknown signers.
+`verify` and `restore` report who signed the archive. A signature that does not match always stops them; `--require-signature` also refuses unsigned archives and unknown signers. `--detached-signature` also writes `app.slopack.sig`, which anyone can check without decrypting.
+
+A check in the sandbox proves the archive ran once; an attestation keeps that proof. `verify --level boot --attest` (or `application`) signs a statement of what was checked, when, and with which result, and appends it to `app.slopack.att` beside the archive. `verify` lists the attestations an archive has collected, and who signed them. To check and attest an archive right after taking it, pass `--verify`; it runs the sandbox without asking, since it holds what you just captured:
+
+```bash
+slopack snapshot --project-dir . --output ../app.slopack --recipients-file ~/keys/app.recipients --sign --verify boot --identity ~/keys/app.agekey
+```
 
 **4. Unpack it somewhere else.** Restore always goes into a new or empty directory, so it never overwrites anything. Try a dry run first to see the plan:
 

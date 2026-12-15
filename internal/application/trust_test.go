@@ -1,7 +1,9 @@
 package application
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,7 +43,7 @@ func signingKey(t *testing.T) (trust.KeygenSigner, trust.Signer) {
 	return trust.KeygenSigner{Runner: platform.Exec{Redactor: &policy.Redactor{}}, Key: key}, trust.Signer{Principals: "alice", Key: pk}
 }
 
-func (e *env) signedSnapshot(sign func(context.Context, []byte) ([]byte, error)) *reporting.Report {
+func (e *env) signedSnapshot(sign trust.SignFunc) *reporting.Report {
 	e.t.Helper()
 	if err := os.MkdirAll(e.project, 0o755); err != nil {
 		e.t.Fatal(err)
@@ -61,7 +63,7 @@ func (e *env) verify(p trust.Policy) *reporting.Report {
 func TestSignedArchive(t *testing.T) {
 	keygen, alice := signingKey(t)
 	e := newEnv(t)
-	rep := e.signedSnapshot(keygen.Sign)
+	rep := e.signedSnapshot(keygen.SignIn)
 	status(t, rep, reporting.StatusPassed)
 	fingerprint := trust.Fingerprint(alice.Key)
 	if s := rep.Signature; s == nil || s.Status != "signed" || s.Fingerprint != fingerprint {
@@ -105,11 +107,15 @@ func TestSignedArchive(t *testing.T) {
 func TestBadSignatureChangesNothing(t *testing.T) {
 	keygen, alice := signingKey(t)
 	cases := map[string]struct {
-		sign func(context.Context, []byte) ([]byte, error)
+		sign trust.SignFunc
 		code domain.Code
 	}{
-		"other manifest": {func(ctx context.Context, b []byte) ([]byte, error) {
-			return keygen.Sign(ctx, append(b, '\n'))
+		"other manifest": {func(ctx context.Context, ns string, r io.Reader) ([]byte, error) {
+			b, err := io.ReadAll(r)
+			if err != nil {
+				return nil, err
+			}
+			return keygen.SignIn(ctx, ns, bytes.NewReader(append(b, '\n')))
 		}, trust.CodeSignatureInvalid},
 		"unsigned": {nil, trust.CodeSignatureRequired},
 	}

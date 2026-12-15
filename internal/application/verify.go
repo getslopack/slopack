@@ -30,8 +30,14 @@ type VerifyInput struct {
 	// The boot level restores the archive into a sandbox, starts it, and
 	// removes it. Adapters returns the adapters set up for that sandbox.
 	Adapters func(m *manifest.Manifest, target string) (*registry.Registry, error)
-	// Trust is whom the signature check trusts.
+	// Trust is whom the signature checks trust, for the archive, its
+	// detached signature, and its attestations.
 	Trust trust.Policy
+	// Attest, if set, signs an attestation of a boot or application check
+	// and appends it to the archive's attestations.
+	Attest trust.SignFunc
+	// Version is the slopack version an attestation names.
+	Version string
 	// AllowNetwork lets the sandbox reach outside.
 	AllowNetwork bool
 	DryRun       bool
@@ -51,44 +57,59 @@ func Verify(ctx context.Context, in VerifyInput) *reporting.Report {
 	rep := reporting.New(NewID(), "verify")
 	defer finish(rep, start)
 	rep.RequestedLevel = in.Level
+	var manifestData []byte
 	switch in.Level {
-	case reporting.LevelIntegrity:
-		verifyIntegrity(in, rep)
-	case reporting.LevelBoot, reporting.LevelApplication:
-		verifyBoot(ctx, in, rep)
+	case reporting.LevelIntegrity, reporting.LevelBoot, reporting.LevelApplication:
 	default:
 		rep.Add(&domain.Error{Code: CodeUnsupportedLevel, Message: fmt.Sprintf(
 			"verify level %q is not available; use --level %s, %s or %s",
 			in.Level, reporting.LevelIntegrity, reporting.LevelBoot, reporting.LevelApplication)})
+		return rep
+	}
+	if !checkFileSignature(in.Archive, in.Trust, rep) {
+		rep.Checks = append(rep.Checks, reporting.CheckResult{ID: "integrity", Status: reporting.ItemBlocked})
+		return rep
+	}
+	if in.Level == reporting.LevelIntegrity {
+		manifestData = verifyIntegrity(in, rep)
+	} else {
+		manifestData = verifyBoot(ctx, in, rep)
+	}
+	if manifestData != nil {
+		attestations(ctx, in, start, manifestData, rep)
 	}
 	return rep
 }
 
-func verifyIntegrity(in VerifyInput, rep *reporting.Report) {
+// verifyIntegrity returns the manifest of an archive that passed.
+func verifyIntegrity(in VerifyInput, rep *reporting.Report) []byte {
 	x, err := extract(in.Archive, in.Identities, in.StagingParent, in.Limits)
 	if err != nil {
 		rep.Add(err)
 		rep.Checks = append(rep.Checks, reporting.CheckResult{ID: "integrity", Status: reporting.ItemFailed})
-		return
+		return nil
 	}
 	defer func() { _ = x.Remove() }()
 	rep.SnapshotID = x.Manifest.SnapshotID
 	if !checkSignature(x, in.Trust, rep) {
 		rep.Checks = append(rep.Checks, reporting.CheckResult{ID: "integrity", Status: reporting.ItemBlocked})
-		return
+		return nil
 	}
 	if err := platformCheck(x.Manifest); err != nil {
 		rep.Warn(err)
 	}
 	rep.AchievedLevel = reporting.LevelIntegrity
 	rep.Checks = append(rep.Checks, reporting.CheckResult{ID: "integrity", Status: reporting.ItemPassed})
+	return x.ManifestData
 }
 
-func verifyBoot(ctx context.Context, in VerifyInput, rep *reporting.Report) {
+// verifyBoot returns the manifest of an archive that passed its integrity
+// and signature checks, whatever happened in the sandbox.
+func verifyBoot(ctx context.Context, in VerifyInput, rep *reporting.Report) (manifestData []byte) {
 	parent, err := os.MkdirTemp(in.StagingParent, "slopack-verify-")
 	if err != nil {
 		rep.Add(err)
-		return
+		return nil
 	}
 	defer func() {
 		if err := os.RemoveAll(parent); err != nil {
@@ -103,6 +124,7 @@ func verifyBoot(ctx context.Context, in VerifyInput, rep *reporting.Report) {
 		Archive: in.Archive, Identities: in.Identities, Target: filepath.Join(parent, "project"), Adapters: in.Adapters,
 		DryRun: in.DryRun, Approve: in.Approve, Interactive: in.Interactive, Confirm: in.Confirm,
 		StagingParent: in.StagingParent, Limits: in.Limits, AppChecks: in.Level == reporting.LevelApplication, Trust: in.Trust,
+		manifestData: &manifestData,
 	}, planner.Verify, rep)
 	if !extracted {
 		integrity := reporting.ItemFailed
@@ -111,13 +133,13 @@ func verifyBoot(ctx context.Context, in VerifyInput, rep *reporting.Report) {
 			integrity = reporting.ItemBlocked
 		}
 		rep.Checks = append([]reporting.CheckResult{{ID: "integrity", Status: integrity}}, rep.Checks...)
-		return
+		return nil
 	}
 	rep.Checks = append([]reporting.CheckResult{{ID: "integrity", Status: reporting.ItemPassed}}, rep.Checks...)
 	rep.AchievedLevel = reporting.LevelIntegrity
 	if in.DryRun || len(rep.Blockers) > 0 || rep.Cleanup == reporting.ItemFailed ||
 		slices.ContainsFunc(rep.Errors, func(e reporting.Issue) bool { return e.Code != CodeCheckFailed }) {
-		return
+		return manifestData
 	}
 	booted, passed := true, true
 	for _, c := range rep.Checks {
@@ -133,4 +155,5 @@ func verifyBoot(ctx context.Context, in VerifyInput, rep *reporting.Report) {
 	if passed && in.Level == reporting.LevelApplication {
 		rep.AchievedLevel = reporting.LevelApplication
 	}
+	return manifestData
 }

@@ -15,7 +15,7 @@ import (
 // signer returns what signs the manifest of a snapshot, or nil if it is not
 // signed: the key of --sign-key, or with --sign alone Git's signing key
 // when Git signs with SSH. cleanup removes a key file it wrote.
-func signer(ctx context.Context, run platform.Runner, projectDir string, sign bool, key string) (signFunc func(context.Context, []byte) ([]byte, error), cleanup func(), err error) {
+func signer(ctx context.Context, run platform.Runner, projectDir string, sign bool, key string) (signFunc trust.SignFunc, cleanup func(), err error) {
 	cleanup = func() {}
 	if !sign && key == "" {
 		return nil, cleanup, nil
@@ -29,7 +29,7 @@ func signer(ctx context.Context, run platform.Runner, projectDir string, sign bo
 		cleanup()
 		return nil, func() {}, usageError("signing key: %v", err)
 	}
-	return trust.KeygenSigner{Runner: run, Key: key}.Sign, cleanup, nil
+	return trust.KeygenSigner{Runner: run, Key: key}.SignIn, cleanup, nil
 }
 
 // gitSigningKey is Git's user.signingkey when gpg.format is ssh. A key

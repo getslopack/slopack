@@ -58,6 +58,14 @@ type result struct {
 		Warnings []struct {
 			Code string `json:"code"`
 		} `json:"warnings"`
+		FileSignature *struct {
+			Status string `json:"status"`
+		} `json:"file_signature"`
+		Attestations []struct {
+			Status string `json:"status"`
+			Level  string `json:"level"`
+			New    bool   `json:"new"`
+		} `json:"attestations"`
 	}
 	raw string
 }
@@ -354,6 +362,33 @@ func TestEndToEnd(t *testing.T) {
 	a := slopack(t, "verify", archivePath, "--identity", identity, "--level", "application", "--approve", dry.report.PlanID)
 	if a.exit != reporting.ExitOK || a.report.AchievedLevel != string(reporting.LevelApplication) || len(a.report.Checks) != 7 {
 		t.Fatalf("verify --level application exit %d: %s", a.exit, a.raw)
+	}
+	if left := sandboxed(); len(left) > 0 {
+		t.Errorf("verify left %v", left)
+	}
+
+	// snapshot --verify checks the new archive in the sandbox and writes its
+	// first attestation; a verify at another level adds a second.
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("SLOPACK_REQUIRE_SIGNATURE", "")
+	key, signers := sshKey(t)
+	attested := filepath.Join(t.TempDir(), "attested.slopack")
+	sv := slopack(t, "snapshot", "--project-dir", src, "--output", attested, "--recipients-file", recipients,
+		"--verify", "boot", "--identity", identity, "--sign-key", key+".pub", "--detached-signature")
+	if sv.exit != reporting.ExitOK || sv.report.AchievedLevel != string(reporting.LevelBoot) ||
+		len(sv.report.Attestations) != 1 || !sv.report.Attestations[0].New || sv.report.Attestations[0].Level != "boot" {
+		t.Fatalf("snapshot --verify boot exit %d: %s", sv.exit, sv.raw)
+	}
+	dry = slopack(t, "verify", attested, "--identity", identity, "--level", "application", "--dry-run")
+	a = slopack(t, "verify", attested, "--identity", identity, "--level", "application", "--approve", dry.report.PlanID,
+		"--attest", "--sign-key", key, "--allowed-signers", signers, "--require-signature")
+	if a.exit != reporting.ExitOK || len(a.report.Attestations) != 2 || a.report.FileSignature == nil || a.report.FileSignature.Status != "signed" {
+		t.Fatalf("verify --attest exit %d: %s", a.exit, a.raw)
+	}
+	for i, level := range []string{"boot", "application"} {
+		if at := a.report.Attestations[i]; at.Status != "signed" || at.Level != level || at.New != (i == 1) {
+			t.Errorf("attestation %d: %+v", i, at)
+		}
 	}
 	if left := sandboxed(); len(left) > 0 {
 		t.Errorf("verify left %v", left)
@@ -698,19 +733,8 @@ func TestSignedEndToEnd(t *testing.T) {
 	}
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("SLOPACK_REQUIRE_SIGNATURE", "")
+	key, signers := sshKey(t)
 	keys := t.TempDir()
-	key := filepath.Join(keys, "id_ed25519")
-	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", key).CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
-	pub, err := os.ReadFile(key + ".pub")
-	if err != nil {
-		t.Fatal(err)
-	}
-	signers := filepath.Join(keys, "allowed_signers")
-	if err := os.WriteFile(signers, []byte("alice@example.com "+string(pub)), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
@@ -727,11 +751,23 @@ func TestSignedEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	signed, unsigned := filepath.Join(t.TempDir(), "signed.slopack"), filepath.Join(t.TempDir(), "unsigned.slopack")
-	for path, extra := range map[string][]string{signed: {"--sign-key", key + ".pub"}, unsigned: nil} {
+	for path, extra := range map[string][]string{
+		signed:   {"--sign-key", key + ".pub", "--detached-signature", "--verify", "integrity", "--identity", identity},
+		unsigned: nil,
+	} {
 		snap := slopack(t, append([]string{"snapshot", "--project-dir", src, "--output", path, "--recipient", id.Recipient().String()}, extra...)...)
 		if snap.exit != reporting.ExitOK {
 			t.Fatalf("snapshot exit %d: %s", snap.exit, snap.raw)
 		}
+		if extra != nil && (snap.report.AchievedLevel != "integrity" || snap.report.FileSignature == nil || snap.report.FileSignature.Status != "unknown_signer") {
+			t.Errorf("snapshot --verify: %s", snap.raw)
+		}
+	}
+	if v := slopack(t, "verify", signed, "--identity", identity, "--allowed-signers", signers); v.report.FileSignature == nil || v.report.FileSignature.Status != "signed" {
+		t.Errorf("file signature: %s", v.raw)
+	}
+	if v := slopack(t, "verify", signed, "--identity", identity, "--attest"); v.exit != reporting.ExitInput {
+		t.Errorf("--attest at the integrity level exit %d: %s", v.exit, v.raw)
 	}
 	if !strings.Contains(manifestOfRaw(t, signed, id), "-----BEGIN SSH SIGNATURE-----") {
 		t.Error("the archive holds no signature")
@@ -801,4 +837,24 @@ func manifestOfRaw(t *testing.T, path string, id age.Identity) string {
 		t.Fatal(err)
 	}
 	return string(x.ManifestData) + string(x.Signature)
+}
+
+// sshKey makes an SSH key, and an allowed signers file that trusts it as
+// alice@example.com.
+func sshKey(t *testing.T) (key, signers string) {
+	t.Helper()
+	keys := t.TempDir()
+	key = filepath.Join(keys, "id_ed25519")
+	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", key).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	pub, err := os.ReadFile(key + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	signers = filepath.Join(keys, "allowed_signers")
+	if err := os.WriteFile(signers, []byte("alice@example.com "+string(pub)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return key, signers
 }

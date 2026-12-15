@@ -52,10 +52,10 @@ type IO struct {
 
 const usage = `usage:
   slopack inspect [--project-dir DIR] [--json]
-  slopack snapshot --output FILE.slopack (--recipient R | --recipients-file FILE)... [--project-dir DIR] [--consistency live|quiesced] [--with-images] [--require-portable] [--sign] [--sign-key FILE] [--dry-run] [--json]
+  slopack snapshot --output FILE.slopack (--recipient R | --recipients-file FILE)... [--project-dir DIR] [--consistency live|quiesced] [--with-images] [--require-portable] [--sign] [--sign-key FILE] [--detached-signature] [--verify integrity|boot|application --identity FILE] [--dry-run] [--json]
   slopack archive ...    same as snapshot
   slopack restore ARCHIVE --target DIR --identity FILE [--start] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
-  slopack verify ARCHIVE --identity FILE [--level integrity|boot|application] [--allow-network] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
+  slopack verify ARCHIVE --identity FILE [--level integrity|boot|application] [--allow-network] [--attest [--sign-key FILE]] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
 
 SIGNERS: [--allowed-signers FILE] [--signer github:USER]... [--require-signature]
 `
@@ -83,7 +83,7 @@ func Run(ctx context.Context, args []string, io IO, w Wiring, version string) in
 	case "restore":
 		rep, json, err = restore(ctx, args[1:], io, w)
 	case "verify":
-		rep, json, err = verify(ctx, args[1:], io, w)
+		rep, json, err = verify(ctx, args[1:], io, w, version)
 	case "version", "--version":
 		_, _ = fmt.Fprintln(io.Stdout, "slopack", version)
 		return reporting.ExitOK
@@ -151,6 +151,9 @@ func snapshot(ctx context.Context, args []string, io IO, w Wiring, version strin
 	consistency := fs.String("consistency", manifest.ConsistencyLive, "")
 	sign := fs.Bool("sign", false, "")
 	signKey := fs.String("sign-key", "", "")
+	detached := fs.Bool("detached-signature", false, "")
+	verifyLevel := fs.String("verify", "", "")
+	identity := fs.String("identity", "", "")
 	json := fs.Bool("json", false, "")
 	var recipients, recipientFiles list
 	fs.Var(&recipients, "recipient", "")
@@ -186,12 +189,21 @@ func snapshot(ctx context.Context, args []string, io IO, w Wiring, version strin
 	if len(rs) == 0 && !*dryRun {
 		return nil, *json, usageError("pass --recipient or --recipients-file; --passphrase is not available yet")
 	}
+	var ids []age.Identity
+	if *verifyLevel != "" && !*dryRun {
+		if *identity == "" {
+			return nil, *json, usageError("--verify needs --identity, to decrypt the archive it checks")
+		}
+		if ids, err = readIdentities(*identity); err != nil {
+			return nil, *json, err
+		}
+	}
 
 	p, err := load(*dir, w, *withImages)
 	if err != nil {
 		return nil, *json, err
 	}
-	signFunc, cleanup, err := signer(ctx, platform.Exec{Redactor: io.Redactor}, p.dir, *sign && !*dryRun, *signKey)
+	signFunc, cleanup, err := signer(ctx, platform.Exec{Redactor: io.Redactor}, p.dir, (*sign || *detached) && !*dryRun, *signKey)
 	defer cleanup()
 	if err != nil {
 		return nil, *json, err
@@ -199,9 +211,25 @@ func snapshot(ctx context.Context, args []string, io IO, w Wiring, version strin
 	rep := application.Snapshot(ctx, application.SnapshotInput{
 		ProjectDir: p.dir, ProjectName: p.name, Output: *output, Recipients: rs,
 		Adapters: p.adapters, Declared: p.declared, DryRun: *dryRun, Version: version, Platforms: p.platforms, RequirePortable: *portable, Checks: p.checks,
-		Quiesce: *consistency == manifest.ConsistencyQuiesced, Sign: signFunc,
+		Quiesce: *consistency == manifest.ConsistencyQuiesced, Sign: signFunc, DetachedSignature: *detached,
 	})
 	p.completeFragments(rep)
+	if ids != nil && len(rep.Errors) == 0 && len(rep.Blockers) == 0 {
+		trusted, err := (&trustFlags{allowedSigners: new(string), require: new(bool)}).policy(ctx)
+		if err != nil {
+			return nil, *json, err
+		}
+		// The sandbox runs what was just captured from the project, so
+		// --verify is the approval of its plan.
+		rep.Merge(application.Verify(ctx, application.VerifyInput{
+			Archive: *output, Identities: ids, Level: reporting.Level(*verifyLevel), Limits: archive.DefaultLimits(),
+			Adapters: func(m *manifest.Manifest, target string) (*registry.Registry, error) {
+				return w.Verify(m, target, false)
+			},
+			Trust: trusted, Attest: signFunc, Version: version,
+			Interactive: true, Confirm: func(planner.Plan) bool { return true },
+		}))
+	}
 	return rep, *json, nil
 }
 
@@ -332,13 +360,15 @@ func restore(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Re
 	return rep, *json, nil
 }
 
-func verify(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Report, bool, error) {
+func verify(ctx context.Context, args []string, io IO, w Wiring, version string) (*reporting.Report, bool, error) {
 	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
 	identity := fs.String("identity", "", "")
 	level := fs.String("level", string(reporting.LevelIntegrity), "")
 	allowNetwork := fs.Bool("allow-network", false, "")
 	dryRun := fs.Bool("dry-run", false, "")
 	approve := fs.String("approve", "", "")
+	attest := fs.Bool("attest", false, "")
+	signKey := fs.String("sign-key", "", "")
 	signers := addTrustFlags(fs)
 	json := fs.Bool("json", false, "")
 	positional, err := parse(fs, args)
@@ -347,6 +377,15 @@ func verify(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Rep
 		return nil, *json, err
 	case len(positional) != 1:
 		return nil, *json, usageError("verify takes one archive")
+	case *signKey != "" && !*attest:
+		return nil, *json, usageError("--sign-key signs an attestation; add --attest")
+	case *attest && reporting.Level(*level) != reporting.LevelBoot && reporting.Level(*level) != reporting.LevelApplication:
+		return nil, *json, usageError("--attest needs --level boot or application: an attestation says the archive ran")
+	}
+	attestFunc, cleanup, err := signer(ctx, platform.Exec{Redactor: io.Redactor}, ".", *attest && !*dryRun, *signKey)
+	defer cleanup()
+	if err != nil {
+		return nil, *json, err
 	}
 	ids, err := readIdentities(*identity)
 	if err != nil {
@@ -362,7 +401,7 @@ func verify(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Rep
 			return w.Verify(m, target, *allowNetwork)
 		},
 		AllowNetwork: *allowNetwork, DryRun: *dryRun, Approve: *approve, Interactive: io.Interactive,
-		Confirm: func(p planner.Plan) bool { return confirm(io, p) }, Trust: trusted,
+		Confirm: func(p planner.Plan) bool { return confirm(io, p) }, Trust: trusted, Attest: attestFunc, Version: version,
 	})
 	return rep, *json, nil
 }
