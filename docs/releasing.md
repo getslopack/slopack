@@ -40,6 +40,8 @@ The API key needs the Developer role, at least. Cosign and attestations need no 
 
 A failed release can be run again from the Actions tab once the cause is fixed. Never move a published tag: make a new version instead.
 
+The install script at `get.slopack.dev` (repository [getslopack/get](https://github.com/getslopack/get)) downloads `slopack_<version>_<os>_<arch>.tar.gz` and `checksums.txt` from a release, so keep those names when you change `.goreleaser.yaml`.
+
 To try the build locally, without signing or publishing:
 
 ```bash

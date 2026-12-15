@@ -1,20 +1,46 @@
 # slopack
 
-Git saves your code. slopack saves your entire project.
+Git saves your code. slopack saves the whole project.
 
-slopack is a local-first CLI for portable, encrypted, verifiable snapshots of a software project: source, data, configuration, secrets, and the execution environment, with an explicit report of what can and cannot be restored.
+You know the drill: the code is in Git, but the database lives in a Docker volume, the uploads in another one, and the `.env` only on your laptop. slopack packs all of it into one encrypted file that you can unpack on another machine, and tells you honestly what made it into the box and what did not.
 
-**Status:** early development. `inspect`, `snapshot`, `verify --level integrity`, and `restore` work for a Docker Compose project with one PostgreSQL database, named volumes, files, and secret files. `inspect` does not compare the files with the running containers or estimate sizes yet. Passphrases and starting the restored application are not implemented. Some documents in [docs/](docs/) describe planned contracts.
+It is a small, local-first command-line tool and a hobby project. No accounts, no cloud, no telemetry.
 
-## Module
+> **Alpha.** It works, it is tested, and it may still change its mind about the archive format, flags, and reports between releases. Keep your old backups around for now.
 
-`github.com/getslopack/slopack`
+## What it can do today
+
+For a Docker Compose project:
+
+- your files, with the Git history, staged changes and all;
+- secret files, such as `.env`;
+- one PostgreSQL database, as a proper dump;
+- named Docker volumes;
+- `inspect` to see what a snapshot would take before taking it, `verify` to check an archive, and `restore` into a fresh directory.
+
+Not yet: passphrases, starting the restored app for you, and checking that the restored app actually boots. They are on the way.
 
 ## Install
 
-Alpha releases are on [GitHub Releases](https://github.com/getslopack/slopack/releases), for Linux, macOS, and Windows on amd64 and arm64. The archive format, flags, and reports may change between alpha releases. macOS binaries are signed and notarized.
+On macOS or Linux:
 
-Check a download before you run it. `checksums.txt` is signed with [Sigstore](https://www.sigstore.dev/) by the release workflow, and every archive has build provenance and an SPDX SBOM:
+```bash
+curl -fsSL https://get.slopack.dev/install.sh | sh
+```
+
+It downloads the latest release for your system from [GitHub Releases](https://github.com/getslopack/slopack/releases), checks its checksum, and puts `slopack` in `~/.local/bin`. A specific version, or another directory:
+
+```bash
+curl -fsSL https://get.slopack.dev/install.sh | sh -s -- v0.1.0-alpha.1
+curl -fsSL https://get.slopack.dev/install.sh | SLOPACK_INSTALL_DIR=/usr/local/bin sh
+```
+
+On Windows, grab the `.zip` for your system from the releases page. Or build it yourself, see [Hacking on slopack](#hacking-on-slopack).
+
+<details>
+<summary>Checking a download by hand</summary>
+
+`checksums.txt` is signed with [Sigstore](https://www.sigstore.dev/) by the release workflow, and every archive comes with build provenance and an SPDX SBOM. macOS binaries are signed and notarized.
 
 ```bash
 cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
@@ -24,68 +50,66 @@ sha256sum --ignore-missing -c checksums.txt
 gh attestation verify slopack_0.1.0-alpha.1_linux_amd64.tar.gz --repo getslopack/slopack
 ```
 
-Or build from a checkout, below.
+</details>
 
-## Requirements
+You will also need Docker with Compose v2, and [age](https://github.com/FiloSottile/age) v1.3 or newer to make keys. The first time slopack copies a volume, Docker pulls its small helper image; see [docs/compatibility.md](docs/compatibility.md#docker-volumes).
 
-Go 1.27 or newer to build. Docker with Compose v2 to snapshot and restore a project, and [age](https://github.com/FiloSottile/age) v1.3 or newer to create keys. The first snapshot or restore of a named volume pulls slopack's helper image; see [docs/compatibility.md](docs/compatibility.md#docker-volumes).
+## A quick tour
 
-## Build
-
-```bash
-go build -o slopack ./cmd/slopack
-./slopack
-```
-
-## Use
-
-Archives are encrypted to post-quantum age recipients. Keep the identity file outside the project:
+**1. Make a key.** Archives are encrypted to post-quantum age keys. Keep the key outside the project, and do not lose it: without it, nobody can open the archive, including you.
 
 ```bash
 age-keygen -pq -o ~/keys/app.agekey
 age-keygen -y ~/keys/app.agekey > ~/keys/app.recipients
 ```
 
-`inspect` shows what a snapshot would capture, what it would leave out, and the `.slopack.yaml` that resolves a problem. It needs the `docker` CLI but not a running daemon, and it writes nothing:
+**2. Look before you leap.** `inspect` shows what a snapshot would take and what it would leave out, and suggests the `.slopack.yaml` lines that fix a problem. It changes nothing, and does not even need Docker running:
 
 ```bash
 slopack inspect --project-dir .
 ```
 
-With the project's services running:
+**3. Pack it.** With the project's services running:
 
 ```bash
 slopack snapshot --project-dir . --output ../app.slopack --recipients-file ~/keys/app.recipients
 slopack verify ../app.slopack --identity ~/keys/app.agekey
 ```
 
-Restore into a missing or empty directory. Without a terminal, a restore runs only with `--approve` and the `plan_id` of a dry run, so that an agent approves exactly the plan it was shown:
+**4. Unpack it somewhere else.** Restore always goes into a new or empty directory, so it never overwrites anything. Try a dry run first to see the plan:
 
 ```bash
-slopack restore ../app.slopack --target ../app-restored --identity ~/keys/app.agekey --dry-run --json
-slopack restore ../app.slopack --target ../app-restored --identity ~/keys/app.agekey --approve <plan_id>
+slopack restore ../app.slopack --target ../app-restored --identity ~/keys/app.agekey --dry-run
+slopack restore ../app.slopack --target ../app-restored --identity ~/keys/app.agekey
 cd ../app-restored && docker compose up --detach
 ```
 
-The Compose project name of the restore comes from the target directory's name, or from `name:` in the compose file. Restore refuses a name Docker already uses, so restore next to the original under another directory name.
+## Good to know
 
-`.slopack.yaml` configures the project; see [docs/config.md](docs/config.md). slopack keeps its lock and operation journal in `.slopack/` in the project and never puts it in an archive. Add `.slopack/` to the project's `.gitignore`.
+- The restored Compose project is named after the target directory, unless the compose file sets `name:`. slopack will not reuse a name Docker already knows, so give the copy a different directory name than the original.
+- slopack keeps a lock and a small journal in `.slopack/` inside the project and never packs it. Add `.slopack/` to your `.gitignore`.
+- Most projects need no config at all. When one does, it goes in `.slopack.yaml`; see [docs/config.md](docs/config.md).
+- Every command prints a report, or JSON with `--json`, and exits with 0 (all good), 1 (failed), 2 (bad input), 3 (blocked, nothing changed), or 4 (done, but something needs your attention). The codes are in [docs/error-codes.md](docs/error-codes.md).
+- Using slopack from a coding agent? Without a terminal, a restore runs only with `--approve <plan_id>` from a `--dry-run --json`, so the agent approves exactly the plan it was shown.
 
-Every command prints a report, or JSON with `--json`, and exits with 0 (passed), 1 (failed), 2 (bad input), 3 (blocked, nothing changed), or 4 (partial). See [docs/error-codes.md](docs/error-codes.md).
+## Hacking on slopack
 
-## Test
+You need Go 1.27 or newer.
 
 ```bash
+go build -o slopack ./cmd/slopack
 go test -race ./...
 SLOPACK_DOCKER_TESTS=1 go test ./...   # also against Docker; needs the postgres:17-alpine and busybox:1.37 images
 ```
 
-## License
-
-[MIT License](LICENSE). Copyright 2026 Simon Hudishkin.
+The module is `github.com/getslopack/slopack`. How the pieces fit together is in [docs/](docs/), and how to send a change in [CONTRIBUTING.md](CONTRIBUTING.md). Releases are described in [docs/releasing.md](docs/releasing.md).
 
 ## Security
 
-slopack is designed to handle secrets and access to a local Docker daemon. Report vulnerabilities privately. See [SECURITY.md](SECURITY.md).
+slopack handles secrets and talks to your Docker daemon, so we take that part seriously. If you find a vulnerability, please report it privately, as described in [SECURITY.md](SECURITY.md). What slopack does and does not protect against is in [docs/threat-model.md](docs/threat-model.md).
 
-Do not commit age identities, `.env` files, database dumps, `.slopack` archives, or registry credentials.
+And please do not commit age keys, `.env` files, database dumps, or `.slopack` archives.
+
+## License
+
+[MIT](LICENSE).
