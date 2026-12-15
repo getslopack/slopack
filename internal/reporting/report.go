@@ -104,12 +104,14 @@ type Report struct {
 	Attestations   []Attestation    `json:"attestations,omitempty"`
 	Resources      []ResourceResult `json:"resources"`
 	Checks         []CheckResult    `json:"checks"`
-	Errors         []Issue          `json:"errors"`
-	Warnings       []Issue          `json:"warnings"`
-	Blockers       []Issue          `json:"blockers"`
-	ManualActions  []ManualAction   `json:"manual_actions"`
-	Cleanup        ItemStatus       `json:"cleanup"`
-	DurationMS     int64            `json:"duration_ms"`
+	// Commands are what the plan runs from the archive on this machine.
+	Commands      []string       `json:"commands,omitempty"`
+	Errors        []Issue        `json:"errors"`
+	Warnings      []Issue        `json:"warnings"`
+	Blockers      []Issue        `json:"blockers"`
+	ManualActions []ManualAction `json:"manual_actions"`
+	Cleanup       ItemStatus     `json:"cleanup"`
+	DurationMS    int64          `json:"duration_ms"`
 }
 
 // Signature is who signed the archive: status is signed, unknown_signer,

@@ -70,6 +70,7 @@ func unreadable(what, path string, err error) error {
 // addPlan records the plan's ID and issues in the report.
 func addPlan(rep *reporting.Report, plan planner.Plan) {
 	rep.PlanID = plan.ID()
+	rep.Commands = plan.Commands
 	for _, e := range plan.Blockers {
 		rep.Add(e)
 	}

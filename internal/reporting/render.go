@@ -31,6 +31,10 @@ func (r *Report) redacted(red *policy.Redactor) Report {
 	}
 	out.Resources = append([]ResourceResult{}, r.Resources...)
 	out.Checks = append([]CheckResult{}, r.Checks...)
+	out.Commands = make([]string, len(r.Commands))
+	for i, c := range r.Commands {
+		out.Commands[i] = red.Redact(c)
+	}
 	if out.Cleanup == "" {
 		out.Cleanup = ItemNotApplicable
 	}
@@ -53,6 +57,9 @@ func (r *Report) WriteText(w io.Writer, red *policy.Redactor) error {
 	}
 	if out.PlanID != "" {
 		fmt.Fprintf(&b, "Plan: %s\n", out.PlanID)
+	}
+	for _, c := range out.Commands {
+		fmt.Fprintf(&b, "Runs: %s\n", c)
 	}
 	if out.RequestedLevel != "" {
 		achieved := out.AchievedLevel

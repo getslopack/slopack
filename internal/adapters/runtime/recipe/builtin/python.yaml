@@ -14,19 +14,21 @@ toolchains:
       - {file: mise.toml, format: toml, key: tools.python}
       - {file: pyproject.toml, format: toml, key: project.requires-python}
 
+# uv uses the Python mise installs, never one it downloads itself.
 package_managers:
   - name: uv
     lockfile: uv.lock
     install:
       - run: [uv, sync, --frozen]
+        env: {UV_PYTHON_PREFERENCE: only-system}
     offline:
       inputs: [pyproject.toml, uv.lock]
       fetch:
         - run: [uv, sync, --frozen, --no-install-project]
-          env: {UV_CACHE_DIR: "${cache}"}
+          env: {UV_CACHE_DIR: "${cache}", UV_PYTHON_PREFERENCE: only-system, UV_LINK_MODE: copy}
       install:
         - run: [uv, sync, --frozen, --offline]
-          env: {UV_CACHE_DIR: "${cache}"}
+          env: {UV_CACHE_DIR: "${cache}", UV_PYTHON_PREFERENCE: only-system}
       platform_bound: true
   - name: poetry
     lockfile: poetry.lock
@@ -40,6 +42,7 @@ package_managers:
     default: true
     install:
       - run: [uv, venv]
+        env: {UV_PYTHON_PREFERENCE: only-system}
       - when: {file: requirements.txt}
         run: [uv, pip, install, -r, requirements.txt]
       - when: {file: pyproject.toml}
@@ -48,14 +51,21 @@ package_managers:
       inputs: [requirements.txt]
       fetch:
         - run: [uv, venv]
-          env: {UV_CACHE_DIR: "${cache}"}
+          env: {UV_CACHE_DIR: "${cache}", UV_PYTHON_PREFERENCE: only-system}
         - run: [uv, pip, install, -r, requirements.txt]
-          env: {UV_CACHE_DIR: "${cache}"}
+          env: {UV_CACHE_DIR: "${cache}", UV_LINK_MODE: copy}
       install:
         - run: [uv, venv]
+          env: {UV_PYTHON_PREFERENCE: only-system}
         - run: [uv, pip, install, --offline, -r, requirements.txt]
           env: {UV_CACHE_DIR: "${cache}"}
       platform_bound: true
+
+# Python has no conventional start command: give one in .slopack.yaml,
+# such as start: {run: [uv, run, uvicorn, main:app, --port, "${port}"]}.
+health:
+  port: {env: PORT, default: 8000}
+  http: {path: /}
 
 bindings:
   - {variable: DATABASE_URL, engines: [postgresql, mysql, sqlite]}

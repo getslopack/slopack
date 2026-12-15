@@ -535,6 +535,9 @@ func confirm(io IO, p planner.Plan) bool {
 	for _, c := range p.Checks {
 		_, _ = fmt.Fprintf(io.Stderr, "  check: %s\n", c)
 	}
+	for _, c := range p.Commands {
+		_, _ = fmt.Fprintf(io.Stderr, "  runs: %s\n", c)
+	}
 	_, _ = fmt.Fprint(io.Stderr, "Proceed? [y/N] ")
 	line, _ := bufio.NewReader(io.Stdin).ReadString('\n')
 	answer := strings.ToLower(strings.TrimSpace(line))

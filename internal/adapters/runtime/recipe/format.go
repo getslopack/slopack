@@ -61,7 +61,7 @@ type Value struct {
 	Prefix string `yaml:"prefix"`
 }
 
-var formats = []string{"", "tool-versions", "json", "toml"}
+var formats = []string{"", "tool-versions", "line", "json", "toml"}
 
 // Toolchain is a tool named as mise names it. The first source that yields
 // a version wins.
@@ -266,7 +266,7 @@ func (r *Recipe) validatePackageManagers(vars map[string]bool) error {
 // validateRunning checks how the application runs: a static site has
 // files to serve; anything else that starts has a health check.
 func (r *Recipe) validateRunning(vars map[string]bool) error {
-	if r.Static != nil && (r.Start != nil || !projectFile(r.Static.Dir)) {
+	if r.Static != nil && (r.Start != nil || r.Static.Dir != "." && !projectFile(r.Static.Dir)) {
 		return invalid("%s: a static site has a directory in the project, and no start command", r.ID)
 	}
 	if r.Start != nil && r.Health == nil {

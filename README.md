@@ -19,6 +19,8 @@ For a Docker Compose project:
 - `inspect` to see what a snapshot would take before taking it, `verify` to check an archive, and `restore` into a fresh directory;
 - `--consistency quiesced`, which pauses your app's services for the few seconds the snapshot takes, so the database, volumes, and files all match.
 
+Without Docker, for a Node.js, Python, Go, or Ruby app or a static site: your files and secrets as above, the toolchain versions and the exact install, build, and start commands, SQLite databases copied consistently while the app runs, and with `--offline` the dependencies too. A restore installs the same toolchains with [mise](https://mise.jdx.dev) and, with `--start`, starts the app. These commands run on your machine, not in a sandbox; see [docs/compatibility.md](docs/compatibility.md#stacks-without-docker).
+
 What it does not do: encrypt with a passphrase instead of a key. `verify` checks that the archive is whole and decrypts; `verify --level boot` also starts it in a throwaway sandbox to prove it comes up, and `--level application` runs your own checks against it there.
 
 ## Install
@@ -53,7 +55,7 @@ gh attestation verify slopack_0.1.0-alpha.1_linux_amd64.tar.gz --repo getslopack
 
 </details>
 
-You will also need Docker with Compose v2, and [age](https://github.com/FiloSottile/age) v1.3 or newer to make keys. The first time slopack copies a volume, Docker pulls its small helper image; see [docs/compatibility.md](docs/compatibility.md#docker-volumes).
+You will also need Docker with Compose v2 for a Compose project, or mise to restore one without Docker, and [age](https://github.com/FiloSottile/age) v1.3 or newer to make keys. The first time slopack copies a volume, Docker pulls its small helper image; see [docs/compatibility.md](docs/compatibility.md#docker-volumes).
 
 ## A quick tour
 
@@ -136,6 +138,7 @@ You need Go 1.27 or newer.
 go build -o slopack ./cmd/slopack
 go test -race ./...
 SLOPACK_DOCKER_TESTS=1 go test ./...   # also against Docker; needs the postgres:17-alpine and busybox:1.37 images
+SLOPACK_RECIPE_TESTS=1 go test ./cmd/slopack -run Recipe   # Next.js and FastAPI with SQLite; needs mise, sqlite3, and the network
 ```
 
 The module is `github.com/getslopack/slopack`. How the pieces fit together is in [docs/](docs/), and how to send a change in [CONTRIBUTING.md](CONTRIBUTING.md). Releases are described in [docs/releasing.md](docs/releasing.md).

@@ -112,6 +112,10 @@ func run(ctx context.Context, in RestoreInput, op planner.Operation, rep *report
 		rep.Add(err)
 		return true
 	}
+	if plan.Commands, err = planCommands(ctx, reg, g, resources(m), plan, op == planner.Verify || in.Start); err != nil {
+		rep.Add(err)
+		return true
+	}
 	var assigned map[domain.ResourceID][]int
 	if in.AppChecks {
 		if assigned, err = assignChecks(m.Checks, plan); err != nil {
@@ -338,6 +342,33 @@ func checkSignature(x *archive.Extracted, p trust.Policy, rep *reporting.Report)
 		return false
 	}
 	return true
+}
+
+// planCommands lists what the runtimes of the plan will run from the archive.
+func planCommands(ctx context.Context, reg *registry.Registry, g *domain.Graph, resources map[domain.ResourceID]manifest.Resource,
+	plan planner.Plan, start bool) ([]string, error) {
+	var out []string
+	for _, s := range plan.Steps {
+		if s.Phase != domain.PhasePrepareRuntime {
+			continue
+		}
+		r, a, err := adapterFor(reg, g, s.Resource)
+		if err != nil {
+			return nil, err
+		}
+		cp, ok := a.(contracts.CommandPlanner)
+		if !ok {
+			continue
+		}
+		cmds, err := cp.PlanCommands(ctx, contracts.RestoreInput{Resource: r, DecodeMetadata: resources[s.Resource].AdapterMetadata.Decode}, start)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range cmds {
+			out = append(out, string(s.Resource)+": "+c)
+		}
+	}
+	return out, nil
 }
 
 // checked are the phases whose results the report lists as checks.

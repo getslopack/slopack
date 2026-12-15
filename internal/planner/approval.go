@@ -22,6 +22,7 @@ type identity struct {
 	Skipped   []issueKey `json:"skipped"`
 	Blockers  []issueKey `json:"blockers"`
 	Checks    []string   `json:"checks,omitempty"`
+	Commands  []string   `json:"commands,omitempty"`
 }
 
 type stepKey struct {
@@ -58,6 +59,7 @@ func (p Plan) ID() string {
 		Skipped:   keys(p.Skipped),
 		Blockers:  keys(p.Blockers),
 		Checks:    p.Checks,
+		Commands:  p.Commands,
 	})
 	if err != nil {
 		panic(err) // the identity holds only strings

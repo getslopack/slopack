@@ -43,6 +43,7 @@ func TestPlanIDChangesWithPlan(t *testing.T) {
 		"step":      func(p *Plan) { p.Steps[1].Resource = "database:other" },
 		"order":     func(p *Plan) { p.Steps[0], p.Steps[2] = p.Steps[2], p.Steps[0] },
 		"skipped":   func(p *Plan) { p.Skipped = nil },
+		"commands":  func(p *Plan) { p.Commands = []string{"runtime:main: npm ci"} },
 		"blocker": func(p *Plan) {
 			p.Blockers = []*domain.Error{{Code: CodeMissingFeature, Resource: "volume:cache"}}
 			p.Skipped = nil

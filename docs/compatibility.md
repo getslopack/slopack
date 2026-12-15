@@ -11,6 +11,10 @@
 | PostgreSQL (official images) | 17.12, 18.7, 19.0 on Alpine; 17.12 on Debian | Spike only, not CI. |
 | age file format | v1, post-quantum recipients | Reading needs age 1.3 or later outside slopack. |
 | Git | 2.54 on macOS; the versions of the GitHub Actions runners in CI | Restore needs Git 2.29 or later for `git init --object-format`. |
+| mise | 2025.2.6 on macOS arm64 | Stacks without Docker, by hand, not CI. |
+| Node.js, npm | 25.9.0, 11.12 | The Next.js fixture, Next.js 16.5. |
+| Python, uv | 3.12.16, 0.13.15 | The FastAPI fixture. |
+| SQLite shell (`sqlite3`) | 3.51.0 | Snapshots of `db.sqlite` only. |
 
 Docker Compose v2 is not tested. The current Compose line is v5.
 
@@ -22,6 +26,7 @@ slopack is built for Linux, macOS, and Windows on amd64 and arm64. CI runs every
 |---|---|---|---|
 | Unit and adapter tests | CI | CI | CI |
 | Snapshot and restore against Docker | by hand | by hand (Docker Desktop) | not verified |
+| Stacks without Docker (`SLOPACK_RECIPE_TESTS=1`) | not verified | by hand | not verified |
 | Permission bits | kept | kept | derived; see [archive-format.md](archive-format.md#file-trees) |
 | Private files (staging, journal, secrets) | mode 0600 and 0700 | mode 0600 and 0700 | access list for the user and the system |
 
@@ -173,6 +178,30 @@ Docker pulls the image the first time a volume is copied; after that, snapshot a
 - **What is kept.** Directories, regular files, symbolic and hard links, numeric owners, modes and modification times. Pipes, sockets and devices are dropped, setuid and setgid bits are cleared, and extended attributes and ACLs are not kept; see [archive-format.md](archive-format.md#docker-volumes).
 - **Restore.** The restore creates each volume, with the labels Compose expects, before the project starts, so Compose adopts it. It writes only into a volume it created.
 - **Windows.** Copying volumes through Docker Desktop on Windows is not verified yet.
+
+## Stacks without Docker
+
+A project without a compose file is recognized by a recipe: a YAML file that says which files mark the stack, where its toolchain versions are pinned, which package manager its lock file names, and how it installs, builds, starts, and answers. The snapshot records the toolchains and the package manager with their versions in the runtime's `environment`, and the commands it chose, with the recipe itself; a restore runs those, not the recipes of the slopack that restores.
+
+| Recipe | Recognized by | Toolchain pinned by | Package managers | `--offline` | Start |
+|---|---|---|---|---|---|
+| `node` | `package.json`, without `deno.json` | `.nvmrc`, `.node-version`, `.tool-versions`, `mise.toml`, `engines.node` | pnpm, yarn, npm | npm cache, pnpm store; not yarn | `scripts.start`, with `PORT` |
+| `python` | `pyproject.toml` or `requirements.txt` | `.python-version`, `.tool-versions`, `mise.toml`, `requires-python` | uv, poetry, pip (through uv) | uv cache; not poetry | none: give `start` in the config |
+| `go` | `go.mod` | `toolchain` and `go` in `go.mod`, `.go-version`, `.tool-versions`, `mise.toml` | Go modules | the module cache, vendored at restore | `go run .` if `main.go`, with `PORT` |
+| `ruby` | `Gemfile` | `.ruby-version`, `.tool-versions`, `mise.toml`, `ruby` in the `Gemfile` | Bundler, into `vendor/bundle` | `bundle cache` | `rackup` if `config.ru` |
+| `static` | `index.html`, without the files of the stacks above | none | none | nothing to fetch | none: the files are served by whoever hosts them |
+
+Your own recipes go in `~/.config/slopack/recipes/` (or `$XDG_CONFIG_HOME/slopack/recipes/`) and a project's in `.slopack/recipes/`; one with the id of a built-in recipe replaces it. Several recipes that recognize one project, such as `package.json` next to `pyproject.toml`, block the snapshot with `recipe.ambiguous` until the config names one. A project with a compose file is a Compose project: a recipe runtime next to it must be declared.
+
+- **Versions.** A version that names one release, such as `20.11.1`, is recorded as it is. A line, such as `20`, or a range, such as `>=3.11`, records the version that runs on the machine if it fits, with `recipe.unpinned_version`. A package manager that is not part of a toolchain, such as pnpm or uv, takes its version from `packageManager`, `mise.toml`, or `.tool-versions`, or else from the machine.
+- **Restore.** [mise](https://mise.jdx.dev) installs the recorded toolchains, and every command runs through `mise exec` with them, in the restored directory. The project's own `mise.toml` is not trusted, so mise ignores it. Without mise a restore stops with `recipe.mise_missing` before it writes anything. Commands are argument lists, never shell lines, and the plan lists every one before it is approved.
+- **`--offline`.** The dependencies are fetched in a scratch copy of the lock files, never in the project, and stored in the archive; a restore installs from them without the registry. With mise on the snapshot's machine, the fetch runs with the recorded toolchains, so packages with native code match them. Such archives restore only on the system they were made on, because native packages are fetched for one platform; the architecture is not checked yet.
+- **Start and verify.** `restore --start` starts the application in the background, in a process group of its own, with its output in `.slopack/logs/` and its process ID in `.slopack/run/` of the target, and waits up to two minutes for its health check: any HTTP answer below 500 on the health path, or a command that exits with 0. `verify --level boot` does the same in a temporary directory, on a free port, and stops it. **It is not a sandbox**: the install, build, and start commands run as your user, with the network, and the report says so with `recipe.not_isolated`. Approve the plan only for archives you trust.
+- **Not covered.** Services a recipe application needs besides SQLite, such as PostgreSQL next to a Node.js application, and the variables that point it at them, come with stage 3. yarn and poetry have no offline mode yet. Windows is not verified.
+
+## SQLite
+
+A `db.sqlite` resource is a database file of the project. The snapshot copies it with the shell's `.backup`, SQLite's online backup, which reads one consistent state even while the application writes, opens it read-only, and checks the copy with `PRAGMA integrity_check` before it enters the archive. The file and its `-wal`, `-shm`, and `-journal` companions are left out of the source. A restore writes the file back; it needs no SQLite. A database file nobody declared, found by its header in a `.db`, `.sqlite`, `.sqlite3`, or `.db3` file outside dependency directories, is reported with `sqlite.undeclared` and the fragment that declares it: until then the source copies it as a file. `sql` checks run with `sqlite3` on a read-only connection.
 
 ## PostgreSQL
 

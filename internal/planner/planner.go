@@ -57,6 +57,9 @@ type Plan struct {
 	Blockers []*domain.Error
 	// Checks describe the application checks the check steps run.
 	Checks []string
+	// Commands are what runtimes run from the archive on this machine, one
+	// line each, prefixed with the resource.
+	Commands []string
 }
 
 func (p Plan) Executable() bool { return len(p.Blockers) == 0 }

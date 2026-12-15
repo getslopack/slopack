@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -857,4 +858,123 @@ func sshKey(t *testing.T) (key, signers string) {
 		t.Fatal(err)
 	}
 	return key, signers
+}
+
+// TestRecipeEndToEnd snapshots the stack fixtures, which run without
+// Docker, and verifies them with their application checks: from the
+// registries, and with --offline from the archive alone, with a home whose
+// registries cannot be reached and whose package caches are empty. It
+// needs mise, sqlite3, and the network.
+func TestRecipeEndToEnd(t *testing.T) {
+	if os.Getenv("SLOPACK_RECIPE_TESTS") != "1" {
+		t.Skip("set SLOPACK_RECIPE_TESTS=1 to run with mise and the network")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("SLOPACK_REQUIRE_SIGNATURE", "")
+	id, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := filepath.Join(t.TempDir(), "key.txt")
+	if err := os.WriteFile(identity, []byte(id.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	approved := func(args ...string) result {
+		t.Helper()
+		dry := slopack(t, append(args, "--dry-run")...)
+		if dry.report.PlanID == "" {
+			t.Fatalf("%v --dry-run exit %d: %s", args, dry.exit, dry.raw)
+		}
+		return slopack(t, append(args, "--approve", dry.report.PlanID)...)
+	}
+	// offline is a home with the tools mise installed, and nothing else.
+	offline := func(t *testing.T) string {
+		h := t.TempDir()
+		for name, content := range map[string]string{
+			".npmrc":             "registry=http://127.0.0.1:9/\n",
+			".config/uv/uv.toml": "[[index]]\nurl = \"http://127.0.0.1:9/simple\"\ndefault = true\n",
+			".local/share/.keep": "",
+		} {
+			p := filepath.Join(h, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(filepath.Join(home, ".local", "share", "mise"), filepath.Join(h, ".local", "share", "mise")); err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+
+	for _, name := range []string{"next-sqlite", "fastapi-sqlite"} {
+		t.Run(name, func(t *testing.T) {
+			src := unique(t, "slopack-"+name+"-")
+			copyFixture(t, "../../tests/fixtures/"+name, src)
+			seed, err := os.ReadFile(filepath.Join(src, "seed.sql"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("sqlite3", filepath.Join(src, "data", "app.db"))
+			cmd.Stdin = bytes.NewReader(seed)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("sqlite3: %v: %s", err, out)
+			}
+
+			archives := map[string]string{}
+			for _, mode := range []string{"lockfile", "offline"} {
+				archivePath := filepath.Join(t.TempDir(), mode+".slopack")
+				archives[mode] = archivePath
+				args := []string{"snapshot", "--project-dir", src, "--output", archivePath, "--recipient", id.Recipient().String()}
+				if mode == "offline" {
+					args = append(args, "--offline")
+				}
+				if snap := slopack(t, args...); snap.exit != reporting.ExitOK {
+					t.Fatalf("%s snapshot exit %d: %s", mode, snap.exit, snap.raw)
+				}
+				m := manifestOf(t, archivePath, id)
+				for _, r := range m.Resources {
+					switch {
+					case r.ID == "runtime:main" && (r.Environment == nil || string(r.Environment.Dependencies) != mode || len(r.Environment.Toolchains) == 0):
+						t.Errorf("%s environment = %+v", mode, r.Environment)
+					case r.ID == "database:main" && (r.Engine == nil || r.Engine.Name != "sqlite" || len(r.DependsOn) != 0):
+						t.Errorf("database = %+v", r)
+					}
+				}
+
+				if mode == "offline" {
+					t.Setenv("HOME", offline(t))
+				}
+				v := approved("verify", archivePath, "--identity", identity, "--level", "application")
+				t.Setenv("HOME", home)
+				if v.exit != reporting.ExitOK || v.report.AchievedLevel != "application" {
+					t.Fatalf("%s verify exit %d: %s", mode, v.exit, v.raw)
+				}
+			}
+
+			// restore --start leaves the application running, and records
+			// its process group.
+			dst := unique(t, "slopack-"+name+"-restored-")
+			if r := approved("restore", archives["lockfile"], "--target", dst, "--identity", identity, "--start"); r.exit != reporting.ExitOK {
+				t.Fatalf("restore --start exit %d: %s", r.exit, r.raw)
+			}
+			b, err := os.ReadFile(filepath.Join(dst, ".slopack", "run", "runtime-main.pid"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+			if err != nil || !platform.Alive(pid) {
+				t.Fatalf("the application is not running: %q, %v", b, err)
+			}
+			if err := platform.Terminate(pid, true); err != nil {
+				t.Error(err)
+			}
+		})
+	}
 }

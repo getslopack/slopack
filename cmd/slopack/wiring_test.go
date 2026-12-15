@@ -114,3 +114,74 @@ func TestQuiesceKeepConfig(t *testing.T) {
 		}
 	}
 }
+
+// TestRecipeRuntime checks that a stack is detected only in a project
+// without Compose, and that the config can name the recipe instead.
+func TestRecipeRuntime(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	runtimes := func(dir string, cfg *config.Config) []string {
+		t.Helper()
+		w := wiring{runner: printConfig(`{"name":"app","services":{}}`)}
+		reg, declared, err := w.Snapshot(dir, cfg, cli.SnapshotMode{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := []string{}
+		for _, r := range declared {
+			out = append(out, string(r.ID)+" "+r.AdapterID)
+		}
+		for _, a := range reg.Adapters() {
+			d, ok := a.(contracts.Discoverer)
+			if !ok {
+				continue
+			}
+			res, err := d.Discover(context.Background(), contracts.DiscoveryInput{ProjectDir: dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range res.Resources {
+				if r.Kind == domain.KindRuntime {
+					out = append(out, string(r.ID)+" "+r.AdapterID)
+				}
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := runtimes(dir, nil); !slices.Equal(got, []string{"runtime:main runtime.recipe"}) {
+		t.Errorf("without Compose: %v", got)
+	}
+	cfg, err := config.Parse([]byte("config_version: 1\nproject: app\nresources:\n" +
+		"  - {id: runtime:api, kind: runtime, adapter: runtime.recipe, required: true, config: {recipe: python, dir: api}}\n" +
+		"  - {id: database:main, kind: database, adapter: db.sqlite, required: true, config: {path: app.db}}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := runtimes(dir, nil); !slices.Equal(got, []string{"runtime:main runtime.compose"}) {
+		t.Errorf("with Compose: %v", got)
+	}
+	if got := runtimes(dir, cfg); !slices.Equal(got, []string{"database:main db.sqlite", "runtime:api runtime.recipe", "runtime:main runtime.compose"}) {
+		t.Errorf("declared: %v", got)
+	}
+
+	for body, ok := range map[string]bool{
+		"runtime:\n  adapter: runtime.recipe\n  config: {recipe: node, port: 8080}\n": true,
+		"runtime:\n  adapter: runtime.recipe\n  config: {files: [compose.yaml]}\n":    false,
+		"runtime:\n  adapter: runtime.nix\n":                                          false,
+	} {
+		cfg, err := config.Parse([]byte("config_version: 1\nproject: app\n" + body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := (wiring{}).Snapshot(dir, cfg, cli.SnapshotMode{}); (err == nil) != ok {
+			t.Errorf("%q: %v", body, err)
+		}
+	}
+}
