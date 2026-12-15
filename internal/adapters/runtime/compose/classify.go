@@ -15,6 +15,7 @@ import (
 )
 
 const (
+	CodeDatabaseVolume     domain.Code = "compose.database_volume"
 	CodeNotCaptured        domain.Code = "compose.not_captured"
 	CodeUndeclaredDatabase domain.Code = "compose.undeclared_database"
 	CodeUnsafe             domain.Code = "compose.unsafe"
@@ -58,6 +59,9 @@ type findings struct {
 	// a PostgreSQL image.
 	services []string
 	postgres []string
+	// volumes are the named volumes whose data slopack can copy, with the
+	// services that mount them.
+	volumes map[string][]string
 }
 
 func (f *findings) add(list *[]string, format string, args ...any) {
@@ -288,6 +292,13 @@ func checkMount(f *findings, root, svc string, m mount, volumes map[string]exter
 			f.add(&f.notCaptured, "volume %q is external; create it and restore its data by hand", m.Source)
 		case v.Driver != "" && v.Driver != "local" || len(v.DriverOpts) > 0:
 			f.add(&f.notCaptured, "volume %q uses driver options or a driver other than local; its data is not in the snapshot", m.Source)
+		default:
+			if f.volumes == nil {
+				f.volumes = map[string][]string{}
+			}
+			if !slices.Contains(f.volumes[m.Source], svc) {
+				f.volumes[m.Source] = append(f.volumes[m.Source], svc)
+			}
 		}
 	case "tmpfs", "image":
 	default:

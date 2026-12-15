@@ -40,7 +40,11 @@ var (
 	projectName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 	serviceName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 	envName     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	volumeName  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 )
+
+// volumeAdapter captures named volumes; adapters do not import each other.
+const volumeAdapter = "storage.docker-volume"
 
 type Options struct {
 	ProjectDir string
@@ -181,7 +185,60 @@ func (c *Compose) Discover(ctx context.Context, in contracts.DiscoveryInput) (co
 			ConfigFragment: fmt.Sprintf("resources:\n  - id: database:%s\n    kind: database\n    adapter: db.postgresql\n"+
 				"    required: true\n    config:\n      service: %s\n      database: DATABASE\n      user: USER\n", svc, svc)})
 	}
+	res.Resources = append(res.Resources, c.volumes(f, &res)...)
 	return res, nil
+}
+
+// volumes are the storage resources of the named volumes. A volume of a
+// declared database is left to it: its resource captures the data, and
+// restoring the volume would race the database starting.
+func (c *Compose) volumes(f findings, res *contracts.DiscoveryResult) []domain.Resource {
+	var out []domain.Resource
+	for _, v := range slices.Sorted(maps.Keys(f.volumes)) {
+		services := f.volumes[v]
+		if db := slices.IndexFunc(services, func(s string) bool { return slices.Contains(c.opt.Databases, s) }); db >= 0 {
+			if len(services) > 1 {
+				res.NotCaptured = append(res.NotCaptured, &domain.Error{Code: CodeNotCaptured, Resource: resourceID, Message: fmt.Sprintf(
+					"volume %q is mounted by the database service %q, so slopack captures only its database; "+
+						"other files the services %s keep in it are not in the snapshot", v, services[db], strings.Join(services, ", "))})
+			}
+			continue
+		}
+		id := domain.ResourceID(string(domain.KindStorage) + ":" + v)
+		for _, s := range services {
+			if slices.Contains(f.postgres, s) {
+				res.Warnings = append(res.Warnings, &domain.Error{Code: CodeDatabaseVolume, Resource: id, Message: fmt.Sprintf(
+					"volume %q may hold the files of the PostgreSQL service %q; they are copied live, so the copy may be inconsistent; "+
+						"declare the database to capture it with a dump", v, s)})
+			}
+		}
+		out = append(out, domain.Resource{ID: id, Kind: domain.KindStorage, AdapterID: volumeAdapter, Required: true,
+			DependsOn: []domain.ResourceID{resourceID}, Summary: "mounted by " + strings.Join(services, ", ")})
+	}
+	return out
+}
+
+// Volume returns the name Docker knows the volume by, and the labels with
+// which Compose adopts a volume it did not create.
+func (c *Compose) Volume(ctx context.Context, key string) (string, map[string]string, error) {
+	var cfg bytes.Buffer
+	if err := c.run(ctx, platform.Command{Stdout: &cfg}, "config", "--format", "json"); err != nil {
+		return "", nil, err
+	}
+	var parsed struct {
+		Name    string `json:"name"`
+		Volumes map[string]struct {
+			Name string `json:"name"`
+		} `json:"volumes"`
+	}
+	if err := json.Unmarshal(cfg.Bytes(), &parsed); err != nil || !projectName.MatchString(parsed.Name) {
+		return "", nil, invalid("cannot read the project name from the compose configuration")
+	}
+	v, ok := parsed.Volumes[key]
+	if !ok || !volumeName.MatchString(v.Name) {
+		return "", nil, invalid("the compose configuration has no volume %q", key)
+	}
+	return v.Name, map[string]string{"com.docker.compose.project": parsed.Name, "com.docker.compose.volume": key}, nil
 }
 
 // servicesSummary names the services, up to maxUnsupported of them.

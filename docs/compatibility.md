@@ -111,7 +111,7 @@ Keys are checked against an allowlist; a key that is not listed is unsupported u
 
 **Supported:** `annotations`, `attach`, `build`, `cap_drop`, `command`, `configs`, `container_name`, `cpu_shares`, `cpus`, `depends_on`, `deploy` (`endpoint_mode`, `labels`, `mode`, `placement`, `replicas`, `resources`, `restart_policy`, `rollback_config`, `update_config`), `develop`, `dns`, `dns_opt`, `dns_search`, `domainname`, `entrypoint`, `env_file`, `environment`, `expose`, `extra_hosts`, `group_add`, `healthcheck`, `hostname`, `image`, `init`, `labels`, `links`, `logging`, `mem_limit`, `mem_reservation`, `memswap_limit`, `networks`, `pids_limit`, `platform`, `ports`, `post_start`, `pre_stop`, `profiles`, `pull_policy`, `read_only`, `restart`, `scale`, `secrets`, `shm_size`, `stdin_open`, `stop_grace_period`, `stop_signal`, `tmpfs`, `tty`, `ulimits`, `user`, `volumes`, `volumes_from`, `working_dir`, and `x-` extensions. At the top level: `name`, `services`, `networks`, `volumes`, `secrets`, `configs`, and `x-` extensions. `network_mode: service:…` shares a network namespace inside the project and is supported; `security_opt: no-new-privileges` only restricts the service.
 
-**Volumes:** named volumes with the `local` driver and no driver options, anonymous volumes, `tmpfs` and `image` mounts, and bind mounts whose source is inside the project root.
+**Volumes:** named volumes with the `local` driver and no driver options, anonymous volumes, `tmpfs` and `image` mounts, and bind mounts whose source is inside the project root. Named volumes are copied, see [Docker volumes](#docker-volumes); anonymous volumes start empty after a restore, as Compose creates them.
 
 **Not captured** (`compose.not_captured`): what lives outside the project is not in the archive. Each finding is a manual action, and the snapshot is partial (exit 4):
 
@@ -132,6 +132,24 @@ Keys are checked against an allowlist; a key that is not listed is unsupported u
 **Unsupported** (`compose.unsupported_key`): any other key blocks the snapshot, for example `sysctls`, `cgroup_parent`, `label_file`, or `mac_address`, as do volume mounts of other types. The blocker lists up to 10 of them.
 
 **Allowed with changes in verify and restore:** `container_name` and published `ports`. They would collide with the original stack, so the verification configuration drops them.
+
+## Docker volumes
+
+Every named volume a service mounts, with the `local` driver and no driver options, is the resource `storage:<volume>` of `storage.docker-volume`, which depends on `runtime:main`. A volume that a declared `db.postgresql` service mounts is left out: the database resource captures its data. If other services mount that volume too, the files they keep in it are not captured (`compose.not_captured`). A volume of a PostgreSQL service with no declared resource is copied, with the warning `compose.database_volume`.
+
+### Helper image
+
+slopack reads and writes a volume through a container of its helper image, `ghcr.io/getslopack/helper`, pinned by digest in `internal/adapters/storage/dockervolume`. The image holds one static binary, built from `cmd/slopack-helper` for `linux/amd64` and `linux/arm64`; it has no shell and no other files. `go run ./tools/helperimage -out DIR -check` rebuilds it from source as an OCI layout with the same digest: the build uses a fixed Go toolchain, no build IDs or VCS stamps, and fixed file times and owners. CI checks that the pinned digest still matches the source. The image is published only from the main repository, by `.github/workflows/helper.yml`, which fails unless the registry serves the pinned digest.
+
+Docker pulls the image the first time a volume is copied; after that, snapshot and restore work offline. The container runs with no network, a read-only root filesystem, `no-new-privileges`, and all capabilities dropped except those it needs. Capture mounts the volume read-only, with `DAC_READ_SEARCH` to read every file. Restore adds `CHOWN`, `DAC_OVERRIDE` and `FOWNER` to set owners and modes. Its output is the volume's data, so its logging driver is `none`.
+
+### Limits
+
+- **Live copy.** A snapshot does not stop services, so a volume is copied while they may write to it. A file that changes while it is read is reported with `volume.changed_while_read`; files that change one after another are not checked against each other. Stop the services that write to the volume for a consistent copy.
+- **Missing volumes.** A volume Docker has not created yet, because the project never started, blocks the snapshot with `volume.missing`.
+- **What is kept.** Directories, regular files, symbolic and hard links, numeric owners, modes and modification times. Pipes, sockets and devices are dropped, setuid and setgid bits are cleared, and extended attributes and ACLs are not kept; see [archive-format.md](archive-format.md#docker-volumes).
+- **Restore.** The restore creates each volume, with the labels Compose expects, before the project starts, so Compose adopts it. It writes only into a volume it created.
+- **Windows.** Copying volumes through Docker Desktop on Windows is not verified yet.
 
 ## PostgreSQL
 

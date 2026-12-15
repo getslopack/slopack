@@ -1,14 +1,19 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io/fs"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,7 +25,10 @@ import (
 	"github.com/getslopack/slopack/internal/reporting"
 )
 
-const fixture = "../../tests/fixtures/compose-postgres"
+const (
+	fixture = "../../tests/fixtures/compose-postgres"
+	noDB    = "../../tests/fixtures/compose-no-db"
+)
 
 type result struct {
 	exit   int
@@ -39,6 +47,9 @@ type result struct {
 		ManualActions []struct {
 			Code string `json:"code"`
 		} `json:"manual_actions"`
+		Warnings []struct {
+			Code string `json:"code"`
+		} `json:"warnings"`
 	}
 	raw string
 }
@@ -63,8 +74,9 @@ func unique(t *testing.T, prefix string) string {
 	return filepath.Join(t.TempDir(), prefix+hex.EncodeToString(b))
 }
 
-// copyFixture copies the fixture to dir and creates .env, as a user would.
-func copyFixture(t *testing.T, dir string) {
+// copyFixture copies a fixture to dir and creates its .env, if it has one,
+// as a user would.
+func copyFixture(t *testing.T, fixture, dir string) {
 	t.Helper()
 	err := filepath.WalkDir(fixture, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -91,6 +103,9 @@ func copyFixture(t *testing.T, dir string) {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(filepath.Join(dir, ".env.example"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,11 +143,10 @@ func TestInspectFixtures(t *testing.T) {
 		t.Skip("set SLOPACK_DOCKER_TESTS=1 to run against Docker")
 	}
 	src := unique(t, "slopack-inspect-")
-	copyFixture(t, src)
-	noDB := "../../tests/fixtures/compose-no-db"
+	copyFixture(t, fixture, src)
 	for dir, want := range map[string][]string{
 		src:  {"runtime:main planned 2 services: app, db", "database:main planned ", "secrets:main planned ", "source:worktree planned "},
-		noDB: {"runtime:main planned 1 service: web", "source:worktree planned "},
+		noDB: {"runtime:main planned 1 service: web", "source:worktree planned ", "storage:uploads planned mounted by web"},
 	} {
 		r := slopack(t, "inspect", "--project-dir", dir)
 		var got []string
@@ -156,7 +170,7 @@ func TestEndToEnd(t *testing.T) {
 		t.Skip("set SLOPACK_DOCKER_TESTS=1 to run against Docker")
 	}
 	src := unique(t, "slopack-e2e-")
-	copyFixture(t, src)
+	copyFixture(t, fixture, src)
 	down(t, src)
 	dockerCompose(t, src, "", "up", "--detach", "--wait", "db")
 	seed, err := os.ReadFile(filepath.Join(src, "seed.sql"))
@@ -234,5 +248,147 @@ func TestEndToEnd(t *testing.T) {
 	}
 	if got := dockerCompose(t, src, "", "exec", "-T", "db", "psql", "-U", "app", "-d", "app", "-tAc", "select count(*) from items"); got != "3" {
 		t.Errorf("the source database changed: %q rows", got)
+	}
+}
+
+// loadHelper builds the helper image with tools/helperimage and loads its
+// image for the daemon's architecture as slopack-helper:e2e. docker load
+// reads an OCI layout only with a Docker manifest.json beside it.
+func loadHelper(t *testing.T) string {
+	t.Helper()
+	layout := filepath.Join(t.TempDir(), "layout")
+	if out, err := exec.Command("go", "run", "../../tools/helperimage", "-out", layout, "-check").CombinedOutput(); err != nil {
+		t.Fatalf("helperimage: %v\n%s", err, out)
+	}
+	arch, err := exec.Command("docker", "version", "--format", "{{.Server.Arch}}").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	type descriptor struct {
+		Digest   string `json:"digest"`
+		Platform struct {
+			Architecture string `json:"architecture"`
+		} `json:"platform"`
+	}
+	blob := func(d string, v any) {
+		b, err := os.ReadFile(filepath.Join(layout, "blobs", "sha256", strings.TrimPrefix(d, "sha256:")))
+		if err == nil {
+			err = json.Unmarshal(b, v)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var top, index struct{ Manifests []descriptor }
+	b, err := os.ReadFile(filepath.Join(layout, "index.json"))
+	if err != nil || json.Unmarshal(b, &top) != nil {
+		t.Fatalf("index.json: %v", err)
+	}
+	blob(top.Manifests[0].Digest, &index)
+	i := slices.IndexFunc(index.Manifests, func(d descriptor) bool { return d.Platform.Architecture == strings.TrimSpace(string(arch)) })
+	if i < 0 {
+		t.Fatalf("no image for %s", arch)
+	}
+	var m struct {
+		Config descriptor
+		Layers []descriptor
+	}
+	blob(index.Manifests[i].Digest, &m)
+	path := func(d descriptor) string { return "blobs/sha256/" + strings.TrimPrefix(d.Digest, "sha256:") }
+	const tag = "slopack-helper:e2e"
+	manifest, _ := json.Marshal([]map[string]any{{"Config": path(m.Config), "RepoTags": []string{tag}, "Layers": []string{path(m.Layers[0])}}})
+
+	archivePath := filepath.Join(t.TempDir(), "helper.tar")
+	f, err := os.Create(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw := tar.NewWriter(f)
+	files := map[string][]byte{"manifest.json": manifest}
+	for _, d := range []descriptor{m.Config, m.Layers[0]} {
+		if files[path(d)], err = os.ReadFile(filepath.Join(layout, filepath.FromSlash(path(d)))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(files[name]))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(files[name]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(tw.Close(), f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("docker", "load", "-i", archivePath).CombinedOutput(); err != nil {
+		t.Fatalf("docker load: %v\n%s", err, out)
+	}
+	return tag
+}
+
+// TestVolumeEndToEnd snapshots a project whose service keeps files in a
+// named volume, restores it, and checks the restored volume through the
+// restored project. It needs the busybox:1.37 image and SLOPACK_DOCKER_TESTS=1.
+func TestVolumeEndToEnd(t *testing.T) {
+	if os.Getenv("SLOPACK_DOCKER_TESTS") != "1" {
+		t.Skip("set SLOPACK_DOCKER_TESTS=1 to run against Docker")
+	}
+	helperImage = loadHelper(t)
+	t.Cleanup(func() { helperImage = "" })
+
+	src := unique(t, "slopack-volume-")
+	copyFixture(t, noDB, src)
+	down(t, src)
+	dockerCompose(t, src, "", "up", "--detach", "--wait")
+	dockerCompose(t, src, "", "exec", "-T", "web", "sh", "-euc", `cd /uploads
+mkdir d && printf hi > d/a.txt && chmod 640 d/a.txt && chown 1000:1001 d/a.txt
+ln d/a.txt hard && ln -s d/a.txt link && printf x > 'чай.txt'
+mkfifo fifo && printf y > tool && chmod 4755 tool && chmod 700 d`)
+
+	keys := t.TempDir()
+	id, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, recipients := filepath.Join(keys, "key.txt"), filepath.Join(keys, "recipients.txt")
+	if err := os.WriteFile(identity, []byte(id.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recipients, []byte(id.Recipient().String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archivePath := filepath.Join(t.TempDir(), "app.slopack")
+	snap := slopack(t, "snapshot", "--project-dir", src, "--output", archivePath, "--recipients-file", recipients)
+	var warnings []string
+	for _, w := range snap.report.Warnings {
+		warnings = append(warnings, w.Code)
+	}
+	if snap.exit != reporting.ExitOK || !slices.Equal(warnings, []string{"volume.special_files", "volume.setid_removed"}) {
+		t.Fatalf("snapshot exit %d: %s", snap.exit, snap.raw)
+	}
+
+	dst := unique(t, "slopack-volume-restored-")
+	down(t, dst)
+	dry := slopack(t, "restore", archivePath, "--target", dst, "--identity", identity, "--dry-run")
+	if r := slopack(t, "restore", archivePath, "--target", dst, "--identity", identity, "--approve", dry.report.PlanID); r.exit != reporting.ExitOK {
+		t.Fatalf("restore exit %d: %s", r.exit, r.raw)
+	}
+	dockerCompose(t, dst, "", "up", "--detach", "--wait")
+	got := dockerCompose(t, dst, "", "exec", "-T", "web", "sh", "-euc",
+		`cd /uploads && find . | sort | while read -r f; do stat -c '%n %F %a %u:%g %h' "$f"; done; readlink link; cat d/a.txt`)
+	want := strings.Join([]string{
+		". directory 755 0:0 3",
+		"./d directory 700 0:0 2",
+		"./d/a.txt regular file 640 1000:1001 2",
+		"./hard regular file 640 1000:1001 2",
+		"./link symbolic link 777 0:0 1",
+		"./tool regular file 755 0:0 1",
+		"./чай.txt regular file 644 0:0 1",
+		"d/a.txt",
+		"hi",
+	}, "\n")
+	if got != want {
+		t.Errorf("restored volume\n%s\nwant\n%s", got, want)
 	}
 }

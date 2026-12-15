@@ -98,6 +98,7 @@ var codes = map[domain.Code]codeInfo{
 	// Adapter codes are literals: the core must not import adapters. Each
 	// adapter's tests check that its codes are documented.
 	"compose.ambiguous_files":     {SeverityBlocker, ExitBlocked},
+	"compose.database_volume":     {SeverityWarning, ExitOK},
 	"compose.invalid_argument":    {SeverityError, ExitInput},
 	"compose.project_exists":      {SeverityBlocker, ExitBlocked},
 	"compose.not_captured":        {SeverityWarning, ExitPartial},
@@ -122,6 +123,14 @@ var codes = map[domain.Code]codeInfo{
 	"postgresql.invalid_argument": {SeverityError, ExitInput},
 	"postgresql.dump_unreadable":  {SeverityError, ExitFailed},
 	"postgresql.target_not_empty": {SeverityBlocker, ExitBlocked},
+
+	"volume.changed_while_read": {SeverityWarning, ExitOK},
+	"volume.exists":             {SeverityBlocker, ExitBlocked},
+	"volume.invalid_argument":   {SeverityError, ExitInput},
+	"volume.invalid_stream":     {SeverityError, ExitFailed},
+	"volume.missing":            {SeverityBlocker, ExitBlocked},
+	"volume.setid_removed":      {SeverityWarning, ExitOK},
+	"volume.special_files":      {SeverityWarning, ExitOK},
 
 	"kvdir.invalid_argument": {SeverityError, ExitInput},
 	"kvdir.target_not_empty": {SeverityBlocker, ExitBlocked},

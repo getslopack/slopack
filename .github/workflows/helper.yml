@@ -1,0 +1,53 @@
+# Publishes the helper image that slopack pins, from the main repository
+# only. The image is rebuilt from source; the push fails unless its digest
+# is the pinned one, and the registry must serve that digest afterwards.
+
+name: Helper image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - cmd/slopack-helper/**
+      - tools/helperimage/**
+      - internal/adapters/storage/dockervolume/dockervolume.go
+      - go.mod
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: helper-image
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'getslopack/slopack'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.27.x
+          check-latest: true
+
+      - name: Build
+        run: |
+          digest=$(go run ./tools/helperimage -out "$RUNNER_TEMP/helper" -check)
+          echo "DIGEST=$digest" >> "$GITHUB_ENV"
+
+      # --preserve-digests keeps the layers as built: recompressing them
+      # would change the digest.
+      - name: Push
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$TOKEN" | skopeo login ghcr.io --username "${{ github.actor }}" --password-stdin
+          skopeo copy --all --preserve-digests "oci:$RUNNER_TEMP/helper:latest" \
+            "docker://ghcr.io/getslopack/helper:${DIGEST:7:12}"
+          served=$(skopeo inspect --raw "docker://ghcr.io/getslopack/helper@$DIGEST" | sha256sum | cut -d' ' -f1)
+          test "sha256:$served" = "$DIGEST"

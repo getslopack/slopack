@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -255,6 +256,42 @@ func TestUndeclaredDatabase(t *testing.T) {
 	var opt struct{ Service, Database, User string }
 	if err := cfg.Resources[0].Config.Decode(&opt); err != nil || opt != (struct{ Service, Database, User string }{"gis", "DATABASE", "USER"}) {
 		t.Errorf("config %+v, %v", opt, err)
+	}
+}
+
+// TestVolumes checks which named volumes become storage resources, and the
+// names and labels a volume is found and created with.
+func TestVolumes(t *testing.T) {
+	dir := project(t, "compose.yaml")
+	c, rec := newCompose(t, Options{ProjectDir: dir, Databases: []string{"db"}})
+	mount := func(v string) string { return `{"type":"volume","source":"` + v + `","target":"/` + v + `"}` }
+	rec.config = `{"name":"p","services":{` +
+		`"db":{"image":"postgres:17","volumes":[` + mount("pgdata") + `,` + mount("shared") + `]},` +
+		`"web":{"image":"nginx","volumes":[` + mount("shared") + `,` + mount("uploads") + `,` + mount("ext") + `,` + mount("anon") + `]},` +
+		`"worker":{"image":"nginx","volumes":[` + mount("uploads") + `]}},` +
+		`"volumes":{"pgdata":{"name":"p_pgdata"},"shared":{"name":"p_shared"},"uploads":{"name":"custom"},"ext":{"external":true},"unused":{}}}`
+	res, err := c.Discover(context.Background(), contracts.DiscoveryInput{ProjectDir: dir})
+	if err != nil || len(res.Resources) != 2 {
+		t.Fatalf("%+v, %v", res, err)
+	}
+	if r := res.Resources[1]; r.ID != "storage:uploads" || r.Kind != domain.KindStorage || r.AdapterID != volumeAdapter || !r.Required ||
+		!slices.Equal(r.DependsOn, []domain.ResourceID{resourceID}) || r.Summary != "mounted by web, worker" {
+		t.Errorf("resource %+v", r)
+	}
+	var msgs []string
+	for _, e := range res.NotCaptured {
+		msgs = append(msgs, e.Error())
+	}
+	if len(msgs) != 2 || !strings.Contains(msgs[0], `volume "ext" is external`) || !strings.Contains(msgs[1], `volume "shared" is mounted by the database service "db"`) {
+		t.Errorf("not captured %q", msgs)
+	}
+
+	name, labels, err := c.Volume(context.Background(), "uploads")
+	if err != nil || name != "custom" || !maps.Equal(labels, map[string]string{"com.docker.compose.project": "p", "com.docker.compose.volume": "uploads"}) {
+		t.Errorf("volume %q %v, %v", name, labels, err)
+	}
+	if _, _, err := c.Volume(context.Background(), "missing"); err == nil {
+		t.Error("found a volume the configuration does not have")
 	}
 }
 

@@ -139,6 +139,7 @@ These come from discovery and adapters, not from the user: the configuration rej
 | Code | Severity | Exit | Meaning |
 |---|---|---|---|
 | `compose.ambiguous_files` | blocker | 3 | The project has more than one default compose file. Name the files in `.slopack.yaml`. |
+| `compose.database_volume` | warning | 0 | A named volume is mounted by a PostgreSQL service that `.slopack.yaml` declares no resource for. The volume is copied with the others, but live: the database files in it may be inconsistent. Declare the database to capture it with a dump. |
 | `compose.invalid_argument` | error | 2 | A project name, compose file, service, or variable name is not valid, or a variable would change how `docker` itself runs. |
 | `compose.not_captured` | warning | 4 | Part of the project lives outside it: a bind mount, `env_file`, build context, secret or config file outside the project, a file that `include` or `extends` names outside it, an external volume or network, or a volume with a non-local driver or driver options. It is reported as a manual action, and the snapshot is partial. |
 | `compose.project_exists` | blocker | 3 | Docker already has containers, volumes, or networks of the Compose project a restore would create. The project name comes from the target directory's name or from `name:` in the compose file. Restore into a directory with another name. |
@@ -179,6 +180,18 @@ These come from discovery and adapters, not from the user: the configuration rej
 | `postgresql.invalid_argument` | error | 2 | A service, database, or user name is not valid, the dump is missing, or the archive's metadata holds an invalid encoding or locale. |
 | `postgresql.dump_unreadable` | error | 1 | `pg_restore` could not read the dump while it was being captured. The snapshot was not written. |
 | `postgresql.target_not_empty` | blocker | 3 | The target database already holds tables. Restore never merges data into an existing database. |
+
+### Docker volumes
+
+| Code | Severity | Exit | Meaning |
+|---|---|---|---|
+| `volume.changed_while_read` | warning | 0 | Files in a volume changed while they were copied, so their copy may mix old and new data, and that of a file that shrank ends in zero bytes. The message counts them and names the first. Stop the services that write them and snapshot again. |
+| `volume.exists` | blocker | 3 | The volume a restore would create already exists. Restore never writes into an existing volume. |
+| `volume.invalid_argument` | error | 2 | A volume resource ID is not `storage:<volume>`, it has no runtime that names its volume, or its metadata in the archive does not match it. |
+| `volume.invalid_stream` | error | 1 | The helper's copy of a volume breaks its format, for example an entry outside the volume or a hard link to nothing. The snapshot was not written. |
+| `volume.missing` | blocker | 3 | A volume the compose file declares does not exist yet. Start the project once, so that Docker creates it, and snapshot again. |
+| `volume.setid_removed` | warning | 0 | Files in a volume had the setuid or setgid bit. The snapshot keeps them without it. |
+| `volume.special_files` | warning | 0 | A volume holds pipes, sockets, or devices. They are left out of the snapshot; the services that use them create them again. |
 
 ### Example key-value adapter
 

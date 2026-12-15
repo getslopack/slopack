@@ -9,6 +9,7 @@ import (
 	"github.com/getslopack/slopack/internal/adapters/secrets/files"
 	"github.com/getslopack/slopack/internal/adapters/source/filesystem"
 	"github.com/getslopack/slopack/internal/adapters/source/git"
+	"github.com/getslopack/slopack/internal/adapters/storage/dockervolume"
 	"github.com/getslopack/slopack/internal/application"
 	"github.com/getslopack/slopack/internal/config"
 	"github.com/getslopack/slopack/internal/contracts"
@@ -21,6 +22,8 @@ import (
 // wiring builds the adapters built into slopack.
 type wiring struct {
 	runner platform.Runner
+	// helper overrides the pinned helper image, for tests.
+	helper string
 }
 
 func configError(format string, args ...any) error {
@@ -95,7 +98,8 @@ func (w wiring) Snapshot(dir string, cfg *config.Config) (*registry.Registry, []
 	if err != nil {
 		return nil, nil, err
 	}
-	adapters = append(adapters, secrets, source, git.New(git.Options{ProjectDir: dir, Runner: w.runner}))
+	adapters = append(adapters, secrets, source, git.New(git.Options{ProjectDir: dir, Runner: w.runner}),
+		dockervolume.New(dockervolume.Options{Runner: w.runner, Image: w.helper}))
 
 	reg, err := register(adapters)
 	return reg, declared, err
@@ -117,6 +121,12 @@ func (w wiring) Restore(m *manifest.Manifest, target string) (*registry.Registry
 			a, err = files.New(files.Options{ProjectDir: target})
 		case git.ID:
 			a = git.New(git.Options{ProjectDir: target, Runner: w.runner})
+		case dockervolume.ID:
+			// One adapter restores every volume.
+			if slices.ContainsFunc(adapters, func(a contracts.Adapter) bool { return a.Descriptor().ID == dockervolume.ID }) {
+				continue
+			}
+			a = dockervolume.New(dockervolume.Options{Runner: w.runner, Image: w.helper})
 		default:
 			// Not built in: the planner reports it.
 			continue
