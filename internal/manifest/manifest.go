@@ -23,8 +23,12 @@ const (
 	// version from MinFormatVersion to this one.
 	FormatVersion    = 2
 	MinFormatVersion = 1
-	// FileName is the manifest entry, always the last in the archive.
+	// FileName is the manifest entry, the last in the archive but for its
+	// signature.
 	FileName = "manifest.yaml"
+	// SignatureName is the entry of the manifest's signature, which only
+	// follows the manifest, from format_version 2.
+	SignatureName = "manifest.sig"
 	// MaxSize bounds the manifest.
 	MaxSize = 16 << 20
 	// PartSuffixLen is the length of ".part-000000", appended to every
@@ -241,7 +245,7 @@ var (
 // ValidPath reports whether path can name an artifact: its part entries must
 // satisfy the tar naming rules, and it must not collide with the manifest.
 func ValidPath(path string) error {
-	if path == FileName {
+	if path == FileName || path == SignatureName {
 		return invalid("artifact path %q is reserved", path)
 	}
 	entry := path + ".part-000000"

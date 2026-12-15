@@ -43,6 +43,18 @@ This means someone who can make the user open an archive, including one encrypte
 
 The limits are listed in [archive-format.md](archive-format.md). A damaged or truncated archive, or one encrypted to other keys, stops a restore before the target directory is created; the tests are `TestMaliciousArchives` and `TestDamagedArchive` in `internal/archive`, `TestExtractTree*` in `internal/platform`, and `TestDamagedArchiveChangesNothing` in `internal/application`.
 
+### Someone who claims to have made an archive
+
+age does not authenticate the sender: anyone who knows a recipient's public key can make an archive for them. `snapshot --sign` signs the manifest, which holds the hash of every artifact, with an SSH key through `ssh-keygen -Y sign`, so the key stays in ssh-agent, on a hardware key, or in its file. `verify` and `restore` check the signature in Go and report who signed: a key in the allowed signers file (`~/.config/slopack/allowed_signers` or `--allowed-signers`, in Git's format, with `namespaces`, `valid-after`, and `valid-before`), or a key of a GitHub user given with `--signer github:<user>`, fetched from GitHub only then. An archive whose signature does not match is refused before anything is written. An unsigned archive, or one signed by an unknown key, is reported, and refused with `--require-signature` or `SLOPACK_REQUIRE_SIGNATURE=1`.
+
+What a signature does not prove:
+
+- Who sent the file. A recipient who decrypted an archive can encrypt it again to someone else, and the signature stays valid.
+- When it was signed. `valid-after` and `valid-before` are compared with the manifest's `created_at`, which the signer writes, so a stolen key can sign with an earlier date. Remove a stolen key from the allowed signers file; slopack does not revoke keys or timestamp signatures.
+- That the archive is safe. A trusted signer can still make a mistake or be compromised; every reader check runs on a signed archive too.
+
+`--require-signature` is a flag and an environment variable, not part of `.slopack.yaml`, because that file comes inside the archive being checked.
+
 ### Malicious code or images in a restored project
 
 A trusted project can still contain hostile dependencies. A restore starts the database services it loads dumps into, in a new Compose project, with the settings of the compose file, and stops them when it is done. It starts the whole application only with `--start`, which the plan shows before it is approved. The snapshot warns about settings that give a service power over the host, such as privileged mode, host namespaces, devices, or the Docker socket (`compose.unsafe`); see [compatibility.md](compatibility.md#supported-subset).

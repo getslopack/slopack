@@ -57,7 +57,7 @@ The first release, 0.1.0-alpha.1, froze version 1 of each format. Archives are a
 
 | What is unknown | Result |
 |---|---|
-| `format_version` | The whole archive is read and authenticated first, because the manifest is its last entry. Then slopack stops without publishing anything and names the slopack version it needs. |
+| `format_version` | The whole archive is read and authenticated first, because the manifest follows every artifact. Then slopack stops without publishing anything and names the slopack version it needs. |
 | An adapter, or its `payload_version`, on a required resource | Integrity (L1) is checked. Restore and higher levels are blocked with `registry.adapter_not_found` or `restore.unsupported_payload`, before anything is written. |
 | The same on an optional resource | The resource is skipped and reported as `not_verified`. The result is `partial` if the resource is part of what was asked for. |
 | `config_version` | `config.invalid`. Nothing runs. |

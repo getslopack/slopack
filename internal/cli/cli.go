@@ -21,6 +21,7 @@ import (
 	"github.com/getslopack/slopack/internal/domain"
 	"github.com/getslopack/slopack/internal/manifest"
 	"github.com/getslopack/slopack/internal/planner"
+	"github.com/getslopack/slopack/internal/platform"
 	"github.com/getslopack/slopack/internal/policy"
 	"github.com/getslopack/slopack/internal/registry"
 	"github.com/getslopack/slopack/internal/reporting"
@@ -51,10 +52,12 @@ type IO struct {
 
 const usage = `usage:
   slopack inspect [--project-dir DIR] [--json]
-  slopack snapshot --output FILE.slopack (--recipient R | --recipients-file FILE)... [--project-dir DIR] [--consistency live|quiesced] [--with-images] [--require-portable] [--dry-run] [--json]
+  slopack snapshot --output FILE.slopack (--recipient R | --recipients-file FILE)... [--project-dir DIR] [--consistency live|quiesced] [--with-images] [--require-portable] [--sign] [--sign-key FILE] [--dry-run] [--json]
   slopack archive ...    same as snapshot
-  slopack restore ARCHIVE --target DIR --identity FILE [--start] [--dry-run] [--approve PLAN_ID] [--json]
-  slopack verify ARCHIVE --identity FILE [--level integrity|boot|application] [--allow-network] [--dry-run] [--approve PLAN_ID] [--json]
+  slopack restore ARCHIVE --target DIR --identity FILE [--start] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
+  slopack verify ARCHIVE --identity FILE [--level integrity|boot|application] [--allow-network] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
+
+SIGNERS: [--allowed-signers FILE] [--signer github:USER]... [--require-signature]
 `
 
 // Run runs one command and returns its exit code.
@@ -76,7 +79,7 @@ func Run(ctx context.Context, args []string, io IO, w Wiring, version string) in
 	case "inspect":
 		rep, json, err = inspect(ctx, args[1:], w)
 	case "snapshot", "archive":
-		rep, json, err = snapshot(ctx, args[1:], w, version)
+		rep, json, err = snapshot(ctx, args[1:], io, w, version)
 	case "restore":
 		rep, json, err = restore(ctx, args[1:], io, w)
 	case "verify":
@@ -138,7 +141,7 @@ type list []string
 func (l *list) String() string     { return strings.Join(*l, ",") }
 func (l *list) Set(v string) error { *l = append(*l, v); return nil }
 
-func snapshot(ctx context.Context, args []string, w Wiring, version string) (*reporting.Report, bool, error) {
+func snapshot(ctx context.Context, args []string, io IO, w Wiring, version string) (*reporting.Report, bool, error) {
 	fs := flag.NewFlagSet("snapshot", flag.ContinueOnError)
 	dir := fs.String("project-dir", ".", "")
 	output := fs.String("output", "", "")
@@ -146,6 +149,8 @@ func snapshot(ctx context.Context, args []string, w Wiring, version string) (*re
 	portable := fs.Bool("require-portable", false, "")
 	withImages := fs.Bool("with-images", false, "")
 	consistency := fs.String("consistency", manifest.ConsistencyLive, "")
+	sign := fs.Bool("sign", false, "")
+	signKey := fs.String("sign-key", "", "")
 	json := fs.Bool("json", false, "")
 	var recipients, recipientFiles list
 	fs.Var(&recipients, "recipient", "")
@@ -186,10 +191,15 @@ func snapshot(ctx context.Context, args []string, w Wiring, version string) (*re
 	if err != nil {
 		return nil, *json, err
 	}
+	signFunc, cleanup, err := signer(ctx, platform.Exec{Redactor: io.Redactor}, p.dir, *sign && !*dryRun, *signKey)
+	defer cleanup()
+	if err != nil {
+		return nil, *json, err
+	}
 	rep := application.Snapshot(ctx, application.SnapshotInput{
 		ProjectDir: p.dir, ProjectName: p.name, Output: *output, Recipients: rs,
 		Adapters: p.adapters, Declared: p.declared, DryRun: *dryRun, Version: version, Platforms: p.platforms, RequirePortable: *portable, Checks: p.checks,
-		Quiesce: *consistency == manifest.ConsistencyQuiesced,
+		Quiesce: *consistency == manifest.ConsistencyQuiesced, Sign: signFunc,
 	})
 	p.completeFragments(rep)
 	return rep, *json, nil
@@ -290,6 +300,7 @@ func restore(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Re
 	dryRun := fs.Bool("dry-run", false, "")
 	start := fs.Bool("start", false, "")
 	approve := fs.String("approve", "", "")
+	signers := addTrustFlags(fs)
 	json := fs.Bool("json", false, "")
 	positional, err := parse(fs, args)
 	switch {
@@ -308,11 +319,15 @@ func restore(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Re
 	if err != nil {
 		return nil, *json, usageError("%v", err)
 	}
+	trusted, err := signers.policy(ctx)
+	if err != nil {
+		return nil, *json, err
+	}
 	rep := application.Restore(ctx, application.RestoreInput{
 		Archive: positional[0], Identities: ids, Target: abs, Adapters: w.Restore,
 		DryRun: *dryRun, Start: *start, Approve: *approve, Interactive: io.Interactive,
 		Confirm: func(p planner.Plan) bool { return confirm(io, p) },
-		Limits:  archive.DefaultLimits(),
+		Limits:  archive.DefaultLimits(), Trust: trusted,
 	})
 	return rep, *json, nil
 }
@@ -324,6 +339,7 @@ func verify(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Rep
 	allowNetwork := fs.Bool("allow-network", false, "")
 	dryRun := fs.Bool("dry-run", false, "")
 	approve := fs.String("approve", "", "")
+	signers := addTrustFlags(fs)
 	json := fs.Bool("json", false, "")
 	positional, err := parse(fs, args)
 	switch {
@@ -336,13 +352,17 @@ func verify(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Rep
 	if err != nil {
 		return nil, *json, err
 	}
+	trusted, err := signers.policy(ctx)
+	if err != nil {
+		return nil, *json, err
+	}
 	rep := application.Verify(ctx, application.VerifyInput{
 		Archive: positional[0], Identities: ids, Level: reporting.Level(*level), Limits: archive.DefaultLimits(),
 		Adapters: func(m *manifest.Manifest, target string) (*registry.Registry, error) {
 			return w.Verify(m, target, *allowNetwork)
 		},
 		AllowNetwork: *allowNetwork, DryRun: *dryRun, Approve: *approve, Interactive: io.Interactive,
-		Confirm: func(p planner.Plan) bool { return confirm(io, p) },
+		Confirm: func(p planner.Plan) bool { return confirm(io, p) }, Trust: trusted,
 	})
 	return rep, *json, nil
 }

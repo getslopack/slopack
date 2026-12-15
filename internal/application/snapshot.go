@@ -21,6 +21,7 @@ import (
 	"github.com/getslopack/slopack/internal/planner"
 	"github.com/getslopack/slopack/internal/registry"
 	"github.com/getslopack/slopack/internal/reporting"
+	"github.com/getslopack/slopack/internal/trust"
 )
 
 type SnapshotInput struct {
@@ -44,6 +45,8 @@ type SnapshotInput struct {
 	Quiesce bool
 	// Checks are the application checks of the config, kept in the manifest.
 	Checks []domain.Check
+	// Sign, if set, signs the manifest.
+	Sign func(ctx context.Context, manifest []byte) ([]byte, error)
 }
 
 // Snapshot captures the project into a new archive. A live snapshot stops
@@ -81,6 +84,15 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 	if err != nil {
 		rep.Add(err)
 		return rep
+	}
+	if in.Sign != nil {
+		w.Sign = func(b []byte) ([]byte, error) {
+			sig, err := in.Sign(ctx, b)
+			if s, perr := trust.ParseSignature(sig); err == nil && perr == nil {
+				rep.Signature = &reporting.Signature{Status: string(trust.StatusSigned), Fingerprint: trust.Fingerprint(s.Key)}
+			}
+			return sig, err
+		}
 	}
 	m := &manifest.Manifest{
 		FormatVersion: manifest.FormatVersion,

@@ -25,6 +25,8 @@ import (
 // Writer writes an archive to a temporary file next to the target and
 // publishes it only when Close succeeds. Artifacts are written one at a time.
 type Writer struct {
+	// Sign, if set, signs the manifest's bytes when Close writes it.
+	Sign   func(manifest []byte) ([]byte, error)
 	target string
 	f      *os.File
 	// sum hashes the encrypted bytes as written, to check the file read back.
@@ -177,7 +179,8 @@ func (e *entry) Close() error {
 	return nil
 }
 
-// Close writes the manifest as the last entry, finishes every layer, syncs,
+// Close writes the manifest as the last entry, followed by its signature
+// if Sign is set, finishes every layer, syncs,
 // and publishes the archive. The manifest must list exactly the written
 // artifacts. On error the temporary file is removed.
 func (w *Writer) Close(m *manifest.Manifest) (err error) {
@@ -208,6 +211,22 @@ func (w *Writer) Close(m *manifest.Manifest) (err error) {
 	}
 	if _, err := w.tw.Write(data); err != nil {
 		return err
+	}
+	if w.Sign != nil {
+		sig, err := w.Sign(data)
+		if err != nil {
+			return err
+		}
+		if len(sig) > maxSignature {
+			return fmt.Errorf("archive: the signature is larger than %d bytes", maxSignature)
+		}
+		hdr.Name, hdr.Size = manifest.SignatureName, int64(len(sig))
+		if err := w.tw.WriteHeader(hdr); err != nil {
+			return err
+		}
+		if _, err := w.tw.Write(sig); err != nil {
+			return err
+		}
 	}
 	for _, c := range []io.Closer{w.tw, w.zw, w.enc} {
 		if err := c.Close(); err != nil {

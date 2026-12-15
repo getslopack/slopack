@@ -19,6 +19,7 @@ import (
 	"github.com/getslopack/slopack/internal/planner"
 	"github.com/getslopack/slopack/internal/registry"
 	"github.com/getslopack/slopack/internal/reporting"
+	"github.com/getslopack/slopack/internal/trust"
 )
 
 type RestoreInput struct {
@@ -35,6 +36,8 @@ type RestoreInput struct {
 	// AppChecks runs the application checks of the manifest, for verify
 	// --level application.
 	AppChecks bool
+	// Trust is whom the signature check trusts.
+	Trust trust.Policy
 	// Approve is the plan_id approved with --approve.
 	Approve     string
 	Interactive bool
@@ -57,7 +60,7 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 
 // run restores an archive into in.Target, for a restore or for a verify
 // that starts and checks the project, and reports whether the archive
-// passed its integrity check.
+// passed its integrity and signature checks.
 func run(ctx context.Context, in RestoreInput, op planner.Operation, rep *reporting.Report) (extracted bool) {
 	if err := checkTarget(in.Target); err != nil {
 		rep.Add(err)
@@ -71,6 +74,9 @@ func run(ctx context.Context, in RestoreInput, op planner.Operation, rep *report
 	defer func() { _ = x.Remove() }()
 	m := x.Manifest
 	rep.SnapshotID = m.SnapshotID
+	if !checkSignature(x, in.Trust, rep) {
+		return false
+	}
 	if err := platformCheck(m); err != nil {
 		rep.Add(err)
 		return true
@@ -309,6 +315,23 @@ func verifyStep(ctx context.Context, reg *registry.Registry, g *domain.Graph, id
 		}
 	}
 	return nil
+}
+
+// checkSignature reports who signed the archive, and returns false if the
+// archive must not be used: its signature does not match, or a required
+// signature is missing or not trusted.
+func checkSignature(x *archive.Extracted, p trust.Policy, rep *reporting.Report) bool {
+	created, _ := time.Parse(time.RFC3339, x.Manifest.CreatedAt)
+	res, warning, err := trust.Check(x.ManifestData, x.Signature, created, p)
+	rep.Signature = &reporting.Signature{Status: string(res.Status), Principals: res.Principals, Fingerprint: res.Fingerprint}
+	if warning != nil {
+		rep.Warn(warning)
+	}
+	if err != nil {
+		rep.Add(err)
+		return false
+	}
+	return true
 }
 
 // checked are the phases whose results the report lists as checks.

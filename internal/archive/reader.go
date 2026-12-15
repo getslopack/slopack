@@ -25,6 +25,11 @@ import (
 type Extracted struct {
 	Dir      string
 	Manifest *manifest.Manifest
+	// ManifestData are the bytes of the manifest, which Signature signs.
+	ManifestData []byte
+	// Signature is the armored signature of the manifest; nil if unsigned.
+	// Extract does not check it.
+	Signature []byte
 }
 
 // Remove deletes the staging directory.
@@ -59,13 +64,15 @@ func Extract(src io.Reader, identities []age.Identity, stagingParent string, lim
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	return &Extracted{Dir: dir, Manifest: m}, nil
+	return &Extracted{Dir: dir, Manifest: m, ManifestData: x.manifestData, Signature: x.signature}, nil
 }
 
 type extractor struct {
-	lim  Limits
-	dir  string
-	root *os.Root
+	// manifestData and signature are what the archive holds after its artifacts.
+	manifestData, signature []byte
+	lim                     Limits
+	dir                     string
+	root                    *os.Root
 
 	compressed countingReader
 	entries    int
@@ -117,7 +124,13 @@ func (x *extractor) run(src io.Reader, identities []age.Identity) (*manifest.Man
 			return nil, streamError(err)
 		}
 		if manifestData != nil {
-			return nil, errorf(CodeInvalid, "entry %q follows the manifest", hdr.Name)
+			if hdr.Name != manifest.SignatureName || x.signature != nil || hdr.Typeflag != tar.TypeReg || hdr.Size > maxSignature {
+				return nil, errorf(CodeInvalid, "entry %q follows the manifest", hdr.Name)
+			}
+			if x.signature, err = io.ReadAll(tr); err != nil {
+				return nil, streamError(err)
+			}
+			continue
 		}
 		if x.entries++; x.entries > x.lim.Entries {
 			return nil, errorf(CodeLimit, "more than %d entries", x.lim.Entries)
@@ -151,6 +164,10 @@ func (x *extractor) run(src io.Reader, identities []age.Identity) (*manifest.Man
 	if err != nil {
 		return nil, err
 	}
+	if x.signature != nil && m.FormatVersion < 2 {
+		return nil, errorf(CodeInvalid, "format_version %d has no signature", m.FormatVersion)
+	}
+	x.manifestData = manifestData
 	listed := m.Artifacts()
 	if len(listed) != len(x.files) {
 		return nil, errorf(CodeInvalid, "manifest lists %d artifacts, the archive holds %d", len(listed), len(x.files))

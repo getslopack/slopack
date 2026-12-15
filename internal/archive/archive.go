@@ -47,6 +47,9 @@ type Limits struct {
 	Document   int64
 }
 
+// maxSignature bounds the manifest's signature.
+const maxSignature = 16 << 10
+
 func DefaultLimits() Limits {
 	return Limits{
 		Entries:    100_000,

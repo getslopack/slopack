@@ -90,6 +90,15 @@ It restores the archive into a temporary directory as a separate Compose project
 
 To prove the application works, not just starts, list checks under `checks` in `.slopack.yaml` before the snapshot: an HTTP request to a service, a command in a service, or an SQL query with its expected answer (see [docs/config.md](docs/config.md)). `verify --level application` runs them in the sandbox, and the plan lists them before you approve it.
 
+Anyone who has your public age key can make an archive for you, so sign yours to show who made them. `--sign` uses the SSH key Git signs commits with, or pass `--sign-key ~/.ssh/id_ed25519.pub`; the private key stays in ssh-agent or on its hardware key. The receiver lists trusted keys in `~/.config/slopack/allowed_signers`, in Git's format, or trusts a GitHub user's keys:
+
+```bash
+slopack snapshot --project-dir . --output ../app.slopack --recipients-file ~/keys/app.recipients --sign
+slopack verify ../app.slopack --identity ~/keys/app.agekey --signer github:alice --require-signature
+```
+
+`verify` and `restore` report who signed the archive. A signature that does not match always stops them; `--require-signature` also refuses unsigned archives and unknown signers.
+
 **4. Unpack it somewhere else.** Restore always goes into a new or empty directory, so it never overwrites anything. Try a dry run first to see the plan:
 
 ```bash

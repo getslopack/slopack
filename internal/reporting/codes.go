@@ -10,6 +10,7 @@ import (
 	"github.com/getslopack/slopack/internal/platform"
 	"github.com/getslopack/slopack/internal/policy"
 	"github.com/getslopack/slopack/internal/registry"
+	"github.com/getslopack/slopack/internal/trust"
 )
 
 // CodeUnexpected marks an error that carries no code of its own.
@@ -74,6 +75,12 @@ var codes = map[domain.Code]codeInfo{
 
 	manifest.CodeInvalid:           {SeverityError, ExitFailed},
 	manifest.CodeUnsupportedFormat: {SeverityBlocker, ExitBlocked},
+
+	trust.CodeUnknownSigner:     {SeverityWarning, ExitOK},
+	trust.CodeSignatureInvalid:  {SeverityBlocker, ExitBlocked},
+	trust.CodeSignatureRequired: {SeverityBlocker, ExitBlocked},
+	trust.CodeSignFailed:        {SeverityError, ExitFailed},
+	trust.CodeSignersInvalid:    {SeverityError, ExitInput},
 
 	platform.CodeCommandNotFound: {SeverityBlocker, ExitBlocked},
 	platform.CodeCommandFailed:   {SeverityError, ExitFailed},

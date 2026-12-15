@@ -458,6 +458,44 @@ func TestMaliciousArchives(t *testing.T) {
 		{"no free space", 0, func(l *Limits) { l.FreeSpace = 1 << 62 }, func(tw *tar.Writer, _ io.Writer) {
 			good(tw)
 		}, CodeNoSpace},
+		{"two signatures", 0, nil, func(tw *tar.Writer, _ io.Writer) {
+			good(tw)
+			goodManifest(tw)
+			add(t, tw, &tar.Header{Name: manifest.SignatureName}, []byte("sig"))
+			add(t, tw, &tar.Header{Name: manifest.SignatureName}, []byte("sig"))
+			_ = tw.Close()
+		}, CodeInvalid},
+		{"signature before manifest", 0, nil, func(tw *tar.Writer, _ io.Writer) {
+			good(tw)
+			add(t, tw, &tar.Header{Name: manifest.SignatureName}, []byte("sig"))
+			goodManifest(tw)
+			_ = tw.Close()
+		}, CodeInvalid},
+		{"oversized signature", 0, nil, func(tw *tar.Writer, _ io.Writer) {
+			good(tw)
+			goodManifest(tw)
+			add(t, tw, &tar.Header{Name: manifest.SignatureName}, make([]byte, maxSignature+1))
+			_ = tw.Close()
+		}, CodeInvalid},
+		{"signature link", 0, nil, func(tw *tar.Writer, _ io.Writer) {
+			good(tw)
+			goodManifest(tw)
+			add(t, tw, &tar.Header{Name: manifest.SignatureName, Typeflag: tar.TypeSymlink, Linkname: "/etc/passwd"}, nil)
+			_ = tw.Close()
+		}, CodeInvalid},
+		{"signature in format 1", 0, nil, func(tw *tar.Writer, _ io.Writer) {
+			good(tw)
+			m := baseManifest()
+			m.FormatVersion = 1
+			m.Files = []manifest.Artifact{artifact("RESTORE.md", doc)}
+			b, err := m.Encode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			add(t, tw, &tar.Header{Name: manifest.FileName}, b)
+			add(t, tw, &tar.Header{Name: manifest.SignatureName}, []byte("sig"))
+			_ = tw.Close()
+		}, CodeInvalid},
 		{"future format", 0, nil, func(tw *tar.Writer, _ io.Writer) {
 			good(tw)
 			add(t, tw, &tar.Header{Name: manifest.FileName}, []byte(fmt.Sprintf("format_version: %d\nsomething_new: true\n", manifest.FormatVersion+1)))
@@ -481,6 +519,41 @@ func TestMaliciousArchives(t *testing.T) {
 				t.Error("staging was not removed")
 			}
 		})
+	}
+}
+
+func TestSignedArchive(t *testing.T) {
+	id := newIdentity(t)
+	target := filepath.Join(t.TempDir(), "app.slopack")
+	w, err := Create(target, []age.Recipient{id.Recipient()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var signed []byte
+	w.Sign = func(b []byte) ([]byte, error) { signed = b; return []byte("signature"), nil }
+	if err := w.Close(baseManifest()); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, _, err := extract(t, data, []age.Identity{id}, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = x.Remove() }()
+	if !bytes.Equal(x.ManifestData, signed) || string(x.Signature) != "signature" {
+		t.Errorf("manifest %q, signature %q", x.ManifestData, x.Signature)
+	}
+
+	w, err = Create(filepath.Join(t.TempDir(), "failed.slopack"), []age.Recipient{id.Recipient()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Sign = func([]byte) ([]byte, error) { return nil, errors.New("no key") }
+	if err := w.Close(baseManifest()); err == nil {
+		t.Error("an archive was published without its signature")
 	}
 }
 

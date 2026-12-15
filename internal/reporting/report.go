@@ -99,6 +99,7 @@ type Report struct {
 	SnapshotID     string           `json:"snapshot_id,omitempty"`
 	RequestedLevel Level            `json:"requested_level,omitempty"`
 	AchievedLevel  Level            `json:"achieved_level,omitempty"`
+	Signature      *Signature       `json:"signature,omitempty"`
 	Resources      []ResourceResult `json:"resources"`
 	Checks         []CheckResult    `json:"checks"`
 	Errors         []Issue          `json:"errors"`
@@ -107,6 +108,14 @@ type Report struct {
 	ManualActions  []ManualAction   `json:"manual_actions"`
 	Cleanup        ItemStatus       `json:"cleanup"`
 	DurationMS     int64            `json:"duration_ms"`
+}
+
+// Signature is who signed the archive: status is signed, unknown_signer,
+// unsigned, or invalid. Principals name a trusted signer.
+type Signature struct {
+	Status      string `json:"status"`
+	Principals  string `json:"principals,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 func New(operationID, command string) *Report {
