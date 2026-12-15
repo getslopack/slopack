@@ -357,3 +357,19 @@ func (c *Compose) load(ctx context.Context, img Image, artifacts contracts.Artif
 	defer func() { _ = r.Close() }()
 	return c.docker(ctx, r, io.Discard, "load", "--quiet")
 }
+
+// environment is what the manifest records of the images for every adapter.
+func (c *Compose) environment(images []Image) *domain.Environment {
+	env := &domain.Environment{Dependencies: domain.DependenciesLockfile}
+	if c.opt.SaveImages {
+		env.Dependencies = domain.DependenciesOffline
+	}
+	for _, img := range images {
+		e := domain.Image{Service: img.Service, Reference: img.Ref, Included: img.Artifact != ""}
+		if len(img.Digests) > 0 {
+			e.Digest = img.Digests[0]
+		}
+		env.Images = append(env.Images, e)
+	}
+	return env
+}

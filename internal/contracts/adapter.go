@@ -71,6 +71,10 @@ type CaptureResult struct {
 	// Warnings say what the capture left out or could not keep. Each is a
 	// *domain.Error with a stable code; the report shows it as a warning.
 	Warnings []error
+	// Environment is what a runtime needs to build and run. Only runtimes return one.
+	Environment *domain.Environment
+	// Engine is the server a database or storage resource is served by, if any.
+	Engine *domain.Engine
 }
 
 type Capturer interface {

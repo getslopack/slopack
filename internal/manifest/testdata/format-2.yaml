@@ -40,6 +40,9 @@ resources:
         dump_format: custom
         service: db
         user: app
+      engine:
+        name: postgresql
+        version: "17.2"
     - id: runtime:main
       kind: runtime
       adapter_id: runtime.compose
@@ -49,8 +52,42 @@ resources:
       depends_on:
         - database:main
       artifacts: []
+      environment:
+        toolchains:
+            - name: node
+              version: 20.11.1
+              source: .nvmrc
+        package_managers:
+            - name: pnpm
+              version: 9.1.0
+              lockfile: pnpm-lock.yaml
+        images:
+            - service: db
+              reference: postgres:17-alpine
+              digest: postgres@sha256:1111111111111111111111111111111111111111111111111111111111111111
+              included: false
+        dependencies: lockfile
 manual_actions:
     - resource: runtime:main
       code: compose.not_captured
       message: service "cache" keeps data in the bind mount ./cache, which is not in the snapshot
     - message: copy the uploads by hand
+consistency:
+    mode: quiesced
+    started_at: "2026-12-14T00:00:01.5Z"
+    ended_at: "2026-12-14T00:00:03Z"
+    runtimes:
+        - resource: runtime:main
+          method: docker compose stop
+          stopped:
+            - web
+          running:
+            - db
+    unknown_writers:
+        - service "db" publishes ports
+    resumed: true
+bindings:
+    - consumer: runtime:main
+      variable: DATABASE_URL
+      service: database:main
+      database: app

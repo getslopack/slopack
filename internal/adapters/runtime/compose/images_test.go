@@ -330,3 +330,27 @@ func TestRestoreRejectsBadImages(t *testing.T) {
 		}
 	}
 }
+
+func TestCaptureRecordsEnvironment(t *testing.T) {
+	for _, save := range []bool{false, true} {
+		e := machine()
+		e.names["redis:latest"] = id('b')
+		c, err := New(Options{ProjectDir: project(t, "compose.yaml"), Runner: e, SaveImages: save})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := c.Capture(context.Background(), contracts.CaptureInput{}, store{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mode := map[bool]domain.Dependencies{false: domain.DependenciesLockfile, true: domain.DependenciesOffline}[save]
+		env := res.Environment
+		if env == nil || env.Dependencies != mode || len(env.Images) != 3 {
+			t.Fatalf("save %t: environment = %+v", save, env)
+		}
+		db := env.Images[1]
+		if db.Service != "db" || db.Reference != "postgres:17" || db.Digest != "postgres@sha256:"+strings.Repeat("9", 64) || db.Included != save {
+			t.Errorf("save %t: db image = %+v", save, db)
+		}
+	}
+}

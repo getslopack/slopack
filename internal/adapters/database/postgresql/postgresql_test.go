@@ -700,3 +700,10 @@ func stack(t *testing.T, image, database, password string) *compose.Compose {
 	}
 	return c
 }
+
+func TestCaptureRecordsEngine(t *testing.T) {
+	res, err := adapter(t, Options{}).Capture(context.Background(), contracts.CaptureInput{Resource: resource, Exec: newServer(nil)}, &memory{})
+	if err != nil || res.Engine == nil || *res.Engine != (domain.Engine{Name: "postgresql", Version: "17.12"}) {
+		t.Fatalf("engine = %+v, %v", res.Engine, err)
+	}
+}

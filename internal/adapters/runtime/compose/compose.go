@@ -401,7 +401,7 @@ func (c *Compose) Capture(ctx context.Context, _ contracts.CaptureInput, out con
 	if err != nil {
 		return contracts.CaptureResult{}, err
 	}
-	return contracts.CaptureResult{Metadata: Metadata{Files: files, Images: images}, Warnings: warnings}, nil
+	return contracts.CaptureResult{Metadata: Metadata{Files: files, Images: images}, Warnings: warnings, Environment: c.environment(images)}, nil
 }
 
 // Restore provides the services' images: it runs after PrepareRuntime and

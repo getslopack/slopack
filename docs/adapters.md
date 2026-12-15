@@ -52,6 +52,7 @@ Registration fails if an adapter declares a phase without implementing its inter
 - Errors are `*domain.Error` with a stable code. Messages never contain secret values.
 - Payload files go through `ArtifactWriter` and `ArtifactReader`. The core decides where they live in the archive; the adapter names files relative to its resource namespace and marks sensitive ones.
 - An adapter does not encrypt or compress the archive and does not import another adapter.
+- A runtime returns its `Environment` from `Capture`, and a database or storage served by a server returns its `Engine`. Unlike `Metadata`, every adapter can read them from the manifest, so they hold what other adapters need, such as toolchain versions, image digests, and engine versions.
 - If some systems cannot hold what it captured, `Capture` says so in `CaptureResult.Platforms`. An adapter that captures files passes their paths to `platform.PortabilityLimits`.
 - What a snapshot leaves out goes in `Warnings` of `DiscoveryResult` or `CaptureResult`. What the user must restore by hand, such as data outside the project, goes in `DiscoveryResult.NotCaptured`: each becomes a manual action, and the snapshot is partial. Discovery reports both, so a dry run and `inspect` show them.
 - If configuration resolves an error, its `ConfigFragment` holds the `.slopack.yaml` to add, without secret values. `Resource.Summary` of a discovered resource describes it for people, such as the names of the services.

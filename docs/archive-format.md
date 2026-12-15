@@ -118,6 +118,37 @@ consistency:
 
 RESTORE.md states the mode. Older archives have no `consistency`; they were live.
 
+### Environment, engines, and bindings
+
+Since `format_version` 2, the manifest records what any adapter, such as a future restore target, can read without knowing the adapter that captured it. All of it is optional, and none of it holds secrets.
+
+- A runtime's `environment`: the `toolchains` and `package_managers` it needs, with versions and the project files that pin them; its container `images`, with digests and whether the archive holds them; and `dependencies`, `lockfile` if a restore fetches them from their registries, `offline` if the archive holds them.
+- A database's or storage's `engine`: the `name` and `version` of the server, such as `postgresql` `17.2`.
+- `bindings`: the variables through which a runtime reaches a database or storage, such as `DATABASE_URL`, without their values.
+
+```yaml
+resources:
+  - id: runtime:main
+    environment:
+      images:
+        - service: db
+          reference: postgres:17-alpine
+          digest: postgres@sha256:…
+          included: false
+      dependencies: lockfile
+  - id: database:main
+    engine:
+      name: postgresql
+      version: "17.2"
+bindings:
+  - consumer: runtime:main
+    variable: DATABASE_URL
+    service: database:main
+    database: app
+```
+
+`runtime.compose` records its images and `db.postgresql` its engine. Nothing records bindings yet.
+
 ### Writing
 
 The archive is written to a temporary file in the target directory, synced, and published with a hard link, which fails if the target exists. An existing archive is never replaced. On any error the temporary file is removed.

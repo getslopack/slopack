@@ -14,6 +14,7 @@ All notable changes to slopack are listed here. Versions follow [Semantic Versio
 
 - `snapshot --consistency quiesced` stops the project's services, except the declared databases, while the data is captured, and starts them again after, even if the snapshot fails. The manifest records how the data was captured, and what may still have written to it.
 - Project files that change while a snapshot reads them are reported with `source.changed_while_read`.
+- The manifest records the environment of runtimes (images with their digests), the engine of databases (such as PostgreSQL 17.2), and has room for the variables through which an application reaches its services.
 
 ### Changed
 
