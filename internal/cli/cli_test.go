@@ -100,7 +100,7 @@ func TestUsageErrors(t *testing.T) {
 		{"snapshot", "--output", filepath.Join(dir, "app.slopack")},
 		{"snapshot", "--output", filepath.Join(dir, "app.slopack"), "--recipient", "age1notpq"},
 		{"snapshot", "--output", filepath.Join(dir, "app.slopack"), "--no-such-flag"},
-		{"snapshot", "--output", filepath.Join(dir, "app.slopack"), "--dry-run", "--mode", "fast"},
+		{"snapshot", "--output", filepath.Join(dir, "app.slopack"), "--dry-run", "--with-images=maybe"},
 		{"restore", "app.slopack", "--identity", "key.txt"},
 		{"verify", "--identity", "key.txt"},
 		{"inspect", "extra"},

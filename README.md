@@ -76,7 +76,7 @@ slopack snapshot --project-dir . --output ../app.slopack --recipients-file ~/key
 slopack verify ../app.slopack --identity ~/keys/app.agekey
 ```
 
-Add `--mode portable` to put the project's Docker images into the archive too, so the restore needs no registry: handy for images you built yourself. The archive gets as big as the images.
+Add `--with-images` to put the project's Docker images into the archive too, so the restore needs no registry: handy for images you built yourself. The archive gets as big as the images.
 
 **4. Unpack it somewhere else.** Restore always goes into a new or empty directory, so it never overwrites anything. Try a dry run first to see the plan:
 

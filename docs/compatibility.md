@@ -135,15 +135,15 @@ Keys are checked against an allowlist; a key that is not listed is unsupported u
 
 ### Images
 
-A standard snapshot records the image of each service: the image its container ran, running or stopped, or else the image its name stands for on the machine. A snapshot with `--mode portable` also saves each image with `docker save`, so that a restore needs no registry; slopack never pulls or builds. See [archive-format.md](archive-format.md#docker-compose) for what is stored and how a restore puts images back.
+Every snapshot records the image of each service: the image its container ran, running or stopped, or else the image its name stands for on the machine. A snapshot with `--with-images` also saves each image with `docker save`, so that a restore needs no registry; slopack never pulls or builds. See [archive-format.md](archive-format.md#docker-compose) for what is stored and how a restore puts images back.
 
-A standard snapshot warns (`compose.image_unpinned`) about an image that is not on the machine, or that was built or loaded there and is in no registry: a restore on another machine will miss it. A portable snapshot is blocked instead (`compose.image_missing`) if an image is not on the machine.
+A snapshot without images warns (`compose.image_unpinned`) about an image that is not on the machine, or that was built or loaded there and is in no registry: a restore on another machine will miss it. A snapshot with images is blocked instead (`compose.image_missing`) if an image is not on the machine.
 
 Limits:
 
 - An image is restored only on an engine of its platform, such as `linux/arm64`; slopack does not emulate (`compose.image_platform`).
-- An image pinned by digest (`image: name@sha256:…`) must be pulled even from a portable snapshot: `docker load` does not give an image its digest name back.
-- A portable restore of named volumes still needs the helper image; Docker pulls it the first time, see [Helper image](#helper-image).
+- An image pinned by digest (`image: name@sha256:…`) must be pulled even from a snapshot with images: `docker load` does not give an image its digest name back.
+- A restore of named volumes still needs the helper image; Docker pulls it the first time, see [Helper image](#helper-image).
 - The tests use the classic image store of Docker Engine. With the containerd image store, an image ID is the digest of its manifest rather than of its configuration; this is not tested yet.
 
 ## Docker volumes

@@ -218,7 +218,7 @@ func (c *Compose) captureImages(ctx context.Context, out contracts.ArtifactWrite
 		case len(img.Digests) == 0:
 			warnings = append(warnings, &domain.Error{Code: CodeImageUnpinned, Resource: resourceID, Message: fmt.Sprintf(
 				"the image of service %q was built or loaded on this machine and is in no registry; "+
-					"to restore it elsewhere, take the snapshot with --mode portable", svc)})
+					"to restore it elsewhere, take the snapshot with --with-images", svc)})
 		}
 		images = append(images, img)
 	}
@@ -270,7 +270,7 @@ func (c *Compose) CheckRestore(ctx context.Context, in contracts.RestoreInput) (
 		if img.Ref == "" {
 			if !available {
 				issue(CodeImageMissing, "the image of service %q was built on the machine of the snapshot and is not here; "+
-					"build it with docker compose build after restoring, or restore a snapshot taken with --mode portable", img.Service)
+					"build it with docker compose build after restoring, or restore a snapshot taken with --with-images", img.Service)
 			}
 			continue
 		}

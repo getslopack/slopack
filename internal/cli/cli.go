@@ -48,7 +48,7 @@ type IO struct {
 
 const usage = `usage:
   slopack inspect [--project-dir DIR] [--json]
-  slopack snapshot --output FILE.slopack (--recipient R | --recipients-file FILE)... [--project-dir DIR] [--mode standard|portable] [--require-portable] [--dry-run] [--json]
+  slopack snapshot --output FILE.slopack (--recipient R | --recipients-file FILE)... [--project-dir DIR] [--with-images] [--require-portable] [--dry-run] [--json]
   slopack archive ...    same as snapshot
   slopack restore ARCHIVE --target DIR --identity FILE [--dry-run] [--approve PLAN_ID] [--json]
   slopack verify ARCHIVE --identity FILE [--level integrity] [--json]
@@ -137,7 +137,7 @@ func snapshot(ctx context.Context, args []string, w Wiring, version string) (*re
 	output := fs.String("output", "", "")
 	dryRun := fs.Bool("dry-run", false, "")
 	portable := fs.Bool("require-portable", false, "")
-	mode := fs.String("mode", "standard", "")
+	withImages := fs.Bool("with-images", false, "")
 	json := fs.Bool("json", false, "")
 	var recipients, recipientFiles list
 	fs.Var(&recipients, "recipient", "")
@@ -152,8 +152,6 @@ func snapshot(ctx context.Context, args []string, w Wiring, version string) (*re
 		return nil, *json, usageError("--output is required")
 	case filepath.Ext(*output) != ".slopack":
 		return nil, *json, usageError("--output must end in .slopack, so that the archive is never captured into itself")
-	case *mode != "standard" && *mode != "portable":
-		return nil, *json, usageError("--mode must be standard or portable, got %q", *mode)
 	}
 	var rs []age.Recipient
 	for _, r := range recipients {
@@ -174,7 +172,7 @@ func snapshot(ctx context.Context, args []string, w Wiring, version string) (*re
 		return nil, *json, usageError("pass --recipient or --recipients-file; --passphrase is not available yet")
 	}
 
-	p, err := load(*dir, w, *mode == "portable")
+	p, err := load(*dir, w, *withImages)
 	if err != nil {
 		return nil, *json, err
 	}

@@ -183,9 +183,9 @@ A snapshot is blocked with `git.unsupported_state` if a restore could not reprod
 - `service`, and `ref`, the service's `image:`; a service that only builds its image has no `ref`, because Compose names that image after the project;
 - `id`, the image of the service's container, or else the image `ref` names on the machine; none if neither is there;
 - `digests`, the registry references Docker knows for the image, and `platform`, its `os/architecture`;
-- `artifact`, in a snapshot taken with `--mode portable`: `images/<hex>.tar`, the output of `docker save` for the image ID, where `<hex>` is the ID without `sha256:`. Services with the same image share one artifact. `docker save` by ID keeps no names.
+- `artifact`, in a snapshot taken with `--with-images`: `images/<hex>.tar`, the output of `docker save` for the image ID, where `<hex>` is the ID without `sha256:`. Services with the same image share one artifact. `docker save` by ID keeps no names.
 
-Payload version 1 recorded no images; its archives restore as before. Before the target is written, a restore checks every image: it must be for the platform of the Docker engine here, and present, or saved in the archive. A name that stands for another image here blocks a portable restore and only warns in a standard one. After `prepare_runtime`, and before any service starts, the restore loads the saved images that are not here and tags each image with the name the restored project looks it up by, `ref` or `<project>-<service>`. It never replaces a name, and never removes images, even after a failure.
+Payload version 1 recorded no images; its archives restore as before. Before the target is written, a restore checks every image: it must be for the platform of the Docker engine here, and present, or saved in the archive. A name that stands for another image here blocks the restore if the archive holds the image, and only warns if it does not. After `prepare_runtime`, and before any service starts, the restore loads the saved images that are not here and tags each image with the name the restored project looks it up by, `ref` or `<project>-<service>`. It never replaces a name, and never removes images, even after a failure.
 
 ## Docker volumes
 

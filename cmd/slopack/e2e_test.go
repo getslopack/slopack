@@ -394,8 +394,8 @@ mkfifo fifo && printf y > tool && chmod 4755 tool && chmod 700 d`)
 }
 
 // TestImagesEndToEnd snapshots a project whose image was built on the
-// machine, removes the image, and restores it: a standard snapshot is
-// blocked before the target is written, and a portable one loads the image
+// machine, removes the image, and restores it: a snapshot without images is
+// blocked before the target is written, and one with images loads the image
 // under the restored project's name. It needs SLOPACK_DOCKER_TESTS=1.
 func TestImagesEndToEnd(t *testing.T) {
 	if os.Getenv("SLOPACK_DOCKER_TESTS") != "1" {
@@ -440,14 +440,14 @@ func TestImagesEndToEnd(t *testing.T) {
 	if err := os.WriteFile(recipients, []byte(key.Recipient().String()+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	standard, portable := filepath.Join(t.TempDir(), "standard.slopack"), filepath.Join(t.TempDir(), "portable.slopack")
+	standard, withImages := filepath.Join(t.TempDir(), "standard.slopack"), filepath.Join(t.TempDir(), "images.slopack")
 	s := slopack(t, "snapshot", "--project-dir", src, "--output", standard, "--recipients-file", recipients)
 	if s.exit != reporting.ExitOK || len(s.report.Warnings) != 1 || s.report.Warnings[0].Code != "compose.image_unpinned" {
-		t.Fatalf("standard snapshot exit %d: %s", s.exit, s.raw)
+		t.Fatalf("snapshot without images exit %d: %s", s.exit, s.raw)
 	}
-	p := slopack(t, "snapshot", "--project-dir", src, "--output", portable, "--recipients-file", recipients, "--mode", "portable")
+	p := slopack(t, "snapshot", "--project-dir", src, "--output", withImages, "--recipients-file", recipients, "--with-images")
 	if p.exit != reporting.ExitOK || len(p.report.Warnings) != 0 {
-		t.Fatalf("portable snapshot exit %d: %s", p.exit, p.raw)
+		t.Fatalf("snapshot with images exit %d: %s", p.exit, p.raw)
 	}
 	if _, err := docker("image", "rm", built); err != nil {
 		t.Fatal(err)
@@ -457,10 +457,10 @@ func TestImagesEndToEnd(t *testing.T) {
 	t.Cleanup(func() { _, _ = docker("image", "rm", filepath.Base(dst)+"-web") })
 	r := slopack(t, "restore", standard, "--target", dst, "--identity", identity, "--dry-run")
 	if r.exit != reporting.ExitBlocked || len(r.report.Blockers) != 1 || r.report.Blockers[0].Code != "compose.image_missing" {
-		t.Fatalf("dry run of the standard snapshot exit %d: %s", r.exit, r.raw)
+		t.Fatalf("dry run of the snapshot without images exit %d: %s", r.exit, r.raw)
 	}
-	dry := slopack(t, "restore", portable, "--target", dst, "--identity", identity, "--dry-run")
-	if r := slopack(t, "restore", portable, "--target", dst, "--identity", identity, "--approve", dry.report.PlanID); r.exit != reporting.ExitOK {
+	dry := slopack(t, "restore", withImages, "--target", dst, "--identity", identity, "--dry-run")
+	if r := slopack(t, "restore", withImages, "--target", dst, "--identity", identity, "--approve", dry.report.PlanID); r.exit != reporting.ExitOK {
 		t.Fatalf("restore exit %d: %s", r.exit, r.raw)
 	}
 	if got, err := docker("image", "inspect", "--format", "{{.Id}}", filepath.Base(dst)+"-web"); err != nil || got != id {

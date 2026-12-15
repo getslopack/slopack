@@ -180,7 +180,7 @@ func TestCaptureStandardRecordsImages(t *testing.T) {
 		t.Errorf("warnings = %v", warnings)
 	}
 	if len(s) != 1 {
-		t.Errorf("a standard snapshot saved %v", slices.Sorted(maps.Keys(s)))
+		t.Errorf("a snapshot without images saved %v", slices.Sorted(maps.Keys(s)))
 	}
 }
 
@@ -247,14 +247,14 @@ func TestCheckRestore(t *testing.T) {
 		images []Image
 		want   []domain.Code
 	}{
-		"all here":                 {machine(), []Image{pg, web}, nil},
-		"saved, none here":         {empty(), []Image{saved(pg), saved(web)}, nil},
-		"standard, none here":      {empty(), []Image{pg, web}, []domain.Code{CodeImageMissing, CodeImageMissing}},
-		"another platform":         {empty(), []Image{saved(amd)}, []domain.Code{CodeImagePlatform}},
-		"standard, name differs":   {other(), []Image{pg}, []domain.Code{CodeImageDiffers}},
-		"portable, name conflicts": {other(), []Image{saved(pg)}, []domain.Code{CodeImageConflict}},
-		"pinned by digest":         {empty(), []Image{pinned}, []domain.Code{CodeImageMissing}},
-		"only the name recorded":   {empty(), []Image{{Service: "cache", Ref: "redis"}}, []domain.Code{CodeImageMissing}},
+		"all here":               {machine(), []Image{pg, web}, nil},
+		"saved, none here":       {empty(), []Image{saved(pg), saved(web)}, nil},
+		"standard, none here":    {empty(), []Image{pg, web}, []domain.Code{CodeImageMissing, CodeImageMissing}},
+		"another platform":       {empty(), []Image{saved(amd)}, []domain.Code{CodeImagePlatform}},
+		"standard, name differs": {other(), []Image{pg}, []domain.Code{CodeImageDiffers}},
+		"saved, name conflicts":  {other(), []Image{saved(pg)}, []domain.Code{CodeImageConflict}},
+		"pinned by digest":       {empty(), []Image{pinned}, []domain.Code{CodeImageMissing}},
+		"only the name recorded": {empty(), []Image{{Service: "cache", Ref: "redis"}}, []domain.Code{CodeImageMissing}},
 	} {
 		if got := codes(check(t, tc.e, tc.images...)); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: issues %v, want %v", name, got, tc.want)

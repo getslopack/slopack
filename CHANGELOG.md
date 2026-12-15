@@ -6,7 +6,7 @@ All notable changes to slopack are listed here. Versions follow [Semantic Versio
 
 ### Added
 
-- `snapshot --mode portable` puts the image of every service into the archive with `docker save`, and a restore loads and names them without a registry. Every snapshot now records the services' images, and a restore checks them before it writes anything: a missing image or one for another platform blocks it, even in a dry run.
+- `snapshot --with-images` puts the image of every service into the archive with `docker save`, and a restore loads and names them without a registry. Every snapshot now records the services' images, and a restore checks them before it writes anything: a missing image or one for another platform blocks it, even in a dry run.
 
 ### Changed
 
