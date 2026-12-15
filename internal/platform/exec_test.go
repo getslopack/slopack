@@ -42,6 +42,16 @@ func TestEnvReachesChildButNotArgs(t *testing.T) {
 	}
 }
 
+func TestSettingsAreNotSecret(t *testing.T) {
+	out, err := run(t, context.Background(), Command{
+		Path: "sh", Args: []string{"-c", `printf '%s' "$GIT_CONFIG_NOSYSTEM"`, "1"},
+		Settings: map[string]string{"GIT_CONFIG_NOSYSTEM": "1"},
+	})
+	if err != nil || out != "1" {
+		t.Fatalf("child saw %q, %v", out, err)
+	}
+}
+
 func TestSecretInArgsIsRefused(t *testing.T) {
 	_, err := run(t, context.Background(), Command{
 		Path: "echo", Args: []string{"--password=s3cret"}, Env: map[string]string{"DB_PASSWORD": "s3cret"},

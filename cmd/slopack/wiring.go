@@ -8,6 +8,7 @@ import (
 	"github.com/getslopack/slopack/internal/adapters/runtime/compose"
 	"github.com/getslopack/slopack/internal/adapters/secrets/files"
 	"github.com/getslopack/slopack/internal/adapters/source/filesystem"
+	"github.com/getslopack/slopack/internal/adapters/source/git"
 	"github.com/getslopack/slopack/internal/application"
 	"github.com/getslopack/slopack/internal/config"
 	"github.com/getslopack/slopack/internal/contracts"
@@ -93,7 +94,7 @@ func (w wiring) Snapshot(dir string, cfg *config.Config) (*registry.Registry, []
 	if err != nil {
 		return nil, nil, err
 	}
-	adapters = append(adapters, secrets, source)
+	adapters = append(adapters, secrets, source, git.New(git.Options{ProjectDir: dir, Runner: w.runner}))
 
 	reg, err := register(adapters)
 	return reg, declared, err
@@ -113,6 +114,8 @@ func (w wiring) Restore(m *manifest.Manifest, target string) (*registry.Registry
 			a, err = filesystem.New(filesystem.Options{ProjectDir: target})
 		case files.ID:
 			a, err = files.New(files.Options{ProjectDir: target})
+		case git.ID:
+			a = git.New(git.Options{ProjectDir: target, Runner: w.runner})
 		default:
 			// Not built in: the planner reports it.
 			continue

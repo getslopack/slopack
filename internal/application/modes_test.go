@@ -12,10 +12,13 @@ import (
 	"filippo.io/age"
 
 	"github.com/getslopack/slopack/internal/adapters/source/filesystem"
+	"github.com/getslopack/slopack/internal/adapters/source/git"
 	"github.com/getslopack/slopack/internal/archive"
+	"github.com/getslopack/slopack/internal/domain"
 	"github.com/getslopack/slopack/internal/journal"
 	"github.com/getslopack/slopack/internal/manifest"
 	"github.com/getslopack/slopack/internal/planner"
+	"github.com/getslopack/slopack/internal/platform"
 	"github.com/getslopack/slopack/internal/registry"
 	"github.com/getslopack/slopack/internal/reporting"
 )
@@ -161,6 +164,29 @@ func TestCaptureWarnings(t *testing.T) {
 	})
 	status(t, rep, reporting.StatusPassed)
 	if !hasWarning(rep, filesystem.CodeExcludedByDefault) {
+		t.Errorf("warnings = %+v", rep.Warnings)
+	}
+}
+
+type noGit struct{}
+
+func (noGit) Run(context.Context, platform.Command) error {
+	return &domain.Error{Code: platform.CodeCommandNotFound, Message: "git is not installed or not in PATH"}
+}
+
+// TestDiscoveryWarnings checks that what discovery leaves out is reported.
+func TestDiscoveryWarnings(t *testing.T) {
+	e := newEnv(t)
+	if err := os.MkdirAll(filepath.Join(e.project, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rep := Snapshot(context.Background(), SnapshotInput{
+		ProjectDir: e.project, ProjectName: "app", Output: e.output,
+		Recipients: []age.Recipient{e.identity.Recipient()},
+		Adapters:   register(t, append(source(), git.New(git.Options{ProjectDir: e.project, Runner: noGit{}}))...), Version: "0.0.0-test",
+	})
+	status(t, rep, reporting.StatusPassed)
+	if !hasWarning(rep, git.CodeNotInstalled) {
 		t.Errorf("warnings = %+v", rep.Warnings)
 	}
 }

@@ -10,6 +10,7 @@
 | Docker Compose | v5.1.3 | Built on compose-go v2.10.2. |
 | PostgreSQL (official images) | 17.12, 18.7, 19.0 on Alpine; 17.12 on Debian | Spike only, not CI. |
 | age file format | v1, post-quantum recipients | Reading needs age 1.3 or later outside slopack. |
+| Git | 2.54 on macOS; the versions of the GitHub Actions runners in CI | Restore needs Git 2.29 or later for `git init --object-format`. |
 
 Docker Compose v2 is not tested. The current Compose line is v5.
 

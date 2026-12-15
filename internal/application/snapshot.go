@@ -47,7 +47,10 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 	rep := reporting.New(NewID(), "snapshot")
 	defer finish(rep, start)
 
-	resources, err := discover(ctx, in.Adapters, in.ProjectDir, in.Declared)
+	resources, warnings, err := discover(ctx, in.Adapters, in.ProjectDir, in.Declared)
+	for _, w := range warnings {
+		rep.Warn(w)
+	}
 	if err != nil {
 		rep.Add(err)
 		return rep
@@ -228,8 +231,9 @@ func pack(w *archive.Writer, m *manifest.Manifest) error {
 
 // discover returns the declared resources and those the adapters find. When
 // the project has one runtime, each database runs inside it.
-func discover(ctx context.Context, reg *registry.Registry, dir string, declared []domain.Resource) ([]domain.Resource, error) {
+func discover(ctx context.Context, reg *registry.Registry, dir string, declared []domain.Resource) ([]domain.Resource, []error, error) {
 	out := slices.Clone(declared)
+	var warnings []error
 	for _, a := range reg.Adapters() {
 		d, ok := a.(contracts.Discoverer)
 		if !ok {
@@ -237,9 +241,10 @@ func discover(ctx context.Context, reg *registry.Registry, dir string, declared 
 		}
 		res, err := d.Discover(ctx, contracts.DiscoveryInput{ProjectDir: dir})
 		if err != nil {
-			return nil, err
+			return nil, warnings, err
 		}
 		out = append(out, res.Resources...)
+		warnings = append(warnings, res.Warnings...)
 	}
 	var runtimes []domain.ResourceID
 	for _, r := range out {
@@ -259,5 +264,5 @@ func discover(ctx context.Context, reg *registry.Registry, dir string, declared 
 			}
 		}
 	}
-	return out, nil
+	return out, warnings, nil
 }

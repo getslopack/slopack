@@ -350,7 +350,7 @@ func TestDiscoverPutsTheDatabaseInTheRuntime(t *testing.T) {
 		"runtime needing the database": {fake.NewRuntime(nil, "database:main"), nil},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := discover(context.Background(), register(t, db(), tc.runtime), t.TempDir(), nil)
+			got, _, err := discover(context.Background(), register(t, db(), tc.runtime), t.TempDir(), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
