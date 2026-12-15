@@ -57,6 +57,10 @@ type Options struct {
 	// Skip are exact paths, relative to ProjectDir with forward slashes,
 	// that other resources capture, such as secret files.
 	Skip []string
+	// Executable, if set, lists the files, relative to ProjectDir with
+	// forward slashes, recorded as executable on Windows, which keeps no
+	// such bit.
+	Executable func(context.Context) ([]string, error)
 }
 
 type Filesystem struct {
@@ -173,11 +177,17 @@ func (f *Filesystem) Capture(ctx context.Context, _ contracts.CaptureInput, out 
 	if err != nil {
 		return contracts.CaptureResult{}, err
 	}
+	var executable []string
+	if f.opt.Executable != nil && runtime.GOOS == "windows" {
+		if executable, err = f.opt.Executable(ctx); err != nil {
+			return contracts.CaptureResult{}, err
+		}
+	}
 	w, err := out.Create(treeName, false)
 	if err != nil {
 		return contracts.CaptureResult{}, err
 	}
-	if err := platform.WriteTree(ctx, f.opt.ProjectDir, paths, w); err != nil {
+	if err := platform.WriteTree(ctx, f.opt.ProjectDir, paths, executable, w); err != nil {
 		_ = w.Close()
 		return contracts.CaptureResult{}, withResource(err)
 	}

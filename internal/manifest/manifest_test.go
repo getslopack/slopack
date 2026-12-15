@@ -80,9 +80,10 @@ func TestParseRejects(t *testing.T) {
 		code domain.Code
 	}{
 		"unknown field":   {doc + "extra: 1\n", CodeInvalid},
-		"newer format":    {strings.Replace(doc, "format_version: 1", "format_version: 2", 1) + "extra: 1\n", CodeUnsupportedFormat},
-		"missing format":  {strings.Replace(doc, "format_version: 1\n", "", 1), CodeUnsupportedFormat},
-		"text format":     {strings.Replace(doc, "format_version: 1", "format_version: one", 1), CodeUnsupportedFormat},
+		"newer format":    {strings.Replace(doc, "format_version: 2", "format_version: 3", 1) + "extra: 1\n", CodeUnsupportedFormat},
+		"older format":    {strings.Replace(doc, "format_version: 2", "format_version: 0", 1), CodeUnsupportedFormat},
+		"missing format":  {strings.Replace(doc, "format_version: 2\n", "", 1), CodeUnsupportedFormat},
+		"text format":     {strings.Replace(doc, "format_version: 2", "format_version: one", 1), CodeUnsupportedFormat},
 		"two documents":   {doc + "---\n" + doc, CodeInvalid},
 		"alias":           {"format_version: &v 1\nsnapshot_id: *v\n", CodeInvalid},
 		"not yaml at all": {"\x00\x01", CodeInvalid},
@@ -170,6 +171,12 @@ func TestValidate(t *testing.T) {
 		"missing dependency":  func(m *Manifest) { m.Resources[1].DependsOn = []domain.ResourceID{"database:other"} },
 		"dependency cycle":    func(m *Manifest) { m.Resources[0].DependsOn = []domain.ResourceID{"runtime:main"} },
 		"duplicate resources": func(m *Manifest) { m.Resources[1] = m.Resources[0]; m.Resources[1].Artifacts = nil },
+		"empty action":        func(m *Manifest) { m.ManualActions = []ManualAction{{Code: "x.y"}} },
+		"action on two lines": func(m *Manifest) { m.ManualActions = []ManualAction{{Message: "a\nb"}} },
+		"action in format 1": func(m *Manifest) {
+			m.FormatVersion = 1
+			m.ManualActions = []ManualAction{{Message: "copy the uploads by hand"}}
+		},
 	}
 	for name, change := range tests {
 		m := valid()

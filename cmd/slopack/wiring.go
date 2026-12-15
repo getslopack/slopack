@@ -91,14 +91,15 @@ func (w wiring) Snapshot(dir string, cfg *config.Config) (*registry.Registry, []
 	if err != nil {
 		return nil, nil, err
 	}
+	repo := git.New(git.Options{ProjectDir: dir, Runner: w.runner})
 	source, err := filesystem.New(filesystem.Options{
 		ProjectDir: dir, Exclude: cfg.Source.Exclude, Include: cfg.Source.Include, Required: composeFiles,
-		Skip: append([]string{application.StateDir}, secretPaths...),
+		Skip: append([]string{application.StateDir}, secretPaths...), Executable: repo.Executables,
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	adapters = append(adapters, secrets, source, git.New(git.Options{ProjectDir: dir, Runner: w.runner}),
+	adapters = append(adapters, secrets, source, repo,
 		dockervolume.New(dockervolume.Options{Runner: w.runner, Image: w.helper}))
 
 	reg, err := register(adapters)

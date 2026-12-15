@@ -31,7 +31,7 @@ An archive moves between systems unless it holds `restore_platforms`: from `plat
 |---|---|---|---|
 | Linux | yes | unless names differ only in case | unless names differ only in case, or Windows does not allow them |
 | macOS | yes | yes | unless Windows does not allow the names |
-| Windows | yes, without executable bits (`snapshot.modes_derived`) | the same | yes |
+| Windows | yes, with executable bits only for files Git tracks as executable (`snapshot.modes_derived`) | the same | yes |
 
 ## Format versions
 
@@ -44,7 +44,7 @@ slopack versions four formats separately. Each version is a whole number startin
 | `config_version` | `.slopack.yaml`. | `.slopack.yaml` |
 | `schema_version` | JSON reports. | Every JSON report |
 
-Until the first release, version 1 of each format may still change. The first release freezes it.
+The first release, 0.1.0-alpha.1, froze version 1 of each format. Archives are at `format_version` 2 since it added `manual_actions`.
 
 ### Reading
 

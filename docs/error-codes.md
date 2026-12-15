@@ -89,7 +89,7 @@ These come from discovery and adapters, not from the user: the configuration rej
 | `restore.platform_unsupported` | blocker | 3 | The archive can be restored only on other systems, as its `restore_platforms` say; restore stops before it writes anything. Verify reports it as a warning: integrity does not depend on the system. |
 | `restore.target_not_empty` | blocker | 3 | The restore target exists and is not an empty directory. Restore only writes to a missing or empty directory. |
 | `restore.unsupported_payload` | blocker | 3 | The archive holds a `payload_version` newer than the resource's adapter in this slopack reads. Restore with a newer slopack. Integrity can still be verified. |
-| `snapshot.modes_derived` | warning | 0 | The snapshot was taken on Windows, which keeps no permission bits, so its files have derived ones and no executable bits. Reported by the snapshot, and by a restore on Linux or macOS; run `chmod +x` on scripts that need it. |
+| `snapshot.modes_derived` | warning | 0 | The snapshot was taken on Windows, which keeps no permission bits, so its files have derived ones, and only files Git tracks as executable have an executable bit. Reported by the snapshot, and by a restore on Linux or macOS; run `chmod +x` on other scripts that need it. |
 | `snapshot.not_portable` | blocker | 3 | `--require-portable` was given, and the archive could be restored only on some systems, for a reason in `.slopack.yaml` or in the file names. Nothing is published. |
 | `snapshot.platform_bound` | warning | 0 | The archive can be restored only on some systems. The report and RESTORE.md say which and why. |
 | `snapshot.platform_excluded` | error | 2 | The snapshot is limited to systems that do not include the one it is taken on, so it could not be restored where it was made. |
@@ -163,7 +163,6 @@ These come from discovery and adapters, not from the user: the configuration rej
 | `git.not_installed` | warning | 0 | The project has `.git`, but git is not installed. The snapshot keeps the files without the history, branches and index. |
 | `git.not_root` | warning | 0 | The project is a subdirectory of a Git repository. The snapshot keeps the files without the history. |
 | `git.remote_dropped` | warning | 0 | A remote is not kept, because its URL is not http, https, ssh or git, for example a local path. |
-| `git.stash_truncated` | warning | 0 | The repository has more than one stash entry; only the latest is kept. |
 | `git.unsupported_state` | blocker | 3 | The repository is in a state a restore cannot reproduce: an unfinished merge, rebase, cherry-pick, revert or bisect; merge conflicts; submodules, LFS, a sparse checkout, assume-unchanged entries, a shallow or partial clone, or a linked worktree. |
 
 ### Secret files

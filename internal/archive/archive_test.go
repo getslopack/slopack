@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -459,7 +460,7 @@ func TestMaliciousArchives(t *testing.T) {
 		}, CodeNoSpace},
 		{"future format", 0, nil, func(tw *tar.Writer, _ io.Writer) {
 			good(tw)
-			add(t, tw, &tar.Header{Name: manifest.FileName}, []byte("format_version: 2\nsomething_new: true\n"))
+			add(t, tw, &tar.Header{Name: manifest.FileName}, []byte(fmt.Sprintf("format_version: %d\nsomething_new: true\n", manifest.FormatVersion+1)))
 			_ = tw.Close()
 		}, manifest.CodeUnsupportedFormat},
 	}

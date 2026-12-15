@@ -56,7 +56,7 @@ func TestTreeRoundTrip(t *testing.T) {
 
 	paths := []string{"conf", "conf/app.conf", "conf/empty", "ro", "ro/kept", "ro/nested", "run.sh"}
 	var buf bytes.Buffer
-	if err := WriteTree(context.Background(), src, paths, &buf); err != nil {
+	if err := WriteTree(context.Background(), src, paths, nil, &buf); err != nil {
 		t.Fatal(err)
 	}
 	dst := t.TempDir()
@@ -102,10 +102,10 @@ func TestWriteTreeRejectsSpecialFiles(t *testing.T) {
 	}
 	for _, p := range append(special, "link") {
 		var buf bytes.Buffer
-		wantCode(t, WriteTree(context.Background(), dir, []string{p}, &buf), CodeUnsupportedFile)
+		wantCode(t, WriteTree(context.Background(), dir, []string{p}, nil, &buf), CodeUnsupportedFile)
 	}
 	var buf bytes.Buffer
-	if err := WriteTree(context.Background(), dir, []string{"../outside"}, &buf); err == nil {
+	if err := WriteTree(context.Background(), dir, []string{"../outside"}, nil, &buf); err == nil {
 		t.Error("a path outside the directory was read")
 	}
 }
@@ -175,7 +175,7 @@ func TestExtractTreeRejectsTruncatedStream(t *testing.T) {
 	src := t.TempDir()
 	write(t, filepath.Join(src, "big"), string(bytes.Repeat([]byte("x"), 10000)), 0o644)
 	var buf bytes.Buffer
-	if err := WriteTree(context.Background(), src, []string{"big"}, &buf); err != nil {
+	if err := WriteTree(context.Background(), src, []string{"big"}, nil, &buf); err != nil {
 		t.Fatal(err)
 	}
 	wantCode(t, ExtractTree(context.Background(), t.TempDir(), bytes.NewReader(buf.Bytes()[:5000])), CodeInvalidTree)
@@ -283,7 +283,7 @@ func TestPrivateFiles(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := WriteTree(context.Background(), dst, []string{".env", "state", "state/journal"}, &buf); err != nil {
+	if err := WriteTree(context.Background(), dst, []string{".env", "state", "state/journal"}, nil, &buf); err != nil {
 		t.Fatal(err)
 	}
 	tr := tar.NewReader(&buf)
@@ -294,6 +294,49 @@ func TestPrivateFiles(t *testing.T) {
 		}
 		if fs.FileMode(hdr.Mode)&0o077 != 0 {
 			t.Errorf("%s was captured with mode %o", hdr.Name, hdr.Mode)
+		}
+	}
+}
+
+func TestWriteTreeExecutable(t *testing.T) {
+	src := t.TempDir()
+	write(t, filepath.Join(src, "run.sh"), "#!/bin/sh\n", 0o644)
+	write(t, filepath.Join(src, "bin", "tool"), "#!/bin/sh\n", 0o600)
+	write(t, filepath.Join(src, "notes"), "", 0o644)
+	paths := []string{"bin", "bin/tool", "notes", "run.sh"}
+	executable := []string{"bin/tool", "run.sh"}
+	modes := func(executable []string) map[string]int64 {
+		t.Helper()
+		var buf bytes.Buffer
+		if err := WriteTree(context.Background(), src, paths, executable, &buf); err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]int64{}
+		tr := tar.NewReader(&buf)
+		for {
+			h, err := tr.Next()
+			if err != nil {
+				break
+			}
+			got[h.Name] = h.Mode
+		}
+		return got
+	}
+	base := modes(nil)
+
+	for _, derived := range []bool{false, true} {
+		old := derivedModes
+		derivedModes = derived
+		got := modes(executable)
+		derivedModes = old
+		for _, p := range paths {
+			want := base[p]
+			if derived && (p == "run.sh" || p == "bin/tool") {
+				want |= want & 0o444 >> 2
+			}
+			if got[p] != want {
+				t.Errorf("derived %v: %s mode %o, want %o", derived, p, got[p], want)
+			}
 		}
 	}
 }

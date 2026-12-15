@@ -114,7 +114,6 @@ var codes = map[domain.Code]codeInfo{
 	"git.not_installed":     {SeverityWarning, ExitOK},
 	"git.not_root":          {SeverityWarning, ExitOK},
 	"git.remote_dropped":    {SeverityWarning, ExitOK},
-	"git.stash_truncated":   {SeverityWarning, ExitOK},
 	"git.unsupported_state": {SeverityBlocker, ExitBlocked},
 
 	"secrets.invalid_argument": {SeverityError, ExitInput},

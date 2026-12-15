@@ -1,0 +1,56 @@
+format_version: 2
+snapshot_id: f322df5e-1111-4444-8888-6f047323e07b
+created_at: "2026-12-14T00:00:00Z"
+producer:
+    name: slopack
+    version: 0.0.0
+project:
+    name: app
+    platform:
+        os: linux
+        architecture: amd64
+    restore_platforms:
+        os:
+            - darwin
+            - linux
+        reasons:
+            - code: platform.name_not_portable
+              message: 'src/aux.c: aux is a reserved name on Windows'
+        omitted: 0
+files:
+    - path: RESTORE.md
+      size_bytes: 1
+      sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+      sensitive: false
+resources:
+    - id: database:main
+      kind: database
+      adapter_id: db.postgresql
+      adapter_version: 1.0.0
+      payload_version: 1
+      required: true
+      depends_on: []
+      artifacts:
+        - path: resources/database-main/app.dump
+          size_bytes: 4
+          sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+          sensitive: true
+      adapter_metadata:
+        database: app
+        dump_format: custom
+        service: db
+        user: app
+    - id: runtime:main
+      kind: runtime
+      adapter_id: runtime.compose
+      adapter_version: 1.0.0
+      payload_version: 1
+      required: true
+      depends_on:
+        - database:main
+      artifacts: []
+manual_actions:
+    - resource: runtime:main
+      code: compose.not_captured
+      message: service "cache" keeps data in the bind mount ./cache, which is not in the snapshot
+    - message: copy the uploads by hand

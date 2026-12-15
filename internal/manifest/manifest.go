@@ -19,8 +19,10 @@ const (
 	CodeInvalid           domain.Code = "manifest.invalid"
 	CodeUnsupportedFormat domain.Code = "manifest.unsupported_format"
 
-	// FormatVersion is the only archive format this build reads and writes.
-	FormatVersion = 1
+	// FormatVersion is the archive format this build writes. It reads every
+	// version from MinFormatVersion to this one.
+	FormatVersion    = 2
+	MinFormatVersion = 1
 	// FileName is the manifest entry, always the last in the archive.
 	FileName = "manifest.yaml"
 	// MaxSize bounds the manifest.
@@ -40,6 +42,17 @@ type Manifest struct {
 	Project       Project    `yaml:"project"`
 	Files         []Artifact `yaml:"files"`
 	Resources     []Resource `yaml:"resources"`
+	// ManualActions are what the snapshot could not keep, which a restore
+	// leaves to a person. Format version 2 added them.
+	ManualActions []ManualAction `yaml:"manual_actions,omitempty"`
+}
+
+// ManualAction is something the snapshot could not keep, such as data a
+// service holds outside the archive.
+type ManualAction struct {
+	Resource domain.ResourceID `yaml:"resource,omitempty"`
+	Code     domain.Code       `yaml:"code,omitempty"`
+	Message  string            `yaml:"message"`
 }
 
 type Producer struct {
@@ -138,9 +151,10 @@ func Parse(data []byte) (*Manifest, error) {
 	if err := yamlstrict.Decode(data, MaxSize, &doc); err != nil {
 		return nil, invalid("%v", err)
 	}
-	if v := formatVersion(&doc); v != FormatVersion {
+	if v, ok := formatVersion(&doc).(int); !ok || v < MinFormatVersion || v > FormatVersion {
 		return nil, &domain.Error{Code: CodeUnsupportedFormat, Message: fmt.Sprintf(
-			"archive format_version %v is not supported; this slopack reads format_version %d", v, FormatVersion)}
+			"archive format_version %v is not supported; this slopack reads format_version %d to %d",
+			formatVersion(&doc), MinFormatVersion, FormatVersion)}
 	}
 	var m Manifest
 	if err := yamlstrict.Decode(data, MaxSize, &m); err != nil {
@@ -210,8 +224,17 @@ func (m *Manifest) Artifacts() []Artifact {
 }
 
 func (m *Manifest) Validate() error {
-	if m.FormatVersion != FormatVersion {
-		return invalid("format_version must be %d", FormatVersion)
+	if m.FormatVersion < MinFormatVersion || m.FormatVersion > FormatVersion {
+		return invalid("format_version must be %d to %d", MinFormatVersion, FormatVersion)
+	}
+	if m.FormatVersion < 2 && len(m.ManualActions) > 0 {
+		return invalid("manual_actions needs format_version 2")
+	}
+	for _, a := range m.ManualActions {
+		optional := func(s string) bool { return s == "" || printable(s) }
+		if !printable(a.Message) || !optional(string(a.Code)) || !optional(string(a.Resource)) {
+			return invalid("manual_actions: every action needs a printable message")
+		}
 	}
 	if !uuid.MatchString(m.SnapshotID) {
 		return invalid("snapshot_id must be a lowercase UUID")
