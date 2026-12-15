@@ -91,3 +91,12 @@ bindings:
       variable: DATABASE_URL
       service: database:main
       database: app
+secrets:
+    - name: DATABASE_URL
+      file: .env
+      class: binding
+    - name: STRIPE_SECRET_KEY
+      file: .env
+      class: external
+    - file: config/master.key
+      class: external
