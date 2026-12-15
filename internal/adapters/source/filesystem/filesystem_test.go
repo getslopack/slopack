@@ -1,6 +1,7 @@
 package filesystem
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"errors"
@@ -320,5 +321,38 @@ func TestCodesAreDocumented(t *testing.T) {
 		if !regexp.MustCompile("(?m)^\\| `" + regexp.QuoteMeta(string(c)) + "` \\|").Match(b) {
 			t.Errorf("%s is not in docs/error-codes.md", c)
 		}
+	}
+}
+
+// TestExecutable checks that the listed files are recorded as executable
+// on Windows, and that elsewhere, where the files keep their bits, the list
+// is not asked for.
+func TestExecutable(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "run.sh", "#!/bin/sh\n")
+	boom := errors.New("boom")
+	f, err := New(Options{ProjectDir: dir, Executable: func(context.Context) ([]string, error) { return nil, boom }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.Capture(context.Background(), contracts.CaptureInput{}, memory{})
+	if windows := runtime.GOOS == "windows"; errors.Is(err, boom) != windows || !windows && err != nil {
+		t.Errorf("error = %v", err)
+	}
+
+	f, err = New(Options{ProjectDir: dir, Executable: func(context.Context) ([]string, error) { return []string{"run.sh"}, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := memory{}
+	if _, err := f.Capture(context.Background(), contracts.CaptureInput{}, store); err != nil {
+		t.Fatal(err)
+	}
+	h, err := tar.NewReader(store[treeName]).Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Mode&0o100 != 0 != (runtime.GOOS == "windows") {
+		t.Errorf("run.sh mode %o", h.Mode)
 	}
 }

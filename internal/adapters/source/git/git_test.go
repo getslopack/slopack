@@ -76,6 +76,8 @@ func project(t *testing.T) string {
 	write(t, dir, "a.txt", "stash 1\n")
 	run(t, dir, "stash", "-q")
 	write(t, dir, "a.txt", "stash 2\n")
+	run(t, dir, "stash", "push", "-q", "-m", "second try")
+	write(t, dir, "a.txt", "stash 3\n")
 	run(t, dir, "stash", "-q")
 	write(t, dir, "a.txt", "two\n")
 	run(t, dir, "commit", "-q", "-am", "second")
@@ -149,7 +151,7 @@ func TestContract(t *testing.T) {
 func TestRoundTrip(t *testing.T) {
 	src := project(t)
 	store, res, meta := capture(t, src)
-	if got := codes(res.Warnings); len(got) != 2 || got[0] != CodeStashTruncated || got[1] != CodeRemoteDropped {
+	if got := codes(res.Warnings); len(got) != 1 || got[0] != CodeRemoteDropped {
 		t.Errorf("warnings = %v", res.Warnings)
 	}
 	dst, err := restore(t, store, meta)
@@ -159,9 +161,11 @@ func TestRoundTrip(t *testing.T) {
 	if got, want := state(t, dst), state(t, src); got != want {
 		t.Errorf("restored\n%s\nwant\n%s", got, want)
 	}
-	latest, _, _ := strings.Cut(run(t, src, "stash", "list", "--format=%gs %H"), "\n")
-	if got := run(t, dst, "stash", "list", "--format=%gs %H"); got != latest {
-		t.Errorf("stash %q, want %q", got, latest)
+	if got, want := run(t, dst, "stash", "list", "--format=%gs %H"), run(t, src, "stash", "list", "--format=%gs %H"); got != want {
+		t.Errorf("stash\n%s\nwant\n%s", got, want)
+	}
+	if got := run(t, dst, "stash", "show", "-p", "stash@{2}"); !strings.Contains(got, "+stash 1") {
+		t.Errorf("oldest stash entry:\n%s", got)
 	}
 	if got := run(t, dst, "remote", "-v"); got != strings.Join([]string{
 		"mirror\tgit@example.com:org/app.git (fetch)", "mirror\tgit@example.com:org/app.git (push)",
@@ -189,6 +193,70 @@ func TestRoundTrip(t *testing.T) {
 	}
 	if got, want := run(t, dst, "status", "--porcelain"), run(t, src, "status", "--porcelain"); got != want {
 		t.Errorf("status\n%s\nwant\n%s", got, want)
+	}
+}
+
+// TestStashPayloadVersion1 restores metadata that lists no stash entries,
+// which keeps only refs/stash.
+func TestStashPayloadVersion1(t *testing.T) {
+	src := project(t)
+	store, res, _ := capture(t, src)
+	m := res.Metadata.(Metadata)
+	m.Stashes = nil
+	var meta manifest.Metadata
+	if err := meta.Set(m); err != nil {
+		t.Fatal(err)
+	}
+	dst, err := restore(t, store, meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := run(t, dst, "stash", "list", "--format=%H"), run(t, src, "rev-parse", "refs/stash"); got != want {
+		t.Errorf("stash %q, want %q", got, want)
+	}
+}
+
+func TestStashMismatch(t *testing.T) {
+	other := []Stash{{Commit: strings.Repeat("a", 40), Message: "x"}}
+	wantInvalid := func(name string, store *memory, m Metadata) {
+		t.Helper()
+		var meta manifest.Metadata
+		if err := meta.Set(m); err != nil {
+			t.Fatal(err)
+		}
+		_, err := restore(t, store, meta)
+		var de *domain.Error
+		if !errors.As(err, &de) || de.Code != CodeInvalidArgument {
+			t.Errorf("%s: error = %v", name, err)
+		}
+	}
+	src := project(t)
+	store, res, _ := capture(t, src)
+	m := res.Metadata.(Metadata)
+	m.Stashes = other
+	wantInvalid("another latest entry", store, m)
+
+	run(t, src, "stash", "clear")
+	store, res, _ = capture(t, src)
+	m = res.Metadata.(Metadata)
+	m.Stashes = other
+	wantInvalid("no stash in the bundle", store, m)
+}
+
+func TestExecutables(t *testing.T) {
+	src := newRepo(t)
+	write(t, src, "run.sh", "#!/bin/sh\n")
+	write(t, src, "bin/tool", "#!/bin/sh\n")
+	write(t, src, "notes", "")
+	run(t, src, "add", ".")
+	run(t, src, "update-index", "--chmod=+x", "run.sh", "bin/tool")
+	g := New(Options{ProjectDir: src, Runner: runner})
+	got, err := g.Executables(context.Background())
+	if err != nil || strings.Join(got, ",") != "bin/tool,run.sh" {
+		t.Errorf("executables = %q, %v", got, err)
+	}
+	if got, err := New(Options{ProjectDir: t.TempDir(), Runner: runner}).Executables(context.Background()); err != nil || got != nil {
+		t.Errorf("without a repository: %q, %v", got, err)
 	}
 }
 
@@ -428,6 +496,8 @@ func TestRestoreRejectsBadMetadata(t *testing.T) {
 		"remote url":    {ObjectFormat: "sha1", Branch: "refs/heads/main", Remotes: []Remote{{"origin", "ext::sh"}}},
 		"credentials":   {ObjectFormat: "sha1", Branch: "refs/heads/main", Remotes: []Remote{{"origin", "https://u:p@example.com/a"}}},
 		"remote name":   {ObjectFormat: "sha1", Branch: "refs/heads/main", Remotes: []Remote{{"-o", "https://example.com/a"}}},
+		"stash commit":  {ObjectFormat: "sha1", Branch: "refs/heads/main", Stashes: []Stash{{"stash@{1}", "x"}}},
+		"stash message": {ObjectFormat: "sha1", Branch: "refs/heads/main", Stashes: []Stash{{strings.Repeat("a", 40), "x\ny"}}},
 	} {
 		var de *domain.Error
 		if err := m.validate(); !errors.As(err, &de) || de.Code != CodeInvalidArgument {
@@ -456,7 +526,7 @@ func TestCodesAreDocumented(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []domain.Code{CodeInvalidArgument, CodeNotInstalled, CodeNotRoot, CodeRemoteDropped, CodeStashTruncated, CodeUnsupportedState} {
+	for _, c := range []domain.Code{CodeInvalidArgument, CodeNotInstalled, CodeNotRoot, CodeRemoteDropped, CodeUnsupportedState} {
 		if !regexp.MustCompile("(?m)^\\| `" + regexp.QuoteMeta(string(c)) + "` \\|").Match(b) {
 			t.Errorf("%s is not in docs/error-codes.md", c)
 		}

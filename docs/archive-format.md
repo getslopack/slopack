@@ -52,7 +52,7 @@ Parts let slopack write a stream of unknown length, such as a database dump, whi
 
 The manifest lists every artifact with its path, total size, and SHA-256 over the joined content: `files` for artifacts outside `resources/`, and each resource's `artifacts` for its own namespace `resources/<namespace>/`. A namespace belongs to one resource. It is the resource ID with `:` replaced by `-`, for example `resources/database-main/` for `database:main`.
 
-`RESTORE.md` is plain Markdown for a person who has the archive and nothing else: the resources it holds and the commands to verify and restore it. It never contains secret values.
+`RESTORE.md` is plain Markdown for a person who has the archive and nothing else: the resources it holds, what the snapshot could not keep, and the commands to verify and restore it. It never contains secret values.
 
 ### Restore platforms
 
@@ -83,6 +83,19 @@ Limits come from `platforms` in [`.slopack.yaml`](config.md) (reason `snapshot.d
 A name never excludes the system the snapshot is taken on, where it exists. Not checked yet: names that differ only in Unicode normalization, and paths longer than Windows allows by default (260 characters). A dry run knows only the declared limits; names are checked during the capture.
 
 The snapshot warns with `snapshot.platform_bound`, and RESTORE.md lists the systems and reasons. On any other system, restore stops with `restore.platform_unsupported` before it writes anything, and verify reports the same code as a warning. With `--require-portable`, the snapshot stops with `snapshot.not_portable` instead and publishes nothing. The field is a statement by the producer, not a defense: an archive that claims to be portable is still checked entry by entry when it is restored.
+
+### Manual actions
+
+What the snapshot could not keep, such as data a service writes to a bind mount, is a manual action in its report. Since `format_version` 2, the manifest records each one with its resource and code, which may be empty, and a one-line message:
+
+```yaml
+manual_actions:
+  - resource: runtime:main
+    code: compose.not_captured
+    message: service "cache" keeps data in the bind mount ./cache, which is not in the snapshot
+```
+
+RESTORE.md lists them, and a restore reports them again as manual actions, so its result is `partial`. An archive without them has no `manual_actions`.
 
 ### Writing
 
@@ -136,7 +149,7 @@ The expansion ratio stops archive bombs early. In the spike, 8 GiB of zeros pack
 
 `source.filesystem` and `secrets.files` store files as one artifact, `files.tar`: an uncompressed PAX tar inside the archive's own tar. It holds regular files and directories only, with relative paths, permission bits, and file modification times. Ownership, setuid, setgid and sticky bits are not kept. Symbolic links, pipes, sockets and devices stop the capture.
 
-Windows keeps no permission bits, so a tree captured there records derived ones: 0644 for files and 0755 for directories, without group and other bits when the access list allows only the current user and the system, and without write bits when the file is read-only. Secret files (`secrets.files`) are always recorded as 0600. Executable bits are lost, and both the snapshot and a restore on Linux or macOS warn with `snapshot.modes_derived`; RESTORE.md says the same. Restoring on Windows gives such private entries that access list and drops the other bits.
+Windows keeps no permission bits, so a tree captured there records derived ones: 0644 for files and 0755 for directories, without group and other bits when the access list allows only the current user and the system, and without write bits when the file is read-only. Secret files (`secrets.files`) are always recorded as 0600. A file the Git index records as executable (mode 100755) gets an executable bit for each read bit, 0755 or 0700; other executable bits are lost, and both the snapshot and a restore on Linux or macOS warn with `snapshot.modes_derived`; RESTORE.md says the same. Restoring on Windows gives such private entries that access list and drops the other bits.
 
 Restoring a tree never replaces a file and writes nothing outside the target, even through a symbolic link already in the target. Directories may already exist, so the two trees can share them. A file that already exists stops the restore with `platform.file_exists`; an entry that is not a regular file or directory, or that needs a directory where a file is, with `platform.invalid_tree`.
 
@@ -154,10 +167,10 @@ What the default list drops is reported as the warning `source.excluded_by_defau
 
 `source.git` captures a repository whose root is the project directory. Its artifacts:
 
-- `repo.bundle`: a Git bundle of the local branches, the tags, the latest stash entry, and HEAD, with every object they reach. A repository without commits has no bundle.
+- `repo.bundle`: a Git bundle of the local branches, the tags, the stash, and HEAD, with every object they and the older stash entries reach. A repository without commits has no bundle.
 - `staged.patch`: the staged changes, as `git diff --cached --binary` against HEAD, so it holds new, changed, deleted and binary files and mode changes. It is empty when nothing is staged.
 
-The adapter metadata records the object format, the branch HEAD points to or the commit of a detached HEAD, and the remotes. A remote keeps its first URL without credentials: an http or https URL loses its user, password, query and fragment; an ssh URL keeps its user but not a password. Other URLs, such as local paths, are dropped with the warning `git.remote_dropped`. Nothing else of `.git` is kept: not `.git/config`, hooks, credential helpers, remote-tracking branches, or reflogs.
+The adapter metadata records the object format, the branch HEAD points to or the commit of a detached HEAD, the remotes, and the stash entries, oldest first, each with its commit and the message `git stash list` shows. A restore writes the stash reflog from them, so every entry comes back in order. Payload version 1 recorded no stash entries and kept only the latest; its archives restore that one. A remote keeps its first URL without credentials: an http or https URL loses its user, password, query and fragment; an ssh URL keeps its user but not a password. Other URLs, such as local paths, are dropped with the warning `git.remote_dropped`. Nothing else of `.git` is kept: not `.git/config`, hooks, credential helpers, remote-tracking branches, or reflogs other than the stash's.
 
 Unstaged changes and untracked files are in the worktree that `source.filesystem` captures. A restore runs `git init`, adds the bundle's objects and refs without fetching, sets HEAD, loads its tree into the index, and applies the staged patch to the index only. The worktree comes from `source.filesystem`, so `git status` in the target shows the same staged, unstaged, deleted and untracked files as in the project. A restore fails with `platform.file_exists` if the target already has `.git`.
 

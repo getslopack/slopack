@@ -62,6 +62,9 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 		rep.Add(err)
 		return rep
 	}
+	for _, a := range m.ManualActions {
+		rep.ManualActions = append(rep.ManualActions, reporting.ManualAction{Resource: a.Resource, Code: a.Code, Message: a.Message})
+	}
 
 	reg, err := in.Adapters(m, in.Target)
 	if err != nil {
@@ -74,8 +77,8 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 		return rep
 	}
 	if m.Project.Platform.OS == "windows" && hostOS != "windows" {
-		if err := modesDerived(g, "the snapshot was taken on Windows, so its files have derived permissions and no executable bits; "+
-			"run chmod +x on scripts that need it"); err != nil {
+		if err := modesDerived(g, "the snapshot was taken on Windows, so its files have derived permissions, and only those Git tracked as executable "+
+			"have an executable bit; run chmod +x on other scripts that need it"); err != nil {
 			rep.Add(err)
 		}
 	}

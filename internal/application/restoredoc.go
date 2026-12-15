@@ -30,6 +30,16 @@ func restoreText(m *manifest.Manifest) string {
 			fmt.Fprintf(&b, "- and %d more\n", rp.Omitted)
 		}
 	}
+	if len(m.ManualActions) > 0 {
+		b.WriteString("\n## Not in the archive\n\nThe snapshot could not keep these, so restore them by hand:\n\n")
+		for _, a := range m.ManualActions {
+			fmt.Fprintf(&b, "- %s", a.Message)
+			if a.Code != "" {
+				fmt.Fprintf(&b, " (`%s`)", a.Code)
+			}
+			b.WriteString("\n")
+		}
+	}
 	b.WriteString(`
 ## Steps
 
@@ -50,7 +60,7 @@ Secret files, such as ` + "`.env`" + `, are restored with their permissions. Any
 		b.WriteString(`
 ## Permissions
 
-The snapshot was taken on Windows, which keeps no permission bits. Files are restored as 0644, or 0600 if only their owner could access them, and directories as 0755 or 0700. Secret files are always 0600: give a container that runs as another user access to one it mounts. Executable bits are lost: on Linux or macOS, run ` + "`chmod +x`" + ` on scripts that need it, such as entrypoints mounted into containers.
+The snapshot was taken on Windows, which keeps no permission bits. Files are restored as 0644, or 0600 if only their owner could access them, and directories as 0755 or 0700. Secret files are always 0600: give a container that runs as another user access to one it mounts. Only files that Git tracked as executable get an executable bit: on Linux or macOS, run ` + "`chmod +x`" + ` on other scripts that need it, such as entrypoints mounted into containers.
 `)
 	}
 	return b.String()

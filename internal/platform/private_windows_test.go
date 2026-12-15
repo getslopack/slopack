@@ -41,7 +41,12 @@ func TestWritePrivateTree(t *testing.T) {
 	for name, tc := range map[string]struct {
 		write func(context.Context, string, []string, io.Writer) error
 		want  fs.FileMode
-	}{"WriteTree": {WriteTree, 0o644}, "WritePrivateTree": {WritePrivateTree, 0o600}} {
+	}{
+		"WriteTree": {func(ctx context.Context, dir string, paths []string, w io.Writer) error {
+			return WriteTree(ctx, dir, paths, nil, w)
+		}, 0o644},
+		"WritePrivateTree": {WritePrivateTree, 0o600},
+	} {
 		var buf bytes.Buffer
 		if err := tc.write(context.Background(), dir, []string{".env"}, &buf); err != nil {
 			t.Fatal(err)

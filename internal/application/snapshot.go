@@ -83,6 +83,9 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 		Project: manifest.Project{Name: in.ProjectName, Platform: manifest.Platform{
 			OS: hostOS, Architecture: runtime.GOARCH}},
 	}
+	for _, a := range rep.ManualActions {
+		m.ManualActions = append(m.ManualActions, manifest.ManualAction{Resource: a.Resource, Code: a.Code, Message: a.Message})
+	}
 	c := captured{limits: slices.Clone(in.Platforms)}
 	for _, s := range plan.Steps {
 		var err error
@@ -169,7 +172,7 @@ func prepare(ctx context.Context, in SnapshotInput, rep *reporting.Report) (prep
 	}
 	if hostOS == "windows" {
 		if err := modesDerived(g, "Windows keeps no permission bits: files are recorded as 0644, or 0600 if only you can access them or they are secrets, "+
-			"directories as 0755 or 0700, and executable bits are lost"); err != nil {
+			"directories as 0755 or 0700, and only files Git tracks as executable keep an executable bit"); err != nil {
 			rep.Add(err)
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"filippo.io/age"
@@ -182,5 +183,62 @@ func TestRestoreWithoutTheAdapter(t *testing.T) {
 				t.Errorf("the other database restored %q", data)
 			}
 		})
+	}
+}
+
+// leaky is kvdir that cannot keep something.
+type leaky struct{ *kvdir.KVDir }
+
+func (l leaky) Discover(ctx context.Context, in contracts.DiscoveryInput) (contracts.DiscoveryResult, error) {
+	res, err := l.KVDir.Discover(ctx, in)
+	res.NotCaptured = append(res.NotCaptured, &domain.Error{Code: "kv.not_captured", Resource: "database:cache",
+		Message: "the cache keeps its index in memory"})
+	return res, err
+}
+
+// TestManualActionsReachTheRestore checks that what a snapshot cannot keep
+// is recorded in the archive and reported again by the restore.
+func TestManualActionsReachTheRestore(t *testing.T) {
+	e := newEnv(t)
+	if err := os.MkdirAll(e.project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rep := Snapshot(context.Background(), SnapshotInput{
+		ProjectDir: e.project, ProjectName: "app", Output: e.output,
+		Recipients: []age.Recipient{e.identity.Recipient()},
+		Adapters:   register(t, append(source(), leaky{newKV(t, t.TempDir())})...), Version: "0.0.0-test",
+	})
+	status(t, rep, reporting.StatusPartial)
+
+	f, err := os.Open(e.output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, err := archive.Extract(f, []age.Identity{e.identity}, t.TempDir(), archive.DefaultLimits())
+	_ = f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, _ := os.ReadFile(filepath.Join(x.Dir, restoreDoc))
+	_ = x.Remove()
+	want := manifest.ManualAction{Resource: "database:cache", Code: "kv.not_captured", Message: "the cache keeps its index in memory"}
+	if !slices.Equal(x.Manifest.ManualActions, []manifest.ManualAction{want}) {
+		t.Errorf("manifest manual actions = %+v", x.Manifest.ManualActions)
+	}
+	if !strings.Contains(string(doc), "- the cache keeps its index in memory (`kv.not_captured`)") {
+		t.Errorf("RESTORE.md:\n%s", doc)
+	}
+
+	tg := newTarget()
+	res := e.restore(tg, filepath.Join(t.TempDir(), "restored"), func(in *RestoreInput) {
+		in.Interactive, in.Confirm = true, func(planner.Plan) bool { return true }
+		in.Adapters = func(*manifest.Manifest, string) (*registry.Registry, error) {
+			return register(t, tg.db, tg.runtime, newKV(t, filepath.Join(t.TempDir(), "kv"))), nil
+		}
+	})
+	status(t, res, reporting.StatusPartial)
+	if len(res.ManualActions) != 1 || res.ManualActions[0] != (reporting.ManualAction{
+		Resource: want.Resource, Code: want.Code, Message: want.Message}) {
+		t.Errorf("restore manual actions = %+v", res.ManualActions)
 	}
 }

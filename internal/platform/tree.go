@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -29,36 +30,45 @@ const (
 // regular files and directories are supported, and nothing outside dir is
 // read. Permission bits and file modification times are kept; ownership,
 // setuid, setgid and sticky bits are not. On Windows the bits are derived
-// from what it keeps; see captureMode.
-func WriteTree(ctx context.Context, dir string, paths []string, w io.Writer) error {
-	return writeTree(ctx, dir, paths, w, false)
+// from what it keeps, see captureMode, and the files in executable, with
+// forward slashes, get an executable bit for each read bit.
+func WriteTree(ctx context.Context, dir string, paths []string, executable []string, w io.Writer) error {
+	return writeTree(ctx, dir, paths, executable, w, false)
 }
 
 // WritePrivateTree is WriteTree for secrets: where the bits are derived, on
 // Windows, entries are recorded without group and other bits.
 func WritePrivateTree(ctx context.Context, dir string, paths []string, w io.Writer) error {
-	return writeTree(ctx, dir, paths, w, true)
+	return writeTree(ctx, dir, paths, nil, w, true)
 }
 
-func writeTree(ctx context.Context, dir string, paths []string, w io.Writer, private bool) error {
+// derivedModes reports whether the system keeps no permission bits, so
+// that captureMode derives them; tests change it.
+var derivedModes = runtime.GOOS == "windows"
+
+func writeTree(ctx context.Context, dir string, paths, executable []string, w io.Writer, private bool) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Close() }()
+	exec := make(map[string]bool, len(executable))
+	for _, p := range executable {
+		exec[p] = derivedModes
+	}
 	tw := tar.NewWriter(w)
 	for _, p := range paths {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := writeEntry(root, p, tw, private); err != nil {
+		if err := writeEntry(root, p, tw, private, exec[filepath.ToSlash(p)]); err != nil {
 			return err
 		}
 	}
 	return tw.Close()
 }
 
-func writeEntry(root *os.Root, p string, tw *tar.Writer, private bool) error {
+func writeEntry(root *os.Root, p string, tw *tar.Writer, private, executable bool) error {
 	info, err := root.Lstat(p)
 	if err != nil {
 		return err
@@ -66,6 +76,9 @@ func writeEntry(root *os.Root, p string, tw *tar.Writer, private bool) error {
 	mode, err := captureMode(filepath.Join(root.Name(), p), info, private)
 	if err != nil {
 		return err
+	}
+	if executable {
+		mode |= mode & 0o444 >> 2
 	}
 	hdr := &tar.Header{
 		Name:    filepath.ToSlash(p),

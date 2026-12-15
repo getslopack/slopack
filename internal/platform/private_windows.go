@@ -136,7 +136,7 @@ func othersWithAccess(path string) ([]string, error) {
 // captureMode is the permission bits WriteTree records for a file. Windows
 // keeps no such bits, so they are derived: 0644 for a file and 0755 for a
 // directory, without group and other bits if only the user can access it,
-// and without write bits if it is read-only. Executable bits are lost. A
+// and without write bits if it is read-only. It sets no executable bits. A
 // private entry is recorded as one only the user can access.
 func captureMode(path string, info fs.FileInfo, private bool) (fs.FileMode, error) {
 	mode := fs.FileMode(0o644)

@@ -31,7 +31,6 @@ const (
 	CodeNotInstalled     domain.Code = "git.not_installed"
 	CodeNotRoot          domain.Code = "git.not_root"
 	CodeRemoteDropped    domain.Code = "git.remote_dropped"
-	CodeStashTruncated   domain.Code = "git.stash_truncated"
 	CodeUnsupportedState domain.Code = "git.unsupported_state"
 )
 
@@ -53,7 +52,7 @@ var inProgress = map[string]string{
 	"shallow":          "the repository is shallow",
 }
 
-// refPrefixes are the refs kept: local branches, tags and the latest stash.
+// refPrefixes are the refs kept: local branches, tags and the stash.
 var refPrefixes = []string{"refs/heads/", "refs/tags/", "refs/stash"}
 
 var (
@@ -85,6 +84,16 @@ type Metadata struct {
 	// commits has none.
 	Bundle  bool     `yaml:"bundle"`
 	Remotes []Remote `yaml:"remotes,omitempty"`
+	// Stashes are the stash entries, oldest first, so the last is
+	// refs/stash. Payload version 1 keeps none, only refs/stash.
+	Stashes []Stash `yaml:"stashes,omitempty"`
+}
+
+// Stash is an entry of the stash: its commit and the message git stash
+// list shows.
+type Stash struct {
+	Commit  string `yaml:"commit"`
+	Message string `yaml:"message"`
 }
 
 // Remote is a remote URL without credentials.
@@ -100,7 +109,7 @@ func (g *Git) Descriptor() contracts.AdapterDescriptor {
 	if err != nil {
 		panic(err)
 	}
-	return contracts.AdapterDescriptor{ID: ID, Version: "0.1.0", Kind: domain.KindSource, PayloadVersion: 1, Capabilities: caps}
+	return contracts.AdapterDescriptor{ID: ID, Version: "0.1.0", Kind: domain.KindSource, PayloadVersion: 2, Capabilities: caps}
 }
 
 func errorf(code domain.Code, format string, args ...any) error {
@@ -279,20 +288,28 @@ func (g *Git) Capture(ctx context.Context, _ contracts.CaptureInput, out contrac
 		return res, err
 	}
 	refs := lines(list)
+	// The older stash entries are revisions, not refs: the bundle carries
+	// their objects, and the metadata the reflog that lists them.
+	var revs []string
 	if slices.Contains(refs, "refs/stash") {
-		stashes, err := g.output(ctx, dir, "reflog", "show", "--format=%H", "refs/stash", "--")
+		stashes, err := g.output(ctx, dir, "reflog", "show", "--format=%H %gs", "refs/stash", "--")
 		if err != nil {
 			return res, err
 		}
-		if n := len(lines(stashes)); n > 1 {
-			res.Warnings = append(res.Warnings, errorf(CodeStashTruncated, "only the latest of %d stash entries is kept", n))
+		for i, l := range lines(stashes) {
+			id, message, _ := strings.Cut(l, " ")
+			meta.Stashes = append(meta.Stashes, Stash{Commit: id, Message: message})
+			if i > 0 {
+				revs = append(revs, fmt.Sprintf("stash@{%d}", i))
+			}
 		}
+		slices.Reverse(meta.Stashes)
 	}
 	if meta.Commit != "" {
 		refs = append(refs, "HEAD")
 	}
 	if len(refs) > 0 {
-		if err := g.bundle(ctx, refs, out); err != nil {
+		if err := g.bundle(ctx, append(refs, revs...), out); err != nil {
 			return res, err
 		}
 		meta.Bundle = true
@@ -335,7 +352,8 @@ func (g *Git) Capture(ctx context.Context, _ contracts.CaptureInput, out contrac
 	return res, nil
 }
 
-// bundle writes the refs and everything they reach to repo.bundle.
+// bundle writes the refs, and everything they and the other revisions reach,
+// to repo.bundle.
 func (g *Git) bundle(ctx context.Context, refs []string, out contracts.ArtifactWriter) error {
 	tmp, err := os.MkdirTemp("", "slopack-git-")
 	if err != nil {
@@ -413,7 +431,7 @@ func (g *Git) Restore(ctx context.Context, in contracts.RestoreInput, artifacts 
 		return contracts.RestoreResult{}, err
 	}
 	if meta.Bundle {
-		if err := g.unbundle(ctx, artifacts); err != nil {
+		if err := g.unbundle(ctx, artifacts, meta.Stashes); err != nil {
 			return contracts.RestoreResult{}, err
 		}
 	}
@@ -474,12 +492,17 @@ func (m Metadata) validate() error {
 			return errorf(CodeInvalidArgument, "remote %q is not valid", r.Name)
 		}
 	}
+	for _, st := range m.Stashes {
+		if !objectID.MatchString(st.Commit) || strings.ContainsFunc(st.Message, func(r rune) bool { return r < ' ' || r == 0x7f }) {
+			return errorf(CodeInvalidArgument, "stash entry %q is not valid", st.Commit)
+		}
+	}
 	return nil
 }
 
 // unbundle adds the objects of repo.bundle and creates its refs, without
 // fetch, so no remote and no configured transport is involved.
-func (g *Git) unbundle(ctx context.Context, artifacts contracts.ArtifactReader) error {
+func (g *Git) unbundle(ctx context.Context, artifacts contracts.ArtifactReader, stashes []Stash) error {
 	dir := g.opt.ProjectDir
 	file := filepath.Join(dir, ".git", bundleName)
 	if err := copyFrom(artifacts, file); err != nil {
@@ -515,14 +538,53 @@ func (g *Git) unbundle(ctx context.Context, artifacts contracts.ArtifactReader) 
 		}
 	}
 	if stash == "" {
+		if len(stashes) > 0 {
+			return errorf(CodeInvalidArgument, "the metadata lists stash entries, but the bundle has no stash")
+		}
 		return nil
 	}
-	// git stash list reads the reflog, which the bundle does not carry.
-	subject, err := g.output(ctx, dir, "show", "-s", "--format=%s", stash)
-	if err != nil {
-		return err
+	if len(stashes) == 0 {
+		subject, err := g.output(ctx, dir, "show", "-s", "--format=%s", stash)
+		if err != nil {
+			return err
+		}
+		stashes = []Stash{{Commit: stash, Message: subject}}
 	}
-	return g.git(ctx, dir, nil, io.Discard, "update-ref", "--create-reflog", "-m", subject, "refs/stash", stash)
+	if stashes[len(stashes)-1].Commit != stash {
+		return errorf(CodeInvalidArgument, "the latest stash entry is not the stash of the bundle")
+	}
+	// git stash list reads the reflog, which the bundle does not carry.
+	for _, st := range stashes {
+		if err := g.git(ctx, dir, nil, io.Discard, "update-ref", "--create-reflog", "-m", st.Message, "refs/stash", st.Commit); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Executables lists the files the index records as executable, relative to
+// the project with forward slashes, for systems that keep no such bit. It
+// lists none if the project holds no repository or git is not installed.
+func (g *Git) Executables(ctx context.Context) ([]string, error) {
+	if info, err := os.Lstat(filepath.Join(g.opt.ProjectDir, ".git")); err != nil || !info.IsDir() {
+		return nil, nil
+	}
+	index, err := g.output(ctx, g.opt.ProjectDir, "ls-files", "-z", "--stage")
+	var de *domain.Error
+	if errors.As(err, &de) && de.Code == platform.CodeCommandNotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range strings.Split(index, "\x00") {
+		// "<mode> <object> <stage>\t<path>"
+		if meta, name, _ := strings.Cut(e, "\t"); strings.HasPrefix(meta, "100755 ") {
+			out = append(out, name)
+		}
+	}
+	return out, nil
 }
 
 func copyFrom(artifacts contracts.ArtifactReader, file string) error {
