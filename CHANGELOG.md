@@ -6,7 +6,11 @@ All notable changes to slopack are listed here. Versions follow [Semantic Versio
 
 ### Added
 
-- `snapshot --with-images` puts the image of every service into the archive with `docker save`, and a restore loads and names them without a registry. Every snapshot now records the services' images, and a restore checks them before it writes anything: a missing image or one for another platform blocks it, even in a dry run.
+- `snapshot --passphrase` encrypts the archive to a passphrase instead of age keys, and `verify --passphrase` and `restore --passphrase` open it. The passphrase is asked twice on the terminal, without echo, and never read from arguments, the environment, or a pipe.
+- `runtime.config.quiesce.keep` lists the services a quiesced snapshot leaves running; they are reported as possible writers.
+- `compose.database_volume` says how the volume is copied: live, or from a server stopped by quiesce.
+- `docs/agent-skill` holds an Agent Skill for Cursor, Claude Code, and Codex.
+- `snapshot --offline` (also `--with-images` until 1.0) puts the image of every service into the archive with `docker save`, and a restore loads and names them without a registry. Every snapshot now records the services' images, and a restore checks them before it writes anything: a missing image or one for another platform blocks it, even in a dry run.
 
 - A PostgreSQL resource captures every database of its server, not one: with `exclude` to leave some out, their extensions, and the roles with their attributes and memberships. Passwords are never stored: `passwords` names the variable of the service that holds each one, and a restore sets it as a SCRAM verifier. Several PostgreSQL services can be declared.
 - Before a restore changes a PostgreSQL server, it checks that the server can take the snapshot as it is: the same major version, the same C library for databases that sort with it, the extensions, and the settings of databases that already exist. A difference blocks the restore with `postgresql.incompatible`.

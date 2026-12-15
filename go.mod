@@ -7,6 +7,7 @@ require (
 	github.com/klauspost/compress v1.20.5
 	go.yaml.in/yaml/v4 v4.0.0
 	golang.org/x/crypto v0.61.0
+	golang.org/x/term v0.49.0
 )
 
 require (

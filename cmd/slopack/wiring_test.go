@@ -12,6 +12,7 @@ import (
 
 	"github.com/getslopack/slopack/internal/adapters/runtime/compose"
 	"github.com/getslopack/slopack/internal/adapters/source/filesystem"
+	"github.com/getslopack/slopack/internal/cli"
 	"github.com/getslopack/slopack/internal/config"
 	"github.com/getslopack/slopack/internal/contracts"
 	"github.com/getslopack/slopack/internal/domain"
@@ -25,11 +26,11 @@ func TestSourceKeepsComposeFiles(t *testing.T) {
 	}
 	cfg := &config.Config{}
 	cfg.Source.Include = []string{"node_modules"}
-	if _, _, err := (wiring{}).Snapshot(dir, cfg, false); err != nil {
+	if _, _, err := (wiring{}).Snapshot(dir, cfg, cli.SnapshotMode{}); err != nil {
 		t.Fatalf("include: %v", err)
 	}
 	cfg.Source.Exclude = []string{"*.yaml"}
-	_, _, err := (wiring{}).Snapshot(dir, cfg, false)
+	_, _, err := (wiring{}).Snapshot(dir, cfg, cli.SnapshotMode{})
 	var de *domain.Error
 	if !errors.As(err, &de) || de.Code != filesystem.CodeRequiredExcluded {
 		t.Errorf("excluded compose file: error = %v", err)
@@ -72,7 +73,7 @@ resources:
 		`"db":{"image":"postgres:17","volumes":[{"type":"volume","source":"pgdata","target":"/var/lib/postgresql/data"}]},` +
 		`"old":{"image":"postgres:9","volumes":[{"type":"volume","source":"olddata","target":"/var/lib/postgresql/data"}]}},` +
 		`"volumes":{"pgdata":{},"olddata":{}}}`)}
-	reg, _, err := w.Snapshot(dir, cfg, false)
+	reg, _, err := w.Snapshot(dir, cfg, cli.SnapshotMode{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,5 +93,24 @@ resources:
 	if !slices.Equal(ids, []domain.ResourceID{"runtime:main", "storage:olddata"}) || len(res.Warnings) != 1 ||
 		!errors.As(res.Warnings[0], &de) || de.Code != compose.CodeDatabaseVolume || de.Resource != "storage:olddata" {
 		t.Errorf("resources %v, warnings %v", ids, res.Warnings)
+	}
+}
+
+func TestQuiesceKeepConfig(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for body, ok := range map[string]bool{
+		"quiesce:\n      keep: [proxy]\n": true,
+		"quiesce:\n      stop: [web]\n":   false,
+	} {
+		cfg, err := config.Parse([]byte("config_version: 1\nproject: app\nruntime:\n  adapter: runtime.compose\n  config:\n    " + body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := (wiring{}).Snapshot(dir, cfg, cli.SnapshotMode{Quiesce: true}); (err == nil) != ok {
+			t.Errorf("%q: %v", body, err)
+		}
 	}
 }

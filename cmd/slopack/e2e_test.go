@@ -702,7 +702,7 @@ func TestImagesEndToEnd(t *testing.T) {
 	if s.exit != reporting.ExitOK || len(s.report.Warnings) != 1 || s.report.Warnings[0].Code != "compose.image_unpinned" {
 		t.Fatalf("snapshot without images exit %d: %s", s.exit, s.raw)
 	}
-	p := slopack(t, "snapshot", "--project-dir", src, "--output", withImages, "--recipients-file", recipients, "--with-images")
+	p := slopack(t, "snapshot", "--project-dir", src, "--output", withImages, "--recipients-file", recipients, "--offline")
 	if p.exit != reporting.ExitOK || len(p.report.Warnings) != 0 {
 		t.Fatalf("snapshot with images exit %d: %s", p.exit, p.raw)
 	}

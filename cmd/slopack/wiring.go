@@ -13,6 +13,7 @@ import (
 	"github.com/getslopack/slopack/internal/adapters/source/git"
 	"github.com/getslopack/slopack/internal/adapters/storage/dockervolume"
 	"github.com/getslopack/slopack/internal/application"
+	"github.com/getslopack/slopack/internal/cli"
 	"github.com/getslopack/slopack/internal/config"
 	"github.com/getslopack/slopack/internal/contracts"
 	"github.com/getslopack/slopack/internal/domain"
@@ -32,14 +33,18 @@ func configError(format string, args ...any) error {
 	return &domain.Error{Code: config.CodeInvalid, Message: fmt.Sprintf(format, args...)}
 }
 
-func (w wiring) Snapshot(dir string, cfg *config.Config, saveImages bool) (*registry.Registry, []domain.Resource, error) {
+func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) (*registry.Registry, []domain.Resource, error) {
 	if cfg == nil {
 		cfg = &config.Config{}
 	}
 	var adapters []contracts.Adapter
 
 	var runtimeOpt struct {
-		Files []string `yaml:"files"`
+		Files   []string `yaml:"files"`
+		Quiesce struct {
+			// Keep are services a quiesced snapshot leaves running.
+			Keep []string `yaml:"keep"`
+		} `yaml:"quiesce"`
 	}
 	if cfg.Runtime != nil {
 		if cfg.Runtime.Adapter != compose.ID {
@@ -79,7 +84,8 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, saveImages bool) (*regi
 		}
 		adapters = append(adapters, p)
 	}
-	c, err := compose.New(compose.Options{ProjectDir: dir, Files: runtimeOpt.Files, Runner: w.runner, Databases: databases, SaveImages: saveImages})
+	c, err := compose.New(compose.Options{ProjectDir: dir, Files: runtimeOpt.Files, Runner: w.runner, Databases: databases,
+		SaveImages: mode.Offline, Quiesce: mode.Quiesce, Keep: runtimeOpt.Quiesce.Keep})
 	if err != nil {
 		return nil, nil, err
 	}

@@ -10,6 +10,7 @@ import (
 	"github.com/getslopack/slopack/internal/cli"
 	"github.com/getslopack/slopack/internal/platform"
 	"github.com/getslopack/slopack/internal/policy"
+	"golang.org/x/term"
 )
 
 // version is set at release build time.
@@ -20,10 +21,14 @@ var helperImage string
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code := run(ctx, os.Args[1:], cli.IO{
+	io := cli.IO{
 		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
 		Interactive: terminal(os.Stdin) && terminal(os.Stderr),
-	})
+	}
+	if io.Interactive {
+		io.ReadPassword = readPassword
+	}
+	code := run(ctx, os.Args[1:], io)
 	stop()
 	os.Exit(code)
 }
@@ -32,6 +37,13 @@ func run(ctx context.Context, args []string, io cli.IO) int {
 	red := &policy.Redactor{}
 	io.Redactor = red
 	return cli.Run(ctx, args, io, wiring{runner: platform.Exec{Redactor: red}, helper: helperImage}, version)
+}
+
+func readPassword(prompt string) (string, error) {
+	_, _ = os.Stderr.WriteString(prompt)
+	b, err := term.ReadPassword(int(os.Stdin.Fd()))
+	_, _ = os.Stderr.WriteString("\n")
+	return string(b), err
 }
 
 func terminal(f *os.File) bool {
