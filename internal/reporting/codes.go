@@ -97,12 +97,13 @@ var codes = map[domain.Code]codeInfo{
 
 	// Adapter codes are literals: the core must not import adapters. Each
 	// adapter's tests check that its codes are documented.
-	"compose.ambiguous_files":  {SeverityBlocker, ExitBlocked},
-	"compose.invalid_argument": {SeverityError, ExitInput},
-	"compose.project_exists":   {SeverityBlocker, ExitBlocked},
-	"compose.not_captured":     {SeverityWarning, ExitPartial},
-	"compose.unsafe":           {SeverityWarning, ExitOK},
-	"compose.unsupported_key":  {SeverityBlocker, ExitBlocked},
+	"compose.ambiguous_files":     {SeverityBlocker, ExitBlocked},
+	"compose.invalid_argument":    {SeverityError, ExitInput},
+	"compose.project_exists":      {SeverityBlocker, ExitBlocked},
+	"compose.not_captured":        {SeverityWarning, ExitPartial},
+	"compose.undeclared_database": {SeverityWarning, ExitPartial},
+	"compose.unsafe":              {SeverityWarning, ExitOK},
+	"compose.unsupported_key":     {SeverityBlocker, ExitBlocked},
 
 	"source.invalid_argument":    {SeverityError, ExitInput},
 	"source.excluded_by_default": {SeverityWarning, ExitOK},

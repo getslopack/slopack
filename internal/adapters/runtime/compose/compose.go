@@ -51,6 +51,8 @@ type Options struct {
 	// which is derived from the directory name.
 	ProjectName string
 	Runner      platform.Runner
+	// Databases are the services whose data a declared resource captures.
+	Databases []string
 }
 
 type Compose struct {
@@ -122,7 +124,8 @@ func (c *Compose) files(dir string) ([]string, error) {
 	}
 	if len(found) > 1 {
 		return nil, &domain.Error{Code: CodeAmbiguousFiles, Resource: resourceID, Message: fmt.Sprintf(
-			"found %s; name the compose files in .slopack.yaml under runtime.config.files", strings.Join(found, ", "))}
+			"found %s; name the compose files in .slopack.yaml under runtime.config.files", strings.Join(found, ", ")),
+			ConfigFragment: fmt.Sprintf("runtime:\n  adapter: %s\n  config:\n    files: [%s]\n", ID, found[0])}
 	}
 	return found, nil
 }
@@ -159,7 +162,7 @@ func (c *Compose) Discover(ctx context.Context, in contracts.DiscoveryInput) (co
 			"slopack does not support these Compose settings yet: %s; see docs/compatibility.md", msg)}
 	}
 	res := contracts.DiscoveryResult{Resources: []domain.Resource{
-		{ID: resourceID, Kind: domain.KindRuntime, AdapterID: ID, Required: true},
+		{ID: resourceID, Kind: domain.KindRuntime, AdapterID: ID, Required: true, Summary: servicesSummary(f.services)},
 	}}
 	for _, msg := range f.unsafe {
 		res.Warnings = append(res.Warnings, &domain.Error{Code: CodeUnsafe, Resource: resourceID,
@@ -168,7 +171,33 @@ func (c *Compose) Discover(ctx context.Context, in contracts.DiscoveryInput) (co
 	for _, msg := range f.notCaptured {
 		res.NotCaptured = append(res.NotCaptured, &domain.Error{Code: CodeNotCaptured, Resource: resourceID, Message: msg})
 	}
+	for _, svc := range f.postgres {
+		if slices.Contains(c.opt.Databases, svc) {
+			continue
+		}
+		res.NotCaptured = append(res.NotCaptured, &domain.Error{Code: CodeUndeclaredDatabase, Resource: resourceID,
+			Message: fmt.Sprintf("service %q runs PostgreSQL, but no resource captures its database; "+
+				"declare it, with the database and user of POSTGRES_DB and POSTGRES_USER", svc),
+			ConfigFragment: fmt.Sprintf("resources:\n  - id: database:%s\n    kind: database\n    adapter: db.postgresql\n"+
+				"    required: true\n    config:\n      service: %s\n      database: DATABASE\n      user: USER\n", svc, svc)})
+	}
 	return res, nil
+}
+
+// servicesSummary names the services, up to maxUnsupported of them.
+func servicesSummary(services []string) string {
+	n := len(services)
+	if n == 0 {
+		return "no services"
+	}
+	s := fmt.Sprintf("%d services: %s", n, strings.Join(services[:min(n, maxUnsupported)], ", "))
+	if n == 1 {
+		s = "1 service: " + services[0]
+	}
+	if n > maxUnsupported {
+		s += fmt.Sprintf(", and %d more", n-maxUnsupported)
+	}
+	return s
 }
 
 // classify checks the effective configuration. It holds interpolated

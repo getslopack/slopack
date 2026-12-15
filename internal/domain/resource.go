@@ -24,6 +24,9 @@ type Resource struct {
 	AdapterID string
 	Required  bool
 	DependsOn []ResourceID
+	// Summary describes what discovery found, for people. It is not part of
+	// the plan and must not contain secret values.
+	Summary string
 }
 
 // Validate checks the resource in isolation, without its dependencies.

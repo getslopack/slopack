@@ -1,0 +1,12 @@
+services:
+  # web serves the files of site/, which slopack captures with the source.
+  web:
+    image: busybox:1.37
+    command: ["httpd", "-f", "-p", "8080", "-h", "/www"]
+    volumes:
+      - ./site:/www:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 1s
+      timeout: 3s
+      retries: 30

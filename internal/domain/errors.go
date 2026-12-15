@@ -18,6 +18,9 @@ type Error struct {
 	Code     Code
 	Resource ResourceID
 	Message  string
+	// ConfigFragment is .slopack.yaml that resolves the error, if
+	// configuration can. Like Message, it must not contain secret values.
+	ConfigFragment string
 }
 
 func (e *Error) Error() string {

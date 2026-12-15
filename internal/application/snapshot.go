@@ -48,51 +48,13 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 	rep := reporting.New(NewID(), "snapshot")
 	defer finish(rep, start)
 
-	resources, d, err := discover(ctx, in.Adapters, in.ProjectDir, in.Declared)
-	for _, w := range d.Warnings {
-		rep.Warn(w)
-	}
-	for _, e := range d.NotCaptured {
-		a := reporting.ManualAction{Message: e.Error()}
-		var de *domain.Error
-		if errors.As(e, &de) {
-			a = reporting.ManualAction{Resource: de.Resource, Code: de.Code, Message: de.Message}
-		}
-		rep.ManualActions = append(rep.ManualActions, a)
-	}
-	if err != nil {
-		rep.Add(err)
+	p, ok := prepare(ctx, in, rep)
+	if !ok {
 		return rep
 	}
-	g, err := domain.NewGraph(resources)
-	if err != nil {
-		rep.Add(err)
-		return rep
-	}
-	plan, err := planner.Build(planner.Input{Operation: planner.Snapshot, Graph: g, Adapters: in.Adapters})
-	if err != nil {
-		rep.Add(err)
-		return rep
-	}
-	addPlan(rep, plan)
-	// The declared limits are checked before anything is written; those of
-	// file names are known only after the capture.
-	declared, err := restorePlatforms(in.Platforms)
-	if err == nil && in.RequirePortable && declared != nil {
-		err = notPortable(declared)
-	}
-	if err != nil {
-		rep.Add(err)
-		return rep
-	}
-	if hostOS == "windows" {
-		if err := modesDerived(g, "Windows keeps no permission bits: files are recorded as 0644, or 0600 if only you can access them or they are secrets, "+
-			"directories as 0755 or 0700, and executable bits are lost"); err != nil {
-			rep.Add(err)
-		}
-	}
+	g, plan := p.graph, p.plan
 	if !plan.Executable() || in.DryRun {
-		bound(rep, declared)
+		bound(rep, p.declared)
 		return rep
 	}
 	if len(in.Recipients) == 0 {
@@ -155,6 +117,63 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 	}
 	rep.SnapshotID = m.SnapshotID
 	return rep
+}
+
+// prepared is a planned snapshot, before anything is captured.
+type prepared struct {
+	graph *domain.Graph
+	plan  planner.Plan
+	// declared are the systems the config limits restores to; nil if all.
+	declared *manifest.RestorePlatforms
+}
+
+// prepare discovers the project and plans its snapshot, recording in rep
+// what it finds. It returns false if there is no plan to run or show.
+func prepare(ctx context.Context, in SnapshotInput, rep *reporting.Report) (prepared, bool) {
+	resources, d, err := discover(ctx, in.Adapters, in.ProjectDir, in.Declared)
+	for _, w := range d.Warnings {
+		rep.Warn(w)
+	}
+	for _, e := range d.NotCaptured {
+		a := reporting.ManualAction{Message: e.Error()}
+		var de *domain.Error
+		if errors.As(e, &de) {
+			a = reporting.ManualAction{Resource: de.Resource, Code: de.Code, Message: de.Message, ConfigFragment: de.ConfigFragment}
+		}
+		rep.ManualActions = append(rep.ManualActions, a)
+	}
+	if err != nil {
+		rep.Add(err)
+		return prepared{}, false
+	}
+	g, err := domain.NewGraph(resources)
+	if err != nil {
+		rep.Add(err)
+		return prepared{}, false
+	}
+	plan, err := planner.Build(planner.Input{Operation: planner.Snapshot, Graph: g, Adapters: in.Adapters})
+	if err != nil {
+		rep.Add(err)
+		return prepared{}, false
+	}
+	addPlan(rep, plan)
+	// The declared limits are checked before anything is written; those of
+	// file names are known only after the capture.
+	declared, err := restorePlatforms(in.Platforms)
+	if err == nil && in.RequirePortable && declared != nil {
+		err = notPortable(declared)
+	}
+	if err != nil {
+		rep.Add(err)
+		return prepared{}, false
+	}
+	if hostOS == "windows" {
+		if err := modesDerived(g, "Windows keeps no permission bits: files are recorded as 0644, or 0600 if only you can access them or they are secrets, "+
+			"directories as 0755 or 0700, and executable bits are lost"); err != nil {
+			rep.Add(err)
+		}
+	}
+	return prepared{graph: g, plan: plan, declared: declared}, true
 }
 
 // captured collects what the captures report beyond their artifacts.

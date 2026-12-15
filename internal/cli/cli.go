@@ -3,6 +3,8 @@ package cli
 import (
 	"bufio"
 	"context"
+	stdjson "encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -44,6 +46,7 @@ type IO struct {
 }
 
 const usage = `usage:
+  slopack inspect [--project-dir DIR] [--json]
   slopack snapshot --output FILE.slopack (--recipient R | --recipients-file FILE)... [--project-dir DIR] [--require-portable] [--dry-run] [--json]
   slopack archive ...    same as snapshot
   slopack restore ARCHIVE --target DIR --identity FILE [--dry-run] [--approve PLAN_ID] [--json]
@@ -62,6 +65,8 @@ func Run(ctx context.Context, args []string, io IO, w Wiring, version string) in
 		err  error
 	)
 	switch args[0] {
+	case "inspect":
+		rep, json, err = inspect(ctx, args[1:], w)
 	case "snapshot", "archive":
 		rep, json, err = snapshot(ctx, args[1:], w, version)
 	case "restore":
@@ -165,32 +170,103 @@ func snapshot(ctx context.Context, args []string, w Wiring, version string) (*re
 		return nil, *json, usageError("pass --recipient or --recipients-file; --passphrase is not available yet")
 	}
 
-	projectDir, err := filepath.Abs(*dir)
-	if err != nil {
-		return nil, *json, usageError("%v", err)
-	}
-	cfg, err := config.Load(projectDir)
+	p, err := load(*dir, w)
 	if err != nil {
 		return nil, *json, err
 	}
-	reg, declared, err := w.Snapshot(projectDir, cfg)
+	rep := application.Snapshot(ctx, application.SnapshotInput{
+		ProjectDir: p.dir, ProjectName: p.name, Output: *output, Recipients: rs,
+		Adapters: p.adapters, Declared: p.declared, DryRun: *dryRun, Version: version, Platforms: p.platforms, RequirePortable: *portable,
+	})
+	p.completeFragments(rep)
+	return rep, *json, nil
+}
+
+func inspect(ctx context.Context, args []string, w Wiring) (*reporting.Report, bool, error) {
+	fs := flag.NewFlagSet("inspect", flag.ContinueOnError)
+	dir := fs.String("project-dir", ".", "")
+	json := fs.Bool("json", false, "")
+	positional, err := parse(fs, args)
+	switch {
+	case err != nil:
+		return nil, *json, err
+	case len(positional) > 0:
+		return nil, *json, usageError("inspect takes no arguments, got %q", positional)
+	}
+	p, err := load(*dir, w)
 	if err != nil {
 		return nil, *json, err
 	}
-	name := filepath.Base(projectDir)
-	var platforms []domain.PlatformLimit
+	rep := application.Inspect(ctx, application.InspectInput{
+		ProjectDir: p.dir, ProjectName: p.name, Adapters: p.adapters, Declared: p.declared, Platforms: p.platforms,
+	})
+	p.completeFragments(rep)
+	return rep, *json, nil
+}
+
+// project is a project directory with its config applied.
+type project struct {
+	dir       string
+	name      string
+	adapters  *registry.Registry
+	declared  []domain.Resource
+	platforms []domain.PlatformLimit
+	// unconfigured is set when the project has no config file.
+	unconfigured bool
+}
+
+// completeFragments turns the config fragments of rep into whole files when
+// the project has no config file to add them to.
+func (p project) completeFragments(rep *reporting.Report) {
+	if !p.unconfigured {
+		return
+	}
+	for _, list := range [][]reporting.Issue{rep.Errors, rep.Warnings, rep.Blockers} {
+		for i := range list {
+			list[i].ConfigFragment = p.complete(list[i].ConfigFragment)
+		}
+	}
+	for i := range rep.ManualActions {
+		rep.ManualActions[i].ConfigFragment = p.complete(rep.ManualActions[i].ConfigFragment)
+	}
+}
+
+func (p project) complete(fragment string) string {
+	if fragment == "" {
+		return ""
+	}
+	// JSON strings are YAML strings.
+	name, _ := stdjson.Marshal(p.name)
+	return fmt.Sprintf("config_version: %d\nproject: %s\n%s", config.Version, name, fragment)
+}
+
+func load(dir string, w Wiring) (project, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return project{}, usageError("%v", err)
+	}
+	cfg, err := config.Load(abs)
+	if err != nil {
+		return project{}, err
+	}
+	p := project{dir: abs, name: filepath.Base(abs), unconfigured: cfg == nil}
+	reg, declared, err := w.Snapshot(abs, cfg)
+	var de *domain.Error
+	if errors.As(err, &de) && p.unconfigured {
+		de.ConfigFragment = p.complete(de.ConfigFragment)
+	}
+	if err != nil {
+		return project{}, err
+	}
+	p.adapters, p.declared = reg, declared
 	if cfg != nil {
-		name = cfg.Project
+		p.name = cfg.Project
 		if cfg.Platforms != nil {
-			platforms = append(platforms, domain.PlatformLimit{OS: cfg.Platforms,
+			p.platforms = append(p.platforms, domain.PlatformLimit{OS: cfg.Platforms,
 				Code: application.ReasonDeclared, Message: config.FileName + " lists platforms " + strings.Join(cfg.Platforms, ", ")})
 		}
 	}
-	rep := application.Snapshot(ctx, application.SnapshotInput{
-		ProjectDir: projectDir, ProjectName: name, Output: *output, Recipients: rs,
-		Adapters: reg, Declared: declared, DryRun: *dryRun, Version: version, Platforms: platforms, RequirePortable: *portable,
-	})
-	return rep, *json, nil
+	return p, nil
 }
 
 func restore(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Report, bool, error) {

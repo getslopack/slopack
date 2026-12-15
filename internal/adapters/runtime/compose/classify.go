@@ -15,12 +15,13 @@ import (
 )
 
 const (
-	CodeNotCaptured    domain.Code = "compose.not_captured"
-	CodeUnsafe         domain.Code = "compose.unsafe"
-	CodeUnsupportedKey domain.Code = "compose.unsupported_key"
+	CodeNotCaptured        domain.Code = "compose.not_captured"
+	CodeUndeclaredDatabase domain.Code = "compose.undeclared_database"
+	CodeUnsafe             domain.Code = "compose.unsafe"
+	CodeUnsupportedKey     domain.Code = "compose.unsupported_key"
 )
 
-// maxUnsupported bounds the keys a blocker names.
+// maxUnsupported bounds the keys a blocker or summary names.
 const maxUnsupported = 10
 
 // plainKeys are service keys that need no check: they hold nothing outside
@@ -53,6 +54,10 @@ type findings struct {
 	unsupported []string
 	unsafe      []string
 	notCaptured []string
+	// services are the names of all services, and postgres those that run
+	// a PostgreSQL image.
+	services []string
+	postgres []string
 }
 
 func (f *findings) add(list *[]string, format string, args ...any) {
@@ -112,8 +117,21 @@ func classify(cfg []byte, root string) (findings, error) {
 			}
 		}
 	}
-	for _, svc := range slices.Sorted(maps.Keys(c.Services)) {
+	f.services = slices.Sorted(maps.Keys(c.Services))
+	for _, svc := range f.services {
 		keys := c.Services[svc]
+		var s struct {
+			Image      string   `json:"image"`
+			Command    []string `json:"command"`
+			Entrypoint []string `json:"entrypoint"`
+		}
+		b, _ := json.Marshal(keys)
+		if err := json.Unmarshal(b, &s); err != nil {
+			return f, invalid("service %q: %v", svc, err)
+		}
+		if postgresImage(s.Image) && postgresServer(s.Command, s.Entrypoint) {
+			f.postgres = append(f.postgres, svc)
+		}
 		for _, k := range slices.Sorted(maps.Keys(keys)) {
 			switch {
 			case slices.Contains(plainKeys, k), strings.HasPrefix(k, "x-"):
@@ -280,6 +298,22 @@ func checkMount(f *findings, root, svc string, m mount, volumes map[string]exter
 func isSocket(p string) bool {
 	base := filepath.Base(filepath.Clean(p))
 	return base == "docker.sock" || base == "podman.sock" || base == "containerd.sock"
+}
+
+// postgresImage reports whether an image reference names the official
+// postgres image or postgis/postgis, from any registry and at any tag.
+func postgresImage(ref string) bool {
+	ref, _, _ = strings.Cut(ref, "@")
+	name := ref[strings.LastIndex(ref, "/")+1:]
+	name, _, _ = strings.Cut(name, ":")
+	return name == "postgres" || name == "postgis"
+}
+
+// postgresServer reports whether a container of a PostgreSQL image runs the
+// server rather than a client such as psql. The image's entrypoint runs the
+// server for no command, for postgres, and for a command of server flags.
+func postgresServer(command, entrypoint []string) bool {
+	return len(entrypoint) == 0 && (len(command) == 0 || command[0] == "postgres" || strings.HasPrefix(command[0], "-"))
 }
 
 // inside reports whether p is root or below it, comparing the paths as

@@ -111,6 +111,10 @@ func begin(dir, id, command string) (*journal.Lock, *journal.Journal, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := unfinished(dir, true); err != nil {
+		_ = lock.Release()
+		return nil, nil, err
+	}
 	j, err := journal.Begin(state, journal.Operation{ID: id, Command: command, StartedAt: time.Now().UTC()})
 	if err != nil {
 		_ = lock.Release()

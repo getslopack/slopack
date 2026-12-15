@@ -120,6 +120,8 @@ Keys are checked against an allowlist; a key that is not listed is unsupported u
 - external volumes, networks, secrets and configs;
 - volumes with a driver other than `local`, or with driver options, such as NFS.
 
+**Undeclared database** (`compose.undeclared_database`): a service that runs the PostgreSQL server of the `postgres` or `postgis/postgis` image, from any registry and at any tag, with no `db.postgresql` resource for it. The server runs if the service overrides no `entrypoint` and has no `command`, or a `command` that starts with `postgres` or with a flag. A service of that image that runs `psql` or a shell is a client and is not reported. Its data is not in the archive, so it is a manual action with the resource to add to `.slopack.yaml`, and the snapshot is partial.
+
 **Unsafe to run** (`compose.unsafe`): the snapshot keeps these, but a sandboxed verify (L3, L4) will refuse to start the service, so the snapshot gets a warning:
 
 - `privileged`, `cap_add`, `security_opt` other than `no-new-privileges`, `devices`, `device_cgroup_rules`, `gpus`, device reservations under `deploy.resources`;
