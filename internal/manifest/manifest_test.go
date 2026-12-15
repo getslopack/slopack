@@ -193,6 +193,50 @@ func TestConsistency(t *testing.T) {
 	}
 }
 
+func modeled() *Manifest {
+	m := valid()
+	m.Resources[0].Engine = &domain.Engine{Name: "postgresql", Version: "17.2"}
+	m.Resources[1].Environment = &domain.Environment{
+		Toolchains:      []domain.Toolchain{{Name: "node", Version: "20.11.1", Source: ".nvmrc"}},
+		PackageManagers: []domain.PackageManager{{Name: "pnpm", Lockfile: "web/pnpm-lock.yaml"}},
+		Images:          []domain.Image{{Service: "db", Reference: "postgres:17-alpine"}},
+		Dependencies:    domain.DependenciesOffline,
+	}
+	m.Bindings = []domain.Binding{{Consumer: "runtime:main", Variable: "DATABASE_URL", Service: "database:main", Database: "app"}}
+	return m
+}
+
+func TestModel(t *testing.T) {
+	if err := modeled().Validate(); err != nil {
+		t.Fatal(err)
+	}
+	env := func(m *Manifest) *domain.Environment { return m.Resources[1].Environment }
+	tests := map[string]func(*Manifest){
+		"format 1":                func(m *Manifest) { m.FormatVersion = 1 },
+		"environment of database": func(m *Manifest) { m.Resources[0].Environment = env(m) },
+		"engine of runtime":       func(m *Manifest) { m.Resources[1].Engine = m.Resources[0].Engine },
+		"engine without version":  func(m *Manifest) { m.Resources[0].Engine.Version = "" },
+		"no dependencies mode":    func(m *Manifest) { env(m).Dependencies = "" },
+		"toolchain no version":    func(m *Manifest) { env(m).Toolchains[0].Version = "" },
+		"source outside":          func(m *Manifest) { env(m).Toolchains[0].Source = "../.nvmrc" },
+		"absolute lock file":      func(m *Manifest) { env(m).PackageManagers[0].Lockfile = "/etc/passwd" },
+		"image without service":   func(m *Manifest) { env(m).Images[0].Service = "" },
+		"consumer not a runtime":  func(m *Manifest) { m.Bindings[0].Consumer = "database:main" },
+		"unknown service":         func(m *Manifest) { m.Bindings[0].Service = "database:other" },
+		"bad variable":            func(m *Manifest) { m.Bindings[0].Variable = "DATABASE-URL" },
+		"binding twice":           func(m *Manifest) { m.Bindings = append(m.Bindings, m.Bindings[0]) },
+	}
+	for name, change := range tests {
+		m := modeled()
+		change(m)
+		if err := m.Validate(); err == nil {
+			t.Errorf("%s: Validate accepted the manifest", name)
+		} else {
+			wantCode(t, err, CodeInvalid)
+		}
+	}
+}
+
 func TestValidate(t *testing.T) {
 	tests := map[string]func(*Manifest){
 		"snapshot id":       func(m *Manifest) { m.SnapshotID = "F322DF5E-1111-4444-8888-6F047323E07B" },

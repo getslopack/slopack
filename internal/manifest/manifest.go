@@ -47,6 +47,9 @@ type Manifest struct {
 	ManualActions []ManualAction `yaml:"manual_actions,omitempty"`
 	// Consistency records how the data was captured. Format version 2 added it.
 	Consistency *Consistency `yaml:"consistency,omitempty"`
+	// Bindings are the variables through which runtimes reach services.
+	// Format version 2 added them.
+	Bindings []domain.Binding `yaml:"bindings,omitempty"`
 }
 
 const (
@@ -127,6 +130,10 @@ type Resource struct {
 	DependsOn       []domain.ResourceID `yaml:"depends_on"`
 	Artifacts       []Artifact          `yaml:"artifacts"`
 	AdapterMetadata Metadata            `yaml:"adapter_metadata,omitempty"`
+	// Environment and Engine are readable by every adapter, unlike
+	// AdapterMetadata. Format version 2 added them.
+	Environment *domain.Environment `yaml:"environment,omitempty"`
+	Engine      *domain.Engine      `yaml:"engine,omitempty"`
 }
 
 // Artifact is one file in the archive. It is stored as consecutive tar
@@ -344,7 +351,7 @@ func (m *Manifest) Validate() error {
 	if _, err := domain.NewGraph(resources); err != nil {
 		return invalid("%v", err)
 	}
-	return nil
+	return m.validateModel()
 }
 
 func (c *Consistency) validate(format int, runtime func(domain.ResourceID) bool) error {
@@ -398,4 +405,88 @@ func (rp *RestorePlatforms) validate(taken string) error {
 // printable reports whether s is non-empty UTF-8 text on one line.
 func printable(s string) bool {
 	return s != "" && utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl)
+}
+
+var variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// validateModel checks the environments, engines, and bindings, which
+// format version 2 added.
+func (m *Manifest) validateModel() error {
+	kinds := map[domain.ResourceID]domain.Kind{}
+	modeled := len(m.Bindings) > 0
+	for _, r := range m.Resources {
+		kinds[r.ID] = r.Kind
+		modeled = modeled || r.Environment != nil || r.Engine != nil
+	}
+	if modeled && m.FormatVersion < 2 {
+		return invalid("environment, engine, and bindings need format_version 2")
+	}
+	served := func(k domain.Kind) bool { return k == domain.KindDatabase || k == domain.KindStorage }
+	for _, r := range m.Resources {
+		if e := r.Environment; e != nil {
+			if r.Kind != domain.KindRuntime {
+				return invalid("%s: only a runtime has an environment", r.ID)
+			}
+			if err := validateEnvironment(e); err != nil {
+				return invalid("%s: environment: %v", r.ID, err)
+			}
+		}
+		if e := r.Engine; e != nil && (!served(r.Kind) || !printable(e.Name) || !printable(e.Version)) {
+			return invalid("%s: only a database or storage has an engine, with a name and a version", r.ID)
+		}
+	}
+	seen := map[string]bool{}
+	for _, b := range m.Bindings {
+		key := string(b.Consumer) + "\x00" + b.Variable
+		switch {
+		case kinds[b.Consumer] != domain.KindRuntime || !served(kinds[b.Service]):
+			return invalid("binding %s: it must lead from a runtime to a database or storage of the manifest", b.Variable)
+		case !variableName.MatchString(b.Variable):
+			return invalid("binding %q: not a variable name", b.Variable)
+		case b.Database != "" && !printable(b.Database):
+			return invalid("binding %s: the database name must be printable", b.Variable)
+		case seen[key]:
+			return invalid("binding %s of %s is listed twice", b.Variable, b.Consumer)
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
+func validateEnvironment(e *domain.Environment) error {
+	if e.Dependencies != domain.DependenciesLockfile && e.Dependencies != domain.DependenciesOffline {
+		return fmt.Errorf("dependencies must be %s or %s", domain.DependenciesLockfile, domain.DependenciesOffline)
+	}
+	file := func(p string) bool { return p == "" || projectFile(p) }
+	optional := func(s string) bool { return s == "" || printable(s) }
+	for _, t := range e.Toolchains {
+		if !printable(t.Name) || !printable(t.Version) || !file(t.Source) {
+			return fmt.Errorf("every toolchain needs a name, a version, and a project file as its source")
+		}
+	}
+	for _, p := range e.PackageManagers {
+		if !printable(p.Name) || !optional(p.Version) || !file(p.Lockfile) {
+			return fmt.Errorf("every package manager needs a name, and a project file as its lock file")
+		}
+	}
+	for _, i := range e.Images {
+		if !printable(i.Service) || !optional(i.Reference) || !optional(i.Digest) {
+			return fmt.Errorf("every image needs a service and printable references")
+		}
+	}
+	return nil
+}
+
+// projectFile reports whether p is a file of the project: a relative,
+// slash-separated path that stays inside it.
+func projectFile(p string) bool {
+	if !printable(p) || strings.Contains(p, "\\") {
+		return false
+	}
+	for _, c := range strings.Split(p, "/") {
+		if c == "" || c == "." || c == ".." {
+			return false
+		}
+	}
+	return true
 }

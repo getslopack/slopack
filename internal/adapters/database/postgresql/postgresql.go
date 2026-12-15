@@ -463,7 +463,8 @@ func (p *PostgreSQL) Capture(ctx context.Context, in contracts.CaptureInput, out
 			return contracts.CaptureResult{}, err
 		}
 	}
-	return contracts.CaptureResult{Metadata: meta, Warnings: warnings}, nil
+	return contracts.CaptureResult{Metadata: meta, Warnings: warnings, Engine: &domain.Engine{
+		Name: "postgresql", Version: fmt.Sprintf("%d.%d", meta.ServerVersionNum/10000, meta.ServerVersionNum%10000)}}, nil
 }
 
 // checkPasswords returns the password variables of roles that need one, and

@@ -247,7 +247,16 @@ func TestEndToEnd(t *testing.T) {
 	if running := dockerCompose(t, src, "", "ps", "--status", "running", "--services"); running != "app\ndb" && running != "db\napp" {
 		t.Errorf("running after the snapshot: %q", running)
 	}
-	cons := manifestOf(t, quiesced, id).Consistency
+	qm := manifestOf(t, quiesced, id)
+	for _, r := range qm.Resources {
+		switch {
+		case r.ID == "database:main" && (r.Engine == nil || r.Engine.Name != "postgresql" || !strings.HasPrefix(r.Engine.Version, "17.")):
+			t.Errorf("engine = %+v", r.Engine)
+		case r.Kind == "runtime" && (r.Environment == nil || len(r.Environment.Images) != 2 || r.Environment.Dependencies != "lockfile"):
+			t.Errorf("environment = %+v", r.Environment)
+		}
+	}
+	cons := qm.Consistency
 	if cons == nil || cons.Mode != "quiesced" || !cons.Resumed || len(cons.Runtimes) != 1 ||
 		!slices.Equal(cons.Runtimes[0].Stopped, []string{"app"}) || !slices.Equal(cons.Runtimes[0].Running, []string{"db"}) {
 		t.Errorf("consistency = %+v", cons)

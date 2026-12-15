@@ -234,7 +234,7 @@ func capture(ctx context.Context, reg *registry.Registry, g *domain.Graph, w *ar
 	d := a.Descriptor()
 	mr := manifest.Resource{
 		ID: r.ID, Kind: r.Kind, AdapterID: r.AdapterID, AdapterVersion: d.Version, PayloadVersion: d.PayloadVersion,
-		Required: r.Required, DependsOn: r.DependsOn,
+		Required: r.Required, DependsOn: r.DependsOn, Environment: res.Environment, Engine: res.Engine,
 	}
 	written := w.Written()
 	for _, p := range slices.Sorted(maps.Keys(written)) {
