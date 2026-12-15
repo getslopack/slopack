@@ -15,5 +15,3 @@ We aim to acknowledge a report within 3 business days and to send a status updat
 ## Scope
 
 In scope: archive parsing and encryption, secret handling, command execution, Docker access, path handling on extract, and CI that could leak credentials.
-
-The snapshot, verify, and restore commands are not implemented yet. Feedback about planned behavior in the specification is a product issue, unless the bootstrap tree itself is affected.
