@@ -366,6 +366,9 @@ func discover(ctx context.Context, reg *registry.Registry, dir string, declared 
 			if r.Kind != domain.KindDatabase || len(r.DependsOn) > 0 {
 				continue
 			}
+			if a, err := reg.ForResource(r); err == nil && a.Descriptor().Capabilities.Has(contracts.FeatureEmbedded) {
+				continue
+			}
 			out[i].DependsOn = slices.Clone(runtimes)
 			// A runtime that depends on the database is not where it runs.
 			if _, err := domain.NewGraph(out); err != nil {

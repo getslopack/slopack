@@ -24,7 +24,8 @@ const (
 // application once the project is up. Which fields apply depends on Type.
 type Check struct {
 	Type CheckType `yaml:"type"`
-	// Service is the Compose service of an http or exec check.
+	// Service is the Compose service of an http or exec check; empty for the
+	// application of a runtime that has no services, such as a recipe.
 	Service string `yaml:"service,omitempty"`
 	// Port, Path and ExpectedStatus are the request of an http check.
 	Port           int    `yaml:"port,omitempty"`
@@ -52,7 +53,7 @@ func (c Check) Validate() error {
 	switch c.Type {
 	case CheckHTTP:
 		switch {
-		case !serviceName.MatchString(c.Service):
+		case c.Service != "" && !serviceName.MatchString(c.Service):
 			return errors.New("service must be a Compose service name")
 		case c.Port < 1 || c.Port > 65535:
 			return errors.New("port must be between 1 and 65535")
@@ -67,7 +68,7 @@ func (c Check) Validate() error {
 		set("expected", c.Expected != "")
 	case CheckExec:
 		switch {
-		case !serviceName.MatchString(c.Service):
+		case c.Service != "" && !serviceName.MatchString(c.Service):
 			return errors.New("service must be a Compose service name")
 		case len(c.Command) == 0 || c.Command[0] == "":
 			return errors.New("command must be a list of arguments, starting with the program")
@@ -106,7 +107,7 @@ func (c Check) Validate() error {
 func (c Check) String() string {
 	switch c.Type {
 	case CheckHTTP:
-		return fmt.Sprintf("http GET %s:%d%s", c.Service, c.Port, c.Path)
+		return fmt.Sprintf("http GET %s:%d%s", c.target(), c.Port, c.Path)
 	case CheckExec:
 		args := make([]string, len(c.Command))
 		for i, a := range c.Command {
@@ -115,7 +116,7 @@ func (c Check) String() string {
 				args[i] = strconv.Quote(a)
 			}
 		}
-		return fmt.Sprintf("exec %s: %s", c.Service, strings.Join(args, " "))
+		return fmt.Sprintf("exec %s: %s", c.target(), strings.Join(args, " "))
 	case CheckSQL:
 		q := strings.Join(strings.Fields(c.Query), " ")
 		if r := []rune(q); len(r) > 80 {
@@ -124,4 +125,12 @@ func (c Check) String() string {
 		return fmt.Sprintf("sql %s: %s", c.Resource, q)
 	}
 	return string(c.Type)
+}
+
+// target names where an http or exec check runs.
+func (c Check) target() string {
+	if c.Service == "" {
+		return "app"
+	}
+	return c.Service
 }

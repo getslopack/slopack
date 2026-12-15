@@ -219,6 +219,35 @@ An archive signed with `snapshot --sign` holds a signature of its manifest; `ver
 | `postgresql.database_excluded` | warning | 0 | A database is left out of the snapshot because `exclude` lists it. |
 | `postgresql.database_skipped` | warning | 4 | The system database `postgres` holds tables. slopack does not capture system databases; move the tables into a database of their own. |
 
+### Recipes
+
+| Code | Severity | Exit | Meaning |
+|---|---|---|---|
+| `recipe.invalid` | error | 2 | A recipe in `~/.config/slopack/recipes` or `.slopack/recipes` breaks the recipe format. The message names the file and the field. |
+| `recipe.unsupported_version` | error | 2 | A recipe has a `recipe_version` this slopack does not read. |
+| `recipe.invalid_argument` | error | 2 | A `runtime.recipe` runtime's config is not valid: a `dir` outside the project, a port that is not one, or a command that uses a variable it cannot; or the runtime's metadata in the archive is not valid. |
+| `recipe.unknown` | error | 2 | The config names a recipe no source provides. The message lists those that exist. |
+| `recipe.undetected` | error | 2 | A declared runtime names no recipe, and none recognizes its directory. Name one with `recipe:`. |
+| `recipe.ambiguous` | blocker | 3 | Several recipes recognize the project, such as one with both `package.json` and `pyproject.toml`. Name the one to use; the report carries the config fragment. |
+| `recipe.no_lockfile` | warning | 0 | The project has no lock file for its package manager, so a restore installs the newest dependencies the manifest allows, not the ones it runs with. Commit a lock file. |
+| `recipe.unpinned_version` | warning | 0 | No file pins a toolchain to one release, or the one that does gives a range, such as `>=18`. The snapshot records the version on this machine. Pin it, for example in `.nvmrc` or `.python-version`. |
+| `recipe.toolchain_missing` | warning | 0 | A toolchain or package manager does not run on this machine. The snapshot records the release line the project pins, or no version at all, and a restore resolves it then. |
+| `recipe.no_start` | warning | 0 | The runtime has no start command, so `restore --start` and `verify --level boot` only install and build it. Add `start:` to its config. |
+| `recipe.offline_unsupported` | blocker | 3 | `--offline` was given, and the recipe cannot put the dependencies of the project's package manager into the archive. Take the snapshot without `--offline`. |
+| `recipe.mise_missing` | blocker | 3 | The archive's runtime needs toolchains, which slopack installs with [mise](https://mise.jdx.dev), and mise is not installed. Install it and restore again. Nothing has been written. |
+| `recipe.not_isolated` | warning | 0 | `verify` runs a recipe runtime on this machine: unlike a Compose project, it is not in a sandbox, and its commands can reach the network and the user's files. Approve the plan only for an archive you trust. |
+| `recipe.port_in_use` | blocker | 3 | `restore --start` would start the application on a port something else listens on. Stop it, then start the restored project. |
+| `recipe.not_healthy` | error | 1 | The application exited after it started, or did not answer its health check in time, or a static site has no `index.html`. The message names its log, in `.slopack/logs` of the target. |
+
+### SQLite
+
+| Code | Severity | Exit | Meaning |
+|---|---|---|---|
+| `sqlite.invalid_argument` | error | 2 | A `db.sqlite` path is not a file inside the project, or the database's metadata in the archive is not valid. |
+| `sqlite.missing` | error | 2 | A declared database is not an SQLite file: it is missing, not a regular file, or does not start with SQLite's header. |
+| `sqlite.corrupt` | error | 1 | The copy of a database fails SQLite's integrity check. The snapshot was not written. |
+| `sqlite.undeclared` | warning | 0 | The project holds an SQLite database no resource declares, so the source copies it as a file, which is inconsistent if it is written meanwhile. The report carries the fragment that declares it. |
+
 ### Docker volumes
 
 | Code | Severity | Exit | Meaning |

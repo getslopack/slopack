@@ -1,0 +1,13 @@
+recipe_version: 1
+id: static
+name: Static site
+revision: 1
+
+# A site built by a tool, such as Vite, is a Node.js project; this recipe
+# is for files served as they are.
+detect:
+  all_of: [index.html]
+  none_of: [package.json, pyproject.toml, requirements.txt, go.mod, Gemfile]
+
+static:
+  dir: .

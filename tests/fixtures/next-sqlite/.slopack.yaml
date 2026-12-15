@@ -1,0 +1,20 @@
+config_version: 1
+project: next-sqlite
+resources:
+  - id: database:main
+    kind: database
+    adapter: db.sqlite
+    required: true
+    config:
+      path: data/app.db
+secrets:
+  files: [.env]
+checks:
+  - type: http
+    port: 3000
+    path: /
+    expected_status: 200
+  - type: sql
+    resource: database:main
+    query: SELECT count(*) FROM notes
+    expected: "3"

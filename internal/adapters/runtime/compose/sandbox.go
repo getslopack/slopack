@@ -225,10 +225,16 @@ func (c *Compose) runChecks(ctx context.Context, checks []domain.Check) contract
 		cctx, cancel := context.WithTimeout(ctx, checkTimeout)
 		var err error
 		switch ch.Type {
-		case domain.CheckHTTP:
+		case domain.CheckHTTP, domain.CheckExec:
+			if ch.Service == "" {
+				err = fmt.Errorf("a check of a Compose project must name its service")
+				break
+			}
+			if ch.Type == domain.CheckExec {
+				err = c.run(cctx, platform.Command{}, append([]string{"exec", "-T", ch.Service}, ch.Command...)...)
+				break
+			}
 			err = c.checkHTTP(cctx, ch)
-		case domain.CheckExec:
-			err = c.run(cctx, platform.Command{}, append([]string{"exec", "-T", ch.Service}, ch.Command...)...)
 		default:
 			err = fmt.Errorf("the runtime does not run %s checks", ch.Type)
 		}

@@ -166,7 +166,7 @@ secrets:
     class: external
 ```
 
-`runtime.compose` records its images and `db.postgresql` its engine. The current binary writes no `bindings` or `secrets`; a reader validates them when present.
+`runtime.compose` records its images, `runtime.recipe` its toolchains and package managers, and `db.postgresql` and `db.sqlite` their engines. The current binary writes no `bindings` or `secrets`; a reader validates them when present.
 
 ### Writing
 
@@ -260,6 +260,24 @@ A snapshot is blocked with `git.unsupported_state` if a restore could not reprod
 - `artifact`, in a snapshot taken with `--offline`: `images/<hex>.tar`, the output of `docker save` for the image ID, where `<hex>` is the ID without `sha256:`. Services with the same image share one artifact. `docker save` by ID keeps no names.
 
 Payload version 1 recorded no images; its archives restore as before. Before the target is written, a restore checks every image: it must be for the platform of the Docker engine here, and present, or saved in the archive. A name that stands for another image here blocks the restore if the archive holds the image, and only warns if it does not. After `prepare_runtime`, and before any service starts, the restore loads the saved images that are not here and tags each image with the name the restored project looks it up by, `ref` or `<project>-<service>`. It never replaces a name, and never removes images, even after a failure.
+
+## Recipes
+
+`runtime.recipe` stores `recipe.yaml`, the recipe the snapshot used, byte for byte, and, in a snapshot taken with `--offline`, `dependencies.tar`, marked sensitive: the package manager's cache or vendored modules, as a PAX tar of directories, regular files, and symbolic links whose targets stay inside it. The adapter metadata records what a restore runs, so a newer slopack with other recipes restores the same way:
+
+- `recipe`, `revision`, `origin` (`builtin`, `user`, or `project`), and `sha256`, the hash of `recipe.yaml`;
+- `dir`, the application's directory in the project, if it is not the root;
+- `tools`, the toolchains and package managers mise installs, as `tool@version`;
+- `install`, `build`, and `start`: commands, each `run`, a list of arguments, and `env`;
+- `health`: `port`, `port_env`, the variable that passes the port to the application, and either `http`, a path, or `command`;
+- `static`, the directory of a static site's files, and `offline`, whether `dependencies.tar` is there;
+- `cache`, the directory of the project a restore puts the dependencies into, such as `.yarn/cache`, for package managers that read them after the install; without it, they go into `.slopack/dependencies/` of the target.
+
+The runtime's `environment` repeats the toolchains and package managers with their versions and lock files. A restore runs the commands of the metadata, not those of `recipe.yaml`, which is kept to show where they came from, and checks every path against the project before anything runs.
+
+## SQLite
+
+`db.sqlite` stores one artifact, `database.sqlite`, marked sensitive: the output of SQLite's online backup, checked with `PRAGMA integrity_check`. The adapter metadata records `path`, the database file relative to the project, and the resource's `engine` the version of the `sqlite3` that made the copy. A restore writes the artifact to `path`.
 
 ## PostgreSQL
 

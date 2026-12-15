@@ -2,7 +2,7 @@
 
 **Status:** draft. Fields may change before the first release.
 
-The config is optional: most projects with one plain Compose setup need none at all. When `slopack inspect` or a snapshot reports an issue that configuration resolves, such as two compose files or an undeclared PostgreSQL service, it shows the fragment to add, in `config_fragment` of the JSON report. For a project without the file, the fragment is a whole file, with `config_version` and `project`. Placeholders in capitals, such as `USER`, must be replaced. slopack never writes or changes this file.
+The config is optional: most projects with one plain Compose setup, or one stack slopack recognizes, such as a Node.js application, need none at all. When `slopack inspect` or a snapshot reports an issue that configuration resolves, such as two compose files or an undeclared PostgreSQL service, it shows the fragment to add, in `config_fragment` of the JSON report. For a project without the file, the fragment is a whole file, with `config_version` and `project`. Placeholders in capitals, such as `USER`, must be replaced. slopack never writes or changes this file.
 
 Do not put passwords or tokens in it. Secrets stay in the files listed under `secrets.files`.
 
@@ -16,7 +16,7 @@ The file must be one YAML document of at most 1 MiB. Unknown fields, duplicate k
 |---|---|---|
 | `config_version` | yes | Must be `1`. |
 | `project` | yes | Project name. |
-| `runtime.adapter` | if `runtime` is set | Runtime adapter ID, for example `runtime.compose`. |
+| `runtime.adapter` | if `runtime` is set | Runtime adapter ID: `runtime.compose` or `runtime.recipe`. |
 | `runtime.config` | no | Settings of the runtime adapter, validated by the adapter. |
 | `resources[].id` | yes | `<kind>:<name>`, unique in the file. |
 | `resources[].kind` | yes | Must match the prefix of `id`. |
@@ -26,7 +26,7 @@ The file must be one YAML document of at most 1 MiB. Unknown fields, duplicate k
 | `source.include` | no | Patterns brought back after the default exclusions; see [archive-format.md](archive-format.md#file-trees). |
 | `source.exclude` | no | Patterns dropped on top of the default exclusions. They win over `source.include`. |
 | `secrets.files` | no | Secret files to capture. |
-| `checks[]` | no | Application checks, which `verify --level application` runs in its sandbox once the project is up. The snapshot keeps them in the manifest. By `type`: `http` takes `service`, `port` (1–65535), `path` (starts with `/`, printable ASCII without spaces) and `expected_status` (100–599), and sends `GET http://<service>:<port><path>` from inside the service's network, without following redirects; `exec` takes `service` and `command`, an argument list run in the service, which passes if it exits with 0; `sql` takes `resource`, a database resource declared under `resources`, `query`, and an optional `expected`, which the query's output, unaligned and without headers, must equal. Fields of another type are refused. Each check has a minute. |
+| `checks[]` | no | Application checks, which `verify --level application` runs in its sandbox once the project is up. The snapshot keeps them in the manifest. By `type`: `http` takes `service`, `port` (1–65535), `path` (starts with `/`, printable ASCII without spaces) and `expected_status` (100–599), and sends `GET http://<service>:<port><path>` from inside the service's network, without following redirects; `exec` takes `service` and `command`, an argument list run in the service, which passes if it exits with 0. For a `runtime.recipe` runtime, leave `service` out: `http` goes to the application on this machine, on the port it was started on if `port` is its health port, and `exec` runs in its directory with its toolchains; `sql` takes `resource`, a database resource declared under `resources`, `query`, and an optional `expected`, which the query's output, unaligned and without headers, must equal. Fields of another type are refused. Each check has a minute. |
 | `external_dependencies[]` | no | Services slopack cannot back up: `id` (`external:<name>`), `kind: external`, `required`, `restore: manual`. Validated, but not used. |
 | `platforms` | no | The only systems the project can be restored on: `darwin`, `linux`, `windows`. Leave it out for any system. |
 
@@ -34,7 +34,18 @@ Paths in `source` and `secrets` are relative to the project root and cannot leav
 
 `platforms` is for a project that works on some systems only, for example one that runs Windows containers. The archive records it as `restore_platforms` with the reason `snapshot.declared_platform`, and restore on another system stops before it writes anything; see [archive-format.md](archive-format.md#restore-platforms). The list must include the system the snapshot is taken on, or the snapshot fails with `snapshot.platform_excluded`.
 
-The current binary supports `runtime.adapter: runtime.compose` with `runtime.config.files` and `runtime.config.quiesce.keep`, the services a quiesced snapshot leaves running (see [compatibility.md](compatibility.md#quiesced-snapshots)), and `db.postgresql` resources, one for each PostgreSQL service.
+The current binary supports `runtime.adapter: runtime.compose` with `runtime.config.files` and `runtime.config.quiesce.keep`, the services a quiesced snapshot leaves running (see [compatibility.md](compatibility.md#quiesced-snapshots)); `runtime.recipe` runtimes; `db.postgresql` resources, one for each PostgreSQL service; and `db.sqlite` resources.
+
+A project without `runtime` and without a compose file gets a `runtime.recipe` runtime, `runtime:main`, if a recipe recognizes it (see [compatibility.md](compatibility.md#stacks-without-docker)). Set `runtime.adapter: runtime.recipe` to choose the recipe or change its commands, or declare `resources[]` with `kind: runtime` and `adapter: runtime.recipe`, for an application next to a Compose project or in a subdirectory. Its `config`:
+
+| Key | Required | Meaning |
+|---|---|---|
+| `recipe` | no | The recipe's id, such as `node` or `python`. Without it, the one that recognizes `dir` is used. |
+| `dir` | no | The runtime's directory in the project, for a monorepo. |
+| `start`, `build` | no | Commands that replace the recipe's: `run`, an argument list, and `env`. They may use `${pm}`, `${port}`, and `${toolchain.<name>.version}`. |
+| `port` | no | The port the application listens on, instead of the recipe's default. |
+
+A `db.sqlite` resource is an SQLite database file of the project, copied with SQLite's online backup and left out of the source. Its `config` has one key, `path`, the file relative to the project. A snapshot needs `sqlite3`; a restore does not.
 
 A `db.postgresql` resource captures every database of its server except the system ones, `postgres`, `template0` and `template1`, together with the roles. Its `config`:
 
@@ -46,7 +57,9 @@ A `db.postgresql` resource captures every database of its server except the syst
 | `exclude` | no | Databases to leave out of the snapshot. Each one is reported. |
 | `passwords` | no | For each role with a password, the variable of the service's environment that holds it, for example `{app_ro: APP_RO_PASSWORD}`. Without it, the role is restored without a password, with the warning `postgresql.password_not_captured`. |
 
-## Example
+## Examples
+
+A Compose project with PostgreSQL:
 
 ```yaml
 config_version: 1
@@ -76,4 +89,27 @@ checks:
     resource: database:main
     query: select count(*) from users
     expected: "1"
+```
+```
+
+A Python application without Docker, with an SQLite database:
+
+```yaml
+config_version: 1
+project: api
+runtime:
+  adapter: runtime.recipe
+  config:
+    recipe: python
+    start: {run: [uv, run, --no-sync, uvicorn, main:app, --port, "${port}"]}
+resources:
+  - id: database:main
+    kind: database
+    adapter: db.sqlite
+    required: true
+    config:
+      path: data/app.db
+checks:
+  - {type: http, port: 8000, path: /health, expected_status: 200}
+  - {type: sql, resource: database:main, query: select count(*) from users, expected: "1"}
 ```

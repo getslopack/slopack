@@ -1,0 +1,26 @@
+config_version: 1
+project: fastapi-poetry-sqlite
+runtime:
+  adapter: runtime.recipe
+  config:
+    recipe: python
+    start:
+      run: [poetry, run, uvicorn, main:app, --host, 127.0.0.1, --port, "${port}"]
+resources:
+  - id: database:main
+    kind: database
+    adapter: db.sqlite
+    required: true
+    config:
+      path: data/app.db
+secrets:
+  files: [.env]
+checks:
+  - type: http
+    port: 8000
+    path: /
+    expected_status: 200
+  - type: sql
+    resource: database:main
+    query: SELECT count(*) FROM notes
+    expected: "3"

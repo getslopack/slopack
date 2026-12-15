@@ -4,10 +4,14 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 
 	"github.com/getslopack/slopack/internal/adapters/database/postgresql"
+	"github.com/getslopack/slopack/internal/adapters/database/sqlite"
 	"github.com/getslopack/slopack/internal/adapters/runtime/compose"
+	"github.com/getslopack/slopack/internal/adapters/runtime/recipe"
 	"github.com/getslopack/slopack/internal/adapters/secrets/files"
 	"github.com/getslopack/slopack/internal/adapters/source/filesystem"
 	"github.com/getslopack/slopack/internal/adapters/source/git"
@@ -46,18 +50,46 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 			Keep []string `yaml:"keep"`
 		} `yaml:"quiesce"`
 	}
+	var runtimes []recipe.Runtime
 	if cfg.Runtime != nil {
-		if cfg.Runtime.Adapter != compose.ID {
-			return nil, nil, configError("runtime.adapter %q is not available; this build has %s", cfg.Runtime.Adapter, compose.ID)
-		}
-		if err := cfg.Runtime.Config.Decode(&runtimeOpt); err != nil {
-			return nil, nil, configError("runtime.config: %v", err)
+		switch cfg.Runtime.Adapter {
+		case compose.ID:
+			if err := cfg.Runtime.Config.Decode(&runtimeOpt); err != nil {
+				return nil, nil, configError("runtime.config: %v", err)
+			}
+		case recipe.ID:
+			rt, err := recipeRuntime(recipe.MainID, true, cfg.Runtime.Config)
+			if err != nil {
+				return nil, nil, configError("runtime.config: %v", err)
+			}
+			runtimes = append(runtimes, rt)
+		default:
+			return nil, nil, configError("runtime.adapter %q is not available; this build has %s and %s", cfg.Runtime.Adapter, compose.ID, recipe.ID)
 		}
 	}
 	var declared []domain.Resource
 	var databases []string
 	servers := map[domain.ResourceID]postgresql.Options{}
+	sqlites := map[domain.ResourceID]string{}
 	for i, r := range cfg.Resources {
+		switch r.Adapter {
+		case recipe.ID:
+			// The recipe adapter discovers the runtimes it is given.
+			rt, err := recipeRuntime(r.ID, *r.Required, r.Config)
+			if err != nil {
+				return nil, nil, configError("resources[%d].config: %v", i, err)
+			}
+			runtimes = append(runtimes, rt)
+			continue
+		case sqlite.ID:
+			var opt struct {
+				Path string `yaml:"path"`
+			}
+			if err := r.Config.Decode(&opt); err != nil {
+				return nil, nil, configError("resources[%d].config: %v", i, err)
+			}
+			sqlites[r.ID] = opt.Path
+		}
 		declared = append(declared, domain.Resource{ID: r.ID, Kind: r.Kind, AdapterID: r.Adapter, Required: *r.Required})
 		if r.Adapter != postgresql.ID {
 			// Not built in: the planner reports it.
@@ -91,6 +123,29 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 	}
 	adapters = append([]contracts.Adapter{c}, adapters...)
 
+	composeFiles, err := c.Files()
+	if err != nil {
+		return nil, nil, err
+	}
+	lib, err := recipes(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	rec, err := recipe.New(recipe.Options{ProjectDir: dir, Runner: w.runner, Library: lib, Runtimes: runtimes,
+		Detect: cfg.Runtime == nil && len(composeFiles) == 0, Offline: mode.Offline})
+	if err != nil {
+		return nil, nil, err
+	}
+	db, err := sqlite.New(sqlite.Options{ProjectDir: dir, Runner: w.runner, Databases: sqlites})
+	if err != nil {
+		return nil, nil, err
+	}
+	adapters = append(adapters, rec, db)
+	var sqlitePaths []string
+	for _, p := range sqlites {
+		sqlitePaths = append(sqlitePaths, p)
+	}
+
 	secrets, err := files.New(files.Options{ProjectDir: dir, Files: cfg.Secrets.Files})
 	if err != nil {
 		return nil, nil, err
@@ -99,14 +154,10 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 	if err != nil {
 		return nil, nil, err
 	}
-	composeFiles, err := c.Files()
-	if err != nil {
-		return nil, nil, err
-	}
 	repo := git.New(git.Options{ProjectDir: dir, Runner: w.runner})
 	source, err := filesystem.New(filesystem.Options{
 		ProjectDir: dir, Exclude: cfg.Source.Exclude, Include: cfg.Source.Include, Required: composeFiles,
-		Skip: append([]string{application.StateDir}, secretPaths...), Executable: repo.Executables, Captured: c.DataMounts,
+		Skip: slices.Concat([]string{application.StateDir}, secretPaths, sqlite.Paths(sqlitePaths)), Executable: repo.Executables, Captured: c.DataMounts,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -116,6 +167,37 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 
 	reg, err := register(adapters)
 	return reg, declared, err
+}
+
+// recipeRuntime reads the config of a runtime.recipe runtime.
+func recipeRuntime(id domain.ResourceID, required bool, c config.AdapterConfig) (recipe.Runtime, error) {
+	var opt struct {
+		Recipe string          `yaml:"recipe"`
+		Dir    string          `yaml:"dir"`
+		Build  *recipe.Command `yaml:"build"`
+		Start  *recipe.Command `yaml:"start"`
+		Port   int             `yaml:"port"`
+	}
+	if err := c.Decode(&opt); err != nil {
+		return recipe.Runtime{}, err
+	}
+	return recipe.Runtime{ID: id, Required: required, Recipe: opt.Recipe, Dir: opt.Dir, Build: opt.Build, Start: opt.Start, Port: opt.Port}, nil
+}
+
+// recipes loads the built-in recipes, then the user's from
+// $XDG_CONFIG_HOME/slopack/recipes or ~/.config/slopack/recipes, then the
+// project's from .slopack/recipes.
+func recipes(dir string) (*recipe.Library, error) {
+	user := os.Getenv("XDG_CONFIG_HOME")
+	if user == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			user = filepath.Join(home, ".config")
+		}
+	}
+	if user != "" {
+		user = filepath.Join(user, "slopack", "recipes")
+	}
+	return recipe.Load(user, filepath.Join(dir, application.StateDir, "recipes"))
 }
 
 func (w wiring) Restore(m *manifest.Manifest, target string) (*registry.Registry, error) {
@@ -139,6 +221,8 @@ func (w wiring) Verify(m *manifest.Manifest, target string, allowNetwork bool) (
 func (w wiring) restore(m *manifest.Manifest, target string, sandbox *compose.Sandbox) (*registry.Registry, error) {
 	var adapters []contracts.Adapter
 	databases := map[domain.ResourceID]func(any) error{}
+	recipes := map[domain.ResourceID]func(any) error{}
+	sqlites := map[domain.ResourceID]func(any) error{}
 	for _, r := range m.Resources {
 		var a contracts.Adapter
 		var err error
@@ -152,6 +236,12 @@ func (w wiring) restore(m *manifest.Manifest, target string, sandbox *compose.Sa
 		case postgresql.ID:
 			// One adapter restores every server.
 			databases[r.ID] = r.AdapterMetadata.Decode
+			continue
+		case recipe.ID:
+			recipes[r.ID] = r.AdapterMetadata.Decode
+			continue
+		case sqlite.ID:
+			sqlites[r.ID] = r.AdapterMetadata.Decode
 			continue
 		case filesystem.ID:
 			a, err = filesystem.New(filesystem.Options{ProjectDir: target})
@@ -180,6 +270,21 @@ func (w wiring) restore(m *manifest.Manifest, target string, sandbox *compose.Sa
 			return nil, err
 		}
 		adapters = append(adapters, p)
+	}
+	if len(recipes) > 0 {
+		runner, ok := w.runner.(recipe.Process)
+		if !ok {
+			return nil, fmt.Errorf("the runner cannot start an application")
+		}
+		r, err := recipe.ForRestore(recipe.RestoreOptions{Dir: target, State: filepath.Join(target, application.StateDir),
+			Runner: runner, Metadata: recipes, Verify: sandbox != nil})
+		if err != nil {
+			return nil, err
+		}
+		adapters = append(adapters, r)
+	}
+	if len(sqlites) > 0 {
+		adapters = append(adapters, sqlite.ForRestore(target, w.runner, sqlites))
 	}
 	return register(adapters)
 }

@@ -1,0 +1,49 @@
+recipe_version: 1
+id: ruby
+name: Ruby
+revision: 1
+
+detect:
+  all_of: [Gemfile]
+
+toolchains:
+  - name: ruby
+    sources:
+      - {file: .ruby-version, prefix: ruby-}
+      - file: .ruby-version
+      - {file: .tool-versions, format: tool-versions, key: ruby}
+      - {file: mise.toml, format: toml, key: tools.ruby}
+      - {file: Gemfile, format: line, key: ruby}
+
+# Gems install into vendor/bundle, inside the project, not into the Ruby
+# that mise installed.
+package_managers:
+  - name: bundler
+    tool: ruby
+    lockfile: Gemfile.lock
+    default: true
+    install:
+      - run: [bundle, install]
+        env: {BUNDLE_PATH: vendor/bundle}
+    offline:
+      inputs: [Gemfile, Gemfile.lock]
+      fetch:
+        - run: [bundle, cache, --no-install]
+          env: {BUNDLE_CACHE_PATH: "${cache}", BUNDLE_PATH: vendor/bundle}
+      install:
+        - run: [bundle, install, --local]
+          env: {BUNDLE_CACHE_PATH: "${cache}", BUNDLE_PATH: vendor/bundle, BUNDLE_FROZEN: "true"}
+      platform_bound: true
+
+start:
+  when: {file: config.ru}
+  run: [bundle, exec, rackup, --host, 127.0.0.1, --port, "${port}"]
+  env: {BUNDLE_PATH: vendor/bundle}
+
+health:
+  port: {env: PORT, default: 9292}
+  http: {path: /}
+
+bindings:
+  - {variable: DATABASE_URL, engines: [postgresql, mysql, sqlite]}
+  - {variable: REDIS_URL, engines: [redis]}

@@ -16,6 +16,10 @@ type AdapterDescriptor struct {
 	Capabilities   domain.Capabilities
 }
 
+// FeatureEmbedded marks a database kept in the project's files, such as
+// SQLite: no runtime serves it, so it does not depend on one.
+const FeatureEmbedded domain.Feature = "embedded"
+
 // Adapter is implemented by every adapter. An adapter implements only the
 // phase interfaces below that match the phases it declares.
 type Adapter interface {
@@ -178,6 +182,13 @@ type ServiceCommand struct {
 // uses it to reach its server without a published port.
 type CommandExecutor interface {
 	Exec(ctx context.Context, cmd ServiceCommand) error
+}
+
+// CommandPlanner lists the commands a runtime will run on this machine from
+// the archive, such as a recipe's install, build, and start, so that the
+// plan shows them before it is approved. It must not mutate anything.
+type CommandPlanner interface {
+	PlanCommands(ctx context.Context, in RestoreInput, start bool) ([]string, error)
 }
 
 // RuntimePreparer covers the prepare_runtime phase: it checks that the target

@@ -1,0 +1,51 @@
+recipe_version: 1
+id: go
+name: Go
+revision: 1
+
+detect:
+  all_of: [go.mod]
+
+toolchains:
+  - name: go
+    sources:
+      - {file: go.mod, format: line, key: toolchain, prefix: go}
+      - file: .go-version
+      - {file: .tool-versions, format: tool-versions, key: golang}
+      - {file: mise.toml, format: toml, key: tools.go}
+      - {file: go.mod, format: line, key: go}
+
+# Offline, the modules are vendored into the project, so that the build
+# and the start need no module cache and no network.
+package_managers:
+  - name: go
+    lockfile: go.sum
+    default: true
+    install:
+      - run: [go, mod, download]
+        env: {GOTOOLCHAIN: local}
+    offline:
+      inputs: [go.mod, go.sum]
+      fetch:
+        - run: [go, mod, download]
+          env: {GOMODCACHE: "${cache}", GOFLAGS: -modcacherw, GOTOOLCHAIN: local}
+      install:
+        - run: [go, mod, vendor]
+          env: {GOMODCACHE: "${cache}", GOFLAGS: -modcacherw, GOPROXY: "off", GOTOOLCHAIN: local}
+
+build:
+  run: [go, build, ./...]
+  env: {GOTOOLCHAIN: local}
+
+start:
+  when: {file: main.go}
+  run: [go, run, .]
+  env: {GOTOOLCHAIN: local}
+
+health:
+  port: {env: PORT, default: 8080}
+  http: {path: /}
+
+bindings:
+  - {variable: DATABASE_URL, engines: [postgresql, mysql, sqlite]}
+  - {variable: REDIS_URL, engines: [redis]}
