@@ -61,6 +61,16 @@ func (r *Report) WriteText(w io.Writer, red *policy.Redactor) error {
 		}
 		fmt.Fprintf(&b, "Level: %s requested, %s achieved\n", out.RequestedLevel, achieved)
 	}
+	if s := out.Signature; s != nil {
+		fmt.Fprintf(&b, "Signature: %s", s.Status)
+		if s.Principals != "" {
+			fmt.Fprintf(&b, " by %s", s.Principals)
+		}
+		if s.Fingerprint != "" {
+			fmt.Fprintf(&b, ", key %s", s.Fingerprint)
+		}
+		b.WriteString("\n")
+	}
 	for _, res := range out.Resources {
 		id := string(res.ID)
 		if res.Kind != "" {

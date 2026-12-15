@@ -689,3 +689,116 @@ func TestImagesEndToEnd(t *testing.T) {
 		t.Errorf("restored image %q, %v; want %s", got, err, id)
 	}
 }
+
+// TestSignedEndToEnd signs a snapshot with an ssh-keygen key and checks it
+// against an allowed signers file. It needs ssh-keygen, not Docker.
+func TestSignedEndToEnd(t *testing.T) {
+	if _, err := exec.LookPath("ssh-keygen"); err != nil {
+		t.Skip("no ssh-keygen")
+	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("SLOPACK_REQUIRE_SIGNATURE", "")
+	keys := t.TempDir()
+	key := filepath.Join(keys, "id_ed25519")
+	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", key).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	pub, err := os.ReadFile(key + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	signers := filepath.Join(keys, "allowed_signers")
+	if err := os.WriteFile(signers, []byte("alice@example.com "+string(pub)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := filepath.Join(keys, "key.txt")
+	if err := os.WriteFile(identity, []byte(id.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	src := unique(t, "slopack-signed-")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "README.md"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	signed, unsigned := filepath.Join(t.TempDir(), "signed.slopack"), filepath.Join(t.TempDir(), "unsigned.slopack")
+	for path, extra := range map[string][]string{signed: {"--sign-key", key + ".pub"}, unsigned: nil} {
+		snap := slopack(t, append([]string{"snapshot", "--project-dir", src, "--output", path, "--recipient", id.Recipient().String()}, extra...)...)
+		if snap.exit != reporting.ExitOK {
+			t.Fatalf("snapshot exit %d: %s", snap.exit, snap.raw)
+		}
+	}
+	if !strings.Contains(manifestOfRaw(t, signed, id), "-----BEGIN SSH SIGNATURE-----") {
+		t.Error("the archive holds no signature")
+	}
+
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		exit    int
+		status  string
+		warning string
+		blocker string
+	}{
+		{"trusted", []string{signed, "--allowed-signers", signers, "--require-signature"}, reporting.ExitOK, "signed", "", ""},
+		{"unknown", []string{signed}, reporting.ExitOK, "unknown_signer", "trust.unknown_signer", ""},
+		{"unknown required", []string{signed, "--require-signature"}, reporting.ExitBlocked, "unknown_signer", "", "trust.signature_required"},
+		{"unsigned", []string{unsigned, "--allowed-signers", signers}, reporting.ExitOK, "unsigned", "", ""},
+		{"unsigned required", []string{unsigned, "--allowed-signers", signers, "--require-signature"}, reporting.ExitBlocked, "unsigned", "", "trust.signature_required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := slopack(t, append([]string{"verify", "--identity", identity}, tc.args...)...)
+			var sig struct {
+				Signature struct {
+					Status     string `json:"status"`
+					Principals string `json:"principals"`
+				} `json:"signature"`
+			}
+			_ = json.Unmarshal([]byte(v.raw), &sig)
+			codes := func(issues []struct {
+				Code string `json:"code"`
+			}) string {
+				var c []string
+				for _, i := range issues {
+					c = append(c, i.Code)
+				}
+				return strings.Join(c, ",")
+			}
+			if v.exit != tc.exit || sig.Signature.Status != tc.status || codes(v.report.Warnings) != tc.warning || codes(v.report.Blockers) != tc.blocker {
+				t.Errorf("exit %d: %s", v.exit, v.raw)
+			}
+			if tc.status == "signed" && sig.Signature.Principals != "alice@example.com" {
+				t.Errorf("principals %q", sig.Signature.Principals)
+			}
+		})
+	}
+
+	dst := unique(t, "slopack-signed-restored-")
+	r := slopack(t, "restore", unsigned, "--target", dst, "--identity", identity, "--require-signature")
+	if r.exit != reporting.ExitBlocked {
+		t.Fatalf("restore exit %d: %s", r.exit, r.raw)
+	}
+	if _, err := os.Lstat(dst); err == nil {
+		t.Error("a refused restore wrote the target")
+	}
+}
+
+// manifestOfRaw returns the manifest and signature entries of an archive.
+func manifestOfRaw(t *testing.T, path string, id age.Identity) string {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	x, err := archive.Extract(f, []age.Identity{id}, t.TempDir(), archive.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(x.ManifestData) + string(x.Signature)
+}

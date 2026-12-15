@@ -19,7 +19,7 @@ const compositionRoot = module + "/cmd/slopack"
 
 // coreModules are the third-party modules the core may use. Provider SDKs,
 // such as Docker or PostgreSQL clients, belong in adapters.
-var coreModules = []string{"go.yaml.in/yaml/v4", "filippo.io/age", "github.com/klauspost/compress"}
+var coreModules = []string{"go.yaml.in/yaml/v4", "filippo.io/age", "github.com/klauspost/compress", "golang.org/x/crypto"}
 
 // adapterImports are the slopack packages an adapter may use.
 var adapterImports = []string{"/internal/domain", "/internal/contracts", "/internal/policy", "/internal/platform", "/internal/yamlstrict"}

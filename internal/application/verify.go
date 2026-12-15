@@ -17,6 +17,7 @@ import (
 	"github.com/getslopack/slopack/internal/planner"
 	"github.com/getslopack/slopack/internal/registry"
 	"github.com/getslopack/slopack/internal/reporting"
+	"github.com/getslopack/slopack/internal/trust"
 )
 
 type VerifyInput struct {
@@ -29,6 +30,8 @@ type VerifyInput struct {
 	// The boot level restores the archive into a sandbox, starts it, and
 	// removes it. Adapters returns the adapters set up for that sandbox.
 	Adapters func(m *manifest.Manifest, target string) (*registry.Registry, error)
+	// Trust is whom the signature check trusts.
+	Trust trust.Policy
 	// AllowNetwork lets the sandbox reach outside.
 	AllowNetwork bool
 	DryRun       bool
@@ -70,6 +73,10 @@ func verifyIntegrity(in VerifyInput, rep *reporting.Report) {
 	}
 	defer func() { _ = x.Remove() }()
 	rep.SnapshotID = x.Manifest.SnapshotID
+	if !checkSignature(x, in.Trust, rep) {
+		rep.Checks = append(rep.Checks, reporting.CheckResult{ID: "integrity", Status: reporting.ItemBlocked})
+		return
+	}
 	if err := platformCheck(x.Manifest); err != nil {
 		rep.Warn(err)
 	}
@@ -95,10 +102,15 @@ func verifyBoot(ctx context.Context, in VerifyInput, rep *reporting.Report) {
 	extracted := run(ctx, RestoreInput{
 		Archive: in.Archive, Identities: in.Identities, Target: filepath.Join(parent, "project"), Adapters: in.Adapters,
 		DryRun: in.DryRun, Approve: in.Approve, Interactive: in.Interactive, Confirm: in.Confirm,
-		StagingParent: in.StagingParent, Limits: in.Limits, AppChecks: in.Level == reporting.LevelApplication,
+		StagingParent: in.StagingParent, Limits: in.Limits, AppChecks: in.Level == reporting.LevelApplication, Trust: in.Trust,
 	}, planner.Verify, rep)
 	if !extracted {
-		rep.Checks = append([]reporting.CheckResult{{ID: "integrity", Status: reporting.ItemFailed}}, rep.Checks...)
+		integrity := reporting.ItemFailed
+		// A signature is checked only in an intact archive.
+		if rep.Signature != nil {
+			integrity = reporting.ItemBlocked
+		}
+		rep.Checks = append([]reporting.CheckResult{{ID: "integrity", Status: integrity}}, rep.Checks...)
 		return
 	}
 	rep.Checks = append([]reporting.CheckResult{{ID: "integrity", Status: reporting.ItemPassed}}, rep.Checks...)

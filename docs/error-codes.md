@@ -131,6 +131,18 @@ These come from discovery and adapters, not from the user: the configuration rej
 | `manifest.invalid` | error | 1 | The manifest does not match the schema of its format version. |
 | `manifest.unsupported_format` | blocker | 3 | The archive has a `format_version` this slopack does not read. The message names the version. |
 
+### Trust
+
+An archive signed with `snapshot --sign` holds a signature of its manifest; `verify` and `restore` report who signed it in the report's `signature`, with the status `signed`, `unknown_signer`, `unsigned`, or `invalid`. Signers are trusted in an allowed signers file, or as a GitHub user's keys with `--signer github:<user>`.
+
+| Code | Severity | Exit | Meaning |
+|---|---|---|---|
+| `trust.signature_invalid` | blocker | 3 | The archive's signature does not match its manifest, is for another use, or cannot be read. The archive may have been changed after it was signed: the integrity check is blocked, and restore writes nothing. |
+| `trust.signature_required` | blocker | 3 | `--require-signature` or `SLOPACK_REQUIRE_SIGNATURE=1` was given, and the archive is not signed, or is signed by a key no allowed signer lists for its date. The integrity check is blocked, and restore writes nothing. |
+| `trust.sign_failed` | error | 1 | `ssh-keygen` could not sign the manifest with the signing key: the key is missing, the agent does not hold it, or a hardware key was not touched. Nothing is published. |
+| `trust.signers_invalid` | error | 2 | The allowed signers file cannot be read or has a line slopack does not understand, or the keys of a GitHub user cannot be fetched. |
+| `trust.unknown_signer` | warning | 0 | The archive is signed by a key no allowed signer lists for its date. The message gives the key's fingerprint: add it to the allowed signers file to trust it. |
+
 ### Platform
 
 | Code | Severity | Exit | Meaning |
