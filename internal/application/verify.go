@@ -1,13 +1,19 @@
 package application
 
 import (
+	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
 	"filippo.io/age"
 
 	"github.com/getslopack/slopack/internal/archive"
 	"github.com/getslopack/slopack/internal/domain"
+	"github.com/getslopack/slopack/internal/manifest"
+	"github.com/getslopack/slopack/internal/planner"
+	"github.com/getslopack/slopack/internal/registry"
 	"github.com/getslopack/slopack/internal/reporting"
 )
 
@@ -17,26 +23,45 @@ type VerifyInput struct {
 	Level         reporting.Level
 	StagingParent string
 	Limits        archive.Limits
+
+	// The boot level restores the archive into a sandbox, starts it, and
+	// removes it. Adapters returns the adapters set up for that sandbox.
+	Adapters func(m *manifest.Manifest, target string) (*registry.Registry, error)
+	// AllowNetwork lets the sandbox reach outside.
+	AllowNetwork bool
+	DryRun       bool
+	Approve      string
+	Interactive  bool
+	Confirm      func(planner.Plan) bool
 }
 
-// Verify checks an archive. Only the integrity level (L1) exists so far: a
-// full authenticated decryption and a check of every artifact against the
-// manifest. Nothing in the archive is run.
-func Verify(in VerifyInput) *reporting.Report {
+// Verify checks an archive. The integrity level (L1) is a full authenticated
+// decryption and a check of every artifact against the manifest; nothing in
+// the archive is run. The boot level also restores the archive into a
+// sandbox, starts it, checks that it is healthy and isolated, and removes it.
+func Verify(ctx context.Context, in VerifyInput) *reporting.Report {
 	start := time.Now()
 	rep := reporting.New(NewID(), "verify")
 	defer finish(rep, start)
 	rep.RequestedLevel = in.Level
-	if in.Level != reporting.LevelIntegrity {
+	switch in.Level {
+	case reporting.LevelIntegrity:
+		verifyIntegrity(in, rep)
+	case reporting.LevelBoot:
+		verifyBoot(ctx, in, rep)
+	default:
 		rep.Add(&domain.Error{Code: CodeUnsupportedLevel, Message: fmt.Sprintf(
-			"verify level %q is not available yet; use --level %s", in.Level, reporting.LevelIntegrity)})
-		return rep
+			"verify level %q is not available; use --level %s or %s", in.Level, reporting.LevelIntegrity, reporting.LevelBoot)})
 	}
+	return rep
+}
+
+func verifyIntegrity(in VerifyInput, rep *reporting.Report) {
 	x, err := extract(in.Archive, in.Identities, in.StagingParent, in.Limits)
 	if err != nil {
 		rep.Add(err)
 		rep.Checks = append(rep.Checks, reporting.CheckResult{ID: "integrity", Status: reporting.ItemFailed})
-		return rep
+		return
 	}
 	defer func() { _ = x.Remove() }()
 	rep.SnapshotID = x.Manifest.SnapshotID
@@ -45,5 +70,41 @@ func Verify(in VerifyInput) *reporting.Report {
 	}
 	rep.AchievedLevel = reporting.LevelIntegrity
 	rep.Checks = append(rep.Checks, reporting.CheckResult{ID: "integrity", Status: reporting.ItemPassed})
-	return rep
+}
+
+func verifyBoot(ctx context.Context, in VerifyInput, rep *reporting.Report) {
+	parent, err := os.MkdirTemp(in.StagingParent, "slopack-verify-")
+	if err != nil {
+		rep.Add(err)
+		return
+	}
+	defer func() {
+		if err := os.RemoveAll(parent); err != nil {
+			rep.ManualActions = append(rep.ManualActions, reporting.ManualAction{Message: fmt.Sprintf(
+				"the sandbox directory %s could not be removed: %v; remove it by hand", parent, err)})
+		}
+	}()
+	if in.AllowNetwork {
+		rep.Warn(&domain.Error{Code: CodeNetworkAllowed, Message: "--allow-network was given: the sandbox could reach outside"})
+	}
+	extracted := run(ctx, RestoreInput{
+		Archive: in.Archive, Identities: in.Identities, Target: filepath.Join(parent, "project"), Adapters: in.Adapters,
+		DryRun: in.DryRun, Approve: in.Approve, Interactive: in.Interactive, Confirm: in.Confirm,
+		StagingParent: in.StagingParent, Limits: in.Limits,
+	}, planner.Verify, rep)
+	if !extracted {
+		rep.Checks = append([]reporting.CheckResult{{ID: "integrity", Status: reporting.ItemFailed}}, rep.Checks...)
+		return
+	}
+	rep.Checks = append([]reporting.CheckResult{{ID: "integrity", Status: reporting.ItemPassed}}, rep.Checks...)
+	rep.AchievedLevel = reporting.LevelIntegrity
+	if in.DryRun || len(rep.Errors) > 0 || len(rep.Blockers) > 0 || rep.Cleanup == reporting.ItemFailed {
+		return
+	}
+	for _, c := range rep.Checks {
+		if c.Status != reporting.ItemPassed {
+			return
+		}
+	}
+	rep.AchievedLevel = reporting.LevelBoot
 }

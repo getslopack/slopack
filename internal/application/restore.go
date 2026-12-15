@@ -47,22 +47,29 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 	start := time.Now()
 	rep := reporting.New(NewID(), "restore")
 	defer finish(rep, start)
+	run(ctx, in, planner.Restore, rep)
+	return rep
+}
 
+// run restores an archive into in.Target, for a restore or for a verify
+// that starts and checks the project, and reports whether the archive
+// passed its integrity check.
+func run(ctx context.Context, in RestoreInput, op planner.Operation, rep *reporting.Report) (extracted bool) {
 	if err := checkTarget(in.Target); err != nil {
 		rep.Add(err)
-		return rep
+		return false
 	}
 	x, err := extract(in.Archive, in.Identities, in.StagingParent, in.Limits)
 	if err != nil {
 		rep.Add(err)
-		return rep
+		return false
 	}
 	defer func() { _ = x.Remove() }()
 	m := x.Manifest
 	rep.SnapshotID = m.SnapshotID
 	if err := platformCheck(m); err != nil {
 		rep.Add(err)
-		return rep
+		return true
 	}
 	for _, a := range m.ManualActions {
 		rep.ManualActions = append(rep.ManualActions, reporting.ManualAction{Resource: a.Resource, Code: a.Code, Message: a.Message})
@@ -71,12 +78,12 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 	reg, err := in.Adapters(m, in.Target)
 	if err != nil {
 		rep.Add(err)
-		return rep
+		return true
 	}
 	g, err := graphOf(m)
 	if err != nil {
 		rep.Add(err)
-		return rep
+		return true
 	}
 	if m.Project.Platform.OS == "windows" && hostOS != "windows" {
 		if err := modesDerived(g, "the snapshot was taken on Windows, so its files have derived permissions, and only those Git tracked as executable "+
@@ -84,10 +91,10 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 			rep.Add(err)
 		}
 	}
-	plan, err := planner.Build(planner.Input{Operation: planner.Restore, Graph: g, Adapters: payloadCheck{reg, m}, Start: in.Start})
+	plan, err := planner.Build(planner.Input{Operation: op, Graph: g, Adapters: payloadCheck{reg, m}, Start: in.Start && op == planner.Restore})
 	if err != nil {
 		rep.Add(err)
-		return rep
+		return true
 	}
 	addPlan(rep, plan)
 	// The archive holds them, but they are not restored.
@@ -95,42 +102,42 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 		rep.Resources = append(rep.Resources, reporting.ResourceResult{ID: e.Resource, Status: reporting.ItemNotVerified})
 	}
 	if plan.Executable() && !preflight(ctx, reg, g, resources(m), plan, rep) {
-		return rep
+		return true
 	}
 	if !plan.Executable() || in.DryRun {
-		return rep
+		return true
 	}
 	approval, err := planner.Approve(plan, in.Approve, in.Interactive)
 	if err != nil {
 		rep.Add(err)
-		return rep
+		return true
 	}
 	if approval == planner.Prompt && !in.Confirm(plan) {
 		rep.Add(&domain.Error{Code: planner.CodeApprovalRequired, Message: "the plan was not confirmed"})
-		return rep
+		return true
 	}
 
 	// The target is checked again: time passed while the archive was read.
 	if err := checkTarget(in.Target); err != nil {
 		rep.Add(err)
-		return rep
+		return true
 	}
 	if err := os.MkdirAll(in.Target, 0o755); err != nil {
 		rep.Add(err)
-		return rep
+		return true
 	}
 	lock, j, err := begin(in.Target, rep.OperationID, rep.Command)
 	if err != nil {
 		rep.Add(err)
-		return rep
+		return true
 	}
 	defer func() { _ = lock.Release() }()
 	defer func() { _ = j.Finish() }()
 
 	resources := resources(m)
 	var cleanups []planner.Step
-	// started holds the result of each start_app step that ran.
-	started := map[domain.ResourceID]reporting.ItemStatus{}
+	// ran holds the result of each start_app and check step that ran.
+	ran := map[planner.Step]reporting.ItemStatus{}
 	failed := false
 	for _, s := range plan.Steps {
 		if s.Phase == domain.PhaseCleanup {
@@ -140,14 +147,14 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 		if failed || s.Phase == domain.PhasePreflight {
 			continue
 		}
-		err := restoreStep(ctx, reg, g, x.Dir, resources, s)
+		err := restoreStep(ctx, reg, g, x.Dir, resources, s, rep)
 		if rerr := record(j, s, err, nil); err == nil {
 			err = rerr
 		}
-		if s.Phase == domain.PhaseStartApp {
-			started[s.Resource] = reporting.ItemPassed
+		if checked(s.Phase) {
+			ran[s] = reporting.ItemPassed
 			if err != nil {
-				started[s.Resource] = reporting.ItemFailed
+				ran[s] = reporting.ItemFailed
 			}
 		}
 		if err != nil {
@@ -161,8 +168,10 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 				}
 				rep.Resources = append(rep.Resources, reporting.ResourceResult{ID: s.Resource, Status: status})
 			}
-			rep.ManualActions = append(rep.ManualActions, reporting.ManualAction{Message: fmt.Sprintf(
-				"%s holds a partial restore; remove it, and anything the report says was created, before restoring again", in.Target)})
+			if op == planner.Restore {
+				rep.ManualActions = append(rep.ManualActions, reporting.ManualAction{Message: fmt.Sprintf(
+					"%s holds a partial restore; remove it, and anything the report says was created, before restoring again", in.Target)})
+			}
 			continue
 		}
 		if s.Phase == domain.PhaseImportData {
@@ -170,12 +179,16 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 		}
 	}
 	for _, s := range plan.Steps {
-		if s.Phase == domain.PhaseStartApp {
-			status, ok := started[s.Resource]
+		if checked(s.Phase) {
+			status, ok := ran[s]
 			if !ok {
 				status = reporting.ItemNotVerified
 			}
-			rep.Checks = append(rep.Checks, reporting.CheckResult{ID: "start " + string(s.Resource), Status: status})
+			name := "start "
+			if s.Phase == domain.PhaseCheck {
+				name = "check "
+			}
+			rep.Checks = append(rep.Checks, reporting.CheckResult{ID: name + string(s.Resource), Status: status})
 		}
 	}
 
@@ -186,7 +199,8 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 	// Cleanup runs even if the operation was canceled.
 	cctx := context.WithoutCancel(ctx)
 	for _, s := range cleanups {
-		err := cleanup(cctx, reg, g, s.Resource, started[s.Resource] == reporting.ItemPassed && !failed)
+		keep := op == planner.Restore && ran[planner.Step{Phase: domain.PhaseStartApp, Resource: s.Resource}] == reporting.ItemPassed && !failed
+		err := cleanup(cctx, reg, g, s.Resource, keep)
 		if rerr := record(j, s, err, nil); err == nil {
 			err = rerr
 		}
@@ -195,8 +209,11 @@ func Restore(ctx context.Context, in RestoreInput) *reporting.Report {
 			rep.Add(err)
 		}
 	}
-	return rep
+	return true
 }
+
+// checked are the phases whose results the report lists as checks.
+func checked(p domain.Phase) bool { return p == domain.PhaseStartApp || p == domain.PhaseCheck }
 
 func resources(m *manifest.Manifest) map[domain.ResourceID]manifest.Resource {
 	out := map[domain.ResourceID]manifest.Resource{}
@@ -254,7 +271,8 @@ func (p payloadCheck) ForResource(r domain.Resource) (contracts.Adapter, error) 
 	return a, nil
 }
 
-func restoreStep(ctx context.Context, reg *registry.Registry, g *domain.Graph, staging string, resources map[domain.ResourceID]manifest.Resource, s planner.Step) error {
+func restoreStep(ctx context.Context, reg *registry.Registry, g *domain.Graph, staging string, resources map[domain.ResourceID]manifest.Resource,
+	s planner.Step, rep *reporting.Report) error {
 	switch s.Phase {
 	case domain.PhaseExtract:
 		return nil
@@ -264,9 +282,12 @@ func restoreStep(ctx context.Context, reg *registry.Registry, g *domain.Graph, s
 			return err
 		}
 		mr := resources[s.Resource]
-		_, err = a.(contracts.Restorer).Restore(ctx, contracts.RestoreInput{
+		res, err := a.(contracts.Restorer).Restore(ctx, contracts.RestoreInput{
 			Resource: r, Runtime: runtimeFor(r, g, reg), DecodeMetadata: mr.AdapterMetadata.Decode,
 		}, stagedArtifacts(staging, mr))
+		for _, w := range res.Warnings {
+			rep.Warn(w)
+		}
 		return err
 	case domain.PhasePrepareRuntime:
 		_, a, err := adapterFor(reg, g, s.Resource)

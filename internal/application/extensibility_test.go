@@ -145,7 +145,7 @@ func TestRestoreWithoutTheAdapter(t *testing.T) {
 			})
 			status(t, rep, reporting.StatusPassed)
 
-			v := Verify(VerifyInput{Archive: e.output, Identities: []age.Identity{e.identity}, Level: reporting.LevelIntegrity,
+			v := Verify(context.Background(), VerifyInput{Archive: e.output, Identities: []age.Identity{e.identity}, Level: reporting.LevelIntegrity,
 				StagingParent: t.TempDir(), Limits: archive.DefaultLimits()})
 			status(t, v, reporting.StatusPassed)
 

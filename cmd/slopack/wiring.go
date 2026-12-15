@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"slices"
 
@@ -111,6 +113,20 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, saveImages bool) (*regi
 }
 
 func (w wiring) Restore(m *manifest.Manifest, target string) (*registry.Registry, error) {
+	return w.restore(m, target, nil)
+}
+
+// Verify names the sandbox's Compose project at random, so it shares
+// nothing with another project, whatever the compose file names it.
+func (w wiring) Verify(m *manifest.Manifest, target string, allowNetwork bool) (*registry.Registry, error) {
+	b := make([]byte, 6)
+	if _, err := rand.Read(b); err != nil {
+		return nil, err
+	}
+	return w.restore(m, target, &compose.Sandbox{ProjectName: "slopack-verify-" + hex.EncodeToString(b), AllowNetwork: allowNetwork})
+}
+
+func (w wiring) restore(m *manifest.Manifest, target string, sandbox *compose.Sandbox) (*registry.Registry, error) {
 	var adapters []contracts.Adapter
 	databases := map[domain.ResourceID]func(any) error{}
 	for _, r := range m.Resources {
@@ -118,7 +134,11 @@ func (w wiring) Restore(m *manifest.Manifest, target string) (*registry.Registry
 		var err error
 		switch r.AdapterID {
 		case compose.ID:
-			a, err = compose.ForRestore(target, w.runner, r.AdapterMetadata.Decode)
+			if sandbox != nil {
+				a, err = compose.ForVerify(target, w.runner, r.AdapterMetadata.Decode, *sandbox)
+			} else {
+				a, err = compose.ForRestore(target, w.runner, r.AdapterMetadata.Decode)
+			}
 		case postgresql.ID:
 			// One adapter restores every server.
 			databases[r.ID] = r.AdapterMetadata.Decode

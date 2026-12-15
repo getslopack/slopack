@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/getslopack/slopack/internal/contracts"
@@ -68,6 +69,8 @@ type Compose struct {
 	// prepared is set once PrepareRuntime has found the project name unused,
 	// so the project Cleanup stops is the restored one.
 	prepared bool
+	// sandbox is set for a project run by verify and then removed.
+	sandbox *Sandbox
 }
 
 func New(opt Options) (*Compose, error) {
@@ -122,7 +125,7 @@ func invalid(format string, args ...any) error {
 func (c *Compose) Descriptor() contracts.AdapterDescriptor {
 	caps, err := domain.NewCapabilities([]domain.Phase{
 		domain.PhaseDiscover, domain.PhasePreflight, domain.PhaseQuiesce, domain.PhaseCapture, domain.PhaseResume,
-		domain.PhasePrepareRuntime, domain.PhaseImportData, domain.PhaseStartApp, domain.PhaseCleanup,
+		domain.PhasePrepareRuntime, domain.PhaseImportData, domain.PhaseStartApp, domain.PhaseCheck, domain.PhaseCleanup,
 	}, nil)
 	if err != nil {
 		panic(err)
@@ -419,13 +422,19 @@ func (c *Compose) Restore(ctx context.Context, in contracts.RestoreInput, artifa
 		return contracts.RestoreResult{}, invalid("the compose configuration is missing: %v", err)
 	}
 	_ = r.Close()
-	return contracts.RestoreResult{}, c.restoreImages(ctx, meta.Images, artifacts)
+	loaded, err := c.restoreImages(ctx, meta.Images, artifacts)
+	return contracts.RestoreResult{Warnings: loaded}, err
 }
 
 // PrepareRuntime refuses a project name that Docker already knows: the
 // restored project must not share containers, volumes, or networks with
 // another one, such as the project the snapshot was taken from.
 func (c *Compose) PrepareRuntime(ctx context.Context) error {
+	if c.sandbox != nil {
+		if err := c.isolate(ctx); err != nil {
+			return err
+		}
+	}
 	var cfg bytes.Buffer
 	if err := c.run(ctx, platform.Command{Stdout: &cfg}, "config", "--format", "json"); err != nil {
 		return err
@@ -460,13 +469,29 @@ func (c *Compose) PrepareRuntime(ctx context.Context) error {
 }
 
 // Cleanup stops the services started for the restore, keeping their data,
-// unless the application was started. Without a successful PrepareRuntime
+// unless the application was started. A sandbox is removed with its
+// containers, networks, and volumes. Without a successful PrepareRuntime
 // the name may belong to another project, so it does nothing.
 func (c *Compose) Cleanup(ctx context.Context, in contracts.CleanupInput) error {
-	if !c.prepared || in.KeepRunning {
+	if !c.prepared {
+		return ctx.Err()
+	}
+	if c.sandbox != nil {
+		return c.run(ctx, platform.Command{}, "down", "--volumes", "--remove-orphans", "--timeout", "10")
+	}
+	if in.KeepRunning {
 		return ctx.Err()
 	}
 	return c.StopServices(ctx)
+}
+
+// Verify checks, in a sandbox, that the running project is isolated. A
+// restored project has nothing to check.
+func (c *Compose) Verify(ctx context.Context, _ contracts.VerifyInput) (contracts.CheckResult, error) {
+	if c.sandbox == nil {
+		return contracts.CheckResult{}, ctx.Err()
+	}
+	return contracts.CheckResult{}, c.checkIsolation(ctx)
 }
 
 func (c *Compose) Exec(ctx context.Context, cmd contracts.ServiceCommand) error {
@@ -491,7 +516,11 @@ func (c *Compose) StartServices(ctx context.Context, services ...string) error {
 	if err := checkServices(services...); err != nil {
 		return err
 	}
-	args := append([]string{"up", "--detach", "--wait", "--no-build", "--pull", "never"}, services...)
+	args := []string{"up", "--detach", "--wait", "--no-build", "--pull", "never"}
+	if c.sandbox != nil {
+		args = append(args, "--wait-timeout", strconv.Itoa(sandboxWait))
+	}
+	args = append(args, services...)
 	return c.run(ctx, platform.Command{}, args...)
 }
 

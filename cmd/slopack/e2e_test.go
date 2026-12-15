@@ -36,10 +36,11 @@ const (
 type result struct {
 	exit   int
 	report struct {
-		Status     string `json:"status"`
-		PlanID     string `json:"plan_id"`
-		SnapshotID string `json:"snapshot_id"`
-		Blockers   []struct {
+		Status        string `json:"status"`
+		PlanID        string `json:"plan_id"`
+		SnapshotID    string `json:"snapshot_id"`
+		AchievedLevel string `json:"achieved_level"`
+		Blockers      []struct {
 			Code string `json:"code"`
 		} `json:"blockers"`
 		Resources []struct {
@@ -309,6 +310,35 @@ func TestEndToEnd(t *testing.T) {
 	}
 	if running := dockerCompose(t, started2, "", "ps", "--status", "running", "--services"); running != "app\ndb" && running != "db\napp" {
 		t.Errorf("running after restore --start: %q", running)
+	}
+
+	// verify --level boot starts the archive in a sandbox, where app is
+	// healthy only if it reads the restored rows, and removes it all.
+	sandboxed := func() []string {
+		var out []string
+		for _, ls := range [][]string{
+			{"container", "ls", "--all", "--format", "{{.Names}}"},
+			{"network", "ls", "--format", "{{.Name}}"},
+			{"volume", "ls", "--format", "{{.Name}}"},
+		} {
+			for _, n := range strings.Fields(dockerOutput(t, ls...)) {
+				if strings.HasPrefix(n, "slopack-verify-") {
+					out = append(out, ls[0]+" "+n)
+				}
+			}
+		}
+		return out
+	}
+	dry = slopack(t, "verify", archivePath, "--identity", identity, "--level", "boot", "--dry-run")
+	if dry.report.PlanID == "" {
+		t.Fatalf("verify --level boot --dry-run: %s", dry.raw)
+	}
+	b := slopack(t, "verify", archivePath, "--identity", identity, "--level", "boot", "--approve", dry.report.PlanID)
+	if b.exit != reporting.ExitOK || b.report.AchievedLevel != string(reporting.LevelBoot) {
+		t.Fatalf("verify --level boot exit %d: %s", b.exit, b.raw)
+	}
+	if left := sandboxed(); len(left) > 0 {
+		t.Errorf("verify left %v", left)
 	}
 
 	// A target named like the source would share its Compose project.

@@ -18,6 +18,7 @@ import (
 
 const (
 	CodeImageConflict domain.Code = "compose.image_conflict"
+	CodeImageLoaded   domain.Code = "compose.image_loaded"
 	CodeImageDiffers  domain.Code = "compose.image_differs"
 	CodeImageMissing  domain.Code = "compose.image_missing"
 	CodeImagePlatform domain.Code = "compose.image_platform"
@@ -297,33 +298,37 @@ func (c *Compose) CheckRestore(ctx context.Context, in contracts.RestoreInput) (
 
 // restoreImages loads the saved images that are not here yet, and gives each
 // service's image the name the restored project looks it up by. It never
-// replaces a name that stands for another image.
-func (c *Compose) restoreImages(ctx context.Context, images []Image, artifacts contracts.ArtifactReader) error {
+// replaces a name that stands for another image. Each image it loads is
+// reported, since it stays in Docker.
+func (c *Compose) restoreImages(ctx context.Context, images []Image, artifacts contracts.ArtifactReader) ([]error, error) {
 	if len(images) == 0 {
-		return nil
+		return nil, nil
 	}
 	project, _, err := c.serviceImages(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	have, err := c.present(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	var loaded []error
 	for _, img := range images {
 		if img.ID == "" {
 			continue
 		}
 		if !have[img.ID] && img.Artifact != "" {
 			if err := c.load(ctx, img, artifacts); err != nil {
-				return err
+				return loaded, err
 			}
 			if have, err = c.present(ctx); err != nil {
-				return err
+				return loaded, err
 			}
 			if !have[img.ID] {
-				return invalid("docker load did not give the image of service %q its ID %s", img.Service, img.ID)
+				return loaded, invalid("docker load did not give the image of service %q its ID %s", img.Service, img.ID)
 			}
+			loaded = append(loaded, &domain.Error{Code: CodeImageLoaded, Resource: resourceID, Message: fmt.Sprintf(
+				"loaded the image of service %q, %s, from the archive; it stays in Docker", img.Service, img.ID)})
 		}
 		if !have[img.ID] {
 			continue
@@ -335,18 +340,18 @@ func (c *Compose) restoreImages(ctx context.Context, images []Image, artifacts c
 		id, err := c.lookup(ctx, name)
 		switch {
 		case err != nil:
-			return err
+			return loaded, err
 		case id == "":
 			if err := c.docker(ctx, nil, nil, "image", "tag", img.ID, name); err != nil {
-				return err
+				return loaded, err
 			}
 		case id != img.ID && img.Artifact != "":
-			return &domain.Error{Code: CodeImageConflict, Resource: resourceID, Message: fmt.Sprintf(
+			return loaded, &domain.Error{Code: CodeImageConflict, Resource: resourceID, Message: fmt.Sprintf(
 				"%s here is another image than the archive holds for service %q; "+
 					"remove or rename it with docker image rm or docker image tag, then restore again", name, img.Service)}
 		}
 	}
-	return nil
+	return loaded, nil
 }
 
 func (c *Compose) load(ctx context.Context, img Image, artifacts contracts.ArtifactReader) error {

@@ -91,7 +91,11 @@ type RestoreInput struct {
 	DecodeMetadata func(v any) error
 }
 
-type RestoreResult struct{}
+type RestoreResult struct {
+	// Warnings say what the restore changed beyond the target, or could not
+	// restore as it was. Each is a *domain.Error.
+	Warnings []error
+}
 
 // RestoreChecker covers the preflight phase of a restore. Before the target
 // is written, it returns issues: *domain.Error values whose codes say
