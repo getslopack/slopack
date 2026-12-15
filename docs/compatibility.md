@@ -174,7 +174,17 @@ In the spike, a database with one million rows dumped to 26 MB in 1.0 s and rest
 
 **Capture check.** `pg_restore --list` reads only the table of contents, and a dump cut to its first megabyte still passed it with exit code 0. After a dump, slopack therefore reads the whole dump with `pg_restore -f /dev/null`. This caught both a truncated dump (`end of file`) and one flipped byte (`incorrect data check`).
 
-**Restore.** Each database is created from `template0` with its original owner, then restored with `--exit-on-error --single-transaction`, so a failure leaves nothing behind. Without the roles, restore stops at the first `OWNER TO` with `role "app_owner" does not exist`.
+**Restore.** Each database is created from `template0` with its original owner, encoding, and locale, then restored with `--exit-on-error --single-transaction`, so a failure leaves nothing behind. Without the roles, restore stops at the first `OWNER TO` with `role "app_owner" does not exist`, so the roles are created first. A database that already exists, such as the one the official image creates from `POSTGRES_DB`, is restored into only if it is empty and has the same settings.
+
+### Servers and databases
+
+One `db.postgresql` resource stands for one server, a Compose service. It captures every database of the server, each as its own dump, except `template0`, `template1`, and `postgres`; a database listed in `exclude` is left out with a warning. The system database `postgres` holding tables is reported with `postgresql.database_skipped`, because it is not captured. Several PostgreSQL services each need a resource of their own.
+
+Each database is dumped on its own, so the snapshot is consistent within each database, not across them.
+
+### Data directory
+
+The dump is the copy of the data, so the data directory is never copied as files. A named volume of a declared PostgreSQL service is skipped by `runtime.compose`. A bind mount inside the project that holds the data directory, `/var/lib/postgresql/data`, `/var/lib/postgresql` for PostgreSQL 18 images, or the service's `PGDATA`, is left out of the source with the warning `compose.database_bind_mount`. Otherwise the restored server would start on the copied files, and the restore would find its databases not empty.
 
 ### Authentication
 
@@ -182,19 +192,22 @@ The official image trusts local socket connections inside the container, so `pg_
 
 ### Roles
 
-Roles are captured from the catalog, not by replaying `pg_dumpall --globals-only`: name, attributes (`LOGIN`, `CREATEDB`, `CREATEROLE`, `REPLICATION`, `BYPASSRLS`, connection limit), whether a password is set, and memberships. Superuser roles other than the bootstrap superuser block the snapshot.
+Roles are captured from the catalog, not by replaying `pg_dumpall --globals-only`: name, attributes (`LOGIN`, `CREATEDB`, `CREATEROLE`, `REPLICATION`, `BYPASSRLS`, `INHERIT`, connection limit), whether a password is set, and memberships with their `ADMIN`, `INHERIT`, and `SET` options. The bootstrap superuser, `POSTGRES_USER`, is not captured: every server has one. Another superuser, or a role whose name needs quoting, blocks the snapshot with `postgresql.unsupported_role`.
 
-Password hashes are never stored. On restore, slopack creates the roles, then sets each password from the project secrets. psql reads it with `\getenv`, so it stays out of process arguments. Which secret holds which role's password cannot be guessed: the `postgres` superuser uses `POSTGRES_PASSWORD`, and other roles need an explicit mapping in the adapter config. A login role with a password but no mapping is a missing prerequisite.
+Password hashes are never stored. Which secret holds which role's password cannot be guessed, so `passwords` in the resource's config maps a role to a variable of the service's environment, which the snapshot checks is set. A role with a password but no mapping is restored without one, with the warning `postgresql.password_not_captured`.
 
-The password still reaches the server as plain text in `ALTER ROLE … PASSWORD`, and if that statement fails, the server may log it. The implementation should compute the SCRAM-SHA-256 verifier in slopack and send only the verifier.
+On restore, before it changes anything, slopack reads each mapped variable in the restored service with `printenv`, so the password never appears in process arguments. It computes the SCRAM-SHA-256 verifier itself and sends only that in `ALTER ROLE … PASSWORD`, so the password does not reach the server or its log. A variable that is not set blocks the restore with `postgresql.password_missing`. PostgreSQL normalizes passwords with SASLprep before hashing them, which slopack does not implement, so only passwords of printable ASCII are supported. A role that exists on the server already is left as it is.
 
 ### Versions, locale, and collation
 
-`pg_restore` checks neither direction: a 17 dump restored into 18, and a 19 dump restored into 17. slopack enforces the rules itself and blocks before restore if any of these differ between snapshot and target:
+`pg_restore` checks neither direction: a 17 dump restored into 18, and a 19 dump restored into 17. slopack enforces the rules itself. The server exists only once the restored project starts it, so the checks run then, before slopack changes anything on it, and block the restore with `postgresql.incompatible`, which lists every difference:
 
 - the PostgreSQL major version;
-- the database encoding, locale provider, `LC_COLLATE`, and `LC_CTYPE`;
-- the C library family and version of the image.
+- the encoding, locale provider, `LC_COLLATE`, `LC_CTYPE`, and ICU or builtin locale of a database that already exists; a new database is created with the settings of the snapshot;
+- the C library family and version of the image, for databases with the `libc` provider and a locale other than `C`, `POSIX`, or `C.UTF-8`, which sort the same everywhere;
+- the owners and granted roles, which must be in the snapshot or on the server.
+
+The ICU version is not compared yet.
 
 The C library is in the list because the collation name is not enough. `postgres:17-alpine` (musl) and `postgres:17` (Debian, glibc 2.41) both report provider `libc` and collation `en_US.utf8`, but they sort differently:
 

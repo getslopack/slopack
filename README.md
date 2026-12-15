@@ -14,7 +14,7 @@ For a Docker Compose project:
 
 - your files, with the Git history, staged changes and all;
 - secret files, such as `.env`;
-- one PostgreSQL database, as a proper dump;
+- PostgreSQL: every database of each server, with its roles, as proper dumps;
 - named Docker volumes;
 - `inspect` to see what a snapshot would take before taking it, `verify` to check an archive, and `restore` into a fresh directory.
 

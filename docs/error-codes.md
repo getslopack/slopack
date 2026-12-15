@@ -139,6 +139,7 @@ These come from discovery and adapters, not from the user: the configuration rej
 | Code | Severity | Exit | Meaning |
 |---|---|---|---|
 | `compose.ambiguous_files` | blocker | 3 | The project has more than one default compose file. Name the files in `.slopack.yaml`. |
+| `compose.database_bind_mount` | warning | 0 | A declared PostgreSQL service keeps its data directory in a bind mount inside the project, such as `./pgdata`. The database resource captures the data with a dump, so the source leaves the directory out; a restore starts with an empty one. |
 | `compose.database_volume` | warning | 0 | A named volume is mounted by a PostgreSQL service that `.slopack.yaml` declares no resource for. The volume is copied with the others, but live: the database files in it may be inconsistent. Declare the database to capture it with a dump. |
 | `compose.image_conflict` | blocker | 3 | A restore of a snapshot taken with `--with-images` would name an image it loads, but the name already stands for another image here. slopack never replaces a name; remove or rename the other image, then restore again. |
 | `compose.image_differs` | warning | 0 | A service's image name stands for another image here than the one the service ran at the snapshot, for example after a newer pull of the same tag. The restore uses the one here. |
@@ -181,9 +182,15 @@ These come from discovery and adapters, not from the user: the configuration rej
 
 | Code | Severity | Exit | Meaning |
 |---|---|---|---|
-| `postgresql.invalid_argument` | error | 2 | A service, database, or user name is not valid, the dump is missing, or the archive's metadata holds an invalid encoding or locale. |
+| `postgresql.invalid_argument` | error | 2 | A service, database, role, or variable name in the config is not valid, or needs quoting, which is not supported yet; `exclude` or `passwords` names a database or role the server does not have; a password has characters other than printable ASCII; a dump is missing; or the archive's metadata is invalid. |
 | `postgresql.dump_unreadable` | error | 1 | `pg_restore` could not read the dump while it was being captured. The snapshot was not written. |
 | `postgresql.target_not_empty` | blocker | 3 | The target database already holds tables. Restore never merges data into an existing database. |
+| `postgresql.incompatible` | blocker | 3 | The server a restore starts cannot take the snapshot as it is: another PostgreSQL major version; another C library for databases that sort with it; a missing extension; an existing database with other settings; or an owner or role that is neither in the snapshot nor on the server. The message lists every difference. Nothing has been changed on the server. Run the image of the snapshot. |
+| `postgresql.unsupported_role` | blocker | 3 | The server has a superuser other than its bootstrap superuser, or a role whose name needs quoting. Neither is supported yet. |
+| `postgresql.password_missing` | blocker | 3 | `passwords` maps a role to a variable that the database service does not set, at the snapshot or at the restore. Set it in the service's environment. |
+| `postgresql.password_not_captured` | warning | 4 | A role has a password, and `passwords` maps it to no variable. The role is restored without a password: set it after restoring, or map it. |
+| `postgresql.database_excluded` | warning | 0 | A database is left out of the snapshot because `exclude` lists it. |
+| `postgresql.database_skipped` | warning | 4 | The system database `postgres` holds tables. slopack does not capture system databases; move the tables into a database of their own. |
 
 ### Docker volumes
 

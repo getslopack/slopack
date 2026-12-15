@@ -8,8 +8,13 @@ All notable changes to slopack are listed here. Versions follow [Semantic Versio
 
 - `snapshot --with-images` puts the image of every service into the archive with `docker save`, and a restore loads and names them without a registry. Every snapshot now records the services' images, and a restore checks them before it writes anything: a missing image or one for another platform blocks it, even in a dry run.
 
+- A PostgreSQL resource captures every database of its server, not one: with `exclude` to leave some out, their extensions, and the roles with their attributes and memberships. Passwords are never stored: `passwords` names the variable of the service that holds each one, and a restore sets it as a SCRAM verifier. Several PostgreSQL services can be declared.
+- Before a restore changes a PostgreSQL server, it checks that the server can take the snapshot as it is: the same major version, the same C library for databases that sort with it, the extensions, and the settings of databases that already exist. A difference blocks the restore with `postgresql.incompatible`.
+- A data directory of a declared PostgreSQL service in a bind mount inside the project, such as `./pgdata`, is left out of the source, since the dump captures it.
+
 ### Changed
 
+- `db.postgresql` is at `payload_version` 2, and `config.database` is now optional: it names the database slopack connects to. Archives of 0.1.0-alpha.1 still restore.
 - Archives are now `format_version` 2: the manifest records what the snapshot could not keep, RESTORE.md lists it, and a restore reports it again as manual actions, so its result is `partial`. 0.1.0-alpha.1 cannot read these archives and says which format it needs; archives from 0.1.0-alpha.1 still restore.
 - `source.git` keeps every stash entry, not only the latest, and the warning `git.stash_truncated` is gone.
 - `runtime.compose` is at `payload_version` 2; archives of 0.1.0-alpha.1 still restore.

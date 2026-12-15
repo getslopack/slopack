@@ -49,29 +49,33 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, saveImages bool) (*regi
 	}
 	var declared []domain.Resource
 	var databases []string
+	servers := map[domain.ResourceID]postgresql.Options{}
 	for i, r := range cfg.Resources {
 		declared = append(declared, domain.Resource{ID: r.ID, Kind: r.Kind, AdapterID: r.Adapter, Required: *r.Required})
 		if r.Adapter != postgresql.ID {
 			// Not built in: the planner reports it.
 			continue
 		}
-		if slices.ContainsFunc(adapters, func(a contracts.Adapter) bool { return a.Descriptor().ID == postgresql.ID }) {
-			return nil, nil, configError("resources[%d]: only one %s resource is supported so far", i, postgresql.ID)
-		}
 		var opt struct {
-			Service  string `yaml:"service"`
-			Database string `yaml:"database"`
-			User     string `yaml:"user"`
+			Service   string            `yaml:"service"`
+			Database  string            `yaml:"database"`
+			User      string            `yaml:"user"`
+			Exclude   []string          `yaml:"exclude"`
+			Passwords map[string]string `yaml:"passwords"`
 		}
 		if err := r.Config.Decode(&opt); err != nil {
 			return nil, nil, configError("resources[%d].config: %v", i, err)
 		}
-		p, err := postgresql.New(postgresql.Options{Service: opt.Service, Database: opt.Database, User: opt.User})
+		servers[r.ID] = postgresql.Options{Service: opt.Service, Database: opt.Database, User: opt.User,
+			Exclude: opt.Exclude, Passwords: opt.Passwords}
+		databases = append(databases, opt.Service)
+	}
+	if len(servers) > 0 {
+		p, err := postgresql.New(servers)
 		if err != nil {
 			return nil, nil, err
 		}
 		adapters = append(adapters, p)
-		databases = append(databases, opt.Service)
 	}
 	c, err := compose.New(compose.Options{ProjectDir: dir, Files: runtimeOpt.Files, Runner: w.runner, Databases: databases, SaveImages: saveImages})
 	if err != nil {
@@ -94,7 +98,7 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, saveImages bool) (*regi
 	repo := git.New(git.Options{ProjectDir: dir, Runner: w.runner})
 	source, err := filesystem.New(filesystem.Options{
 		ProjectDir: dir, Exclude: cfg.Source.Exclude, Include: cfg.Source.Include, Required: composeFiles,
-		Skip: append([]string{application.StateDir}, secretPaths...), Executable: repo.Executables,
+		Skip: append([]string{application.StateDir}, secretPaths...), Executable: repo.Executables, Captured: c.DataMounts,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -108,6 +112,7 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, saveImages bool) (*regi
 
 func (w wiring) Restore(m *manifest.Manifest, target string) (*registry.Registry, error) {
 	var adapters []contracts.Adapter
+	databases := map[domain.ResourceID]func(any) error{}
 	for _, r := range m.Resources {
 		var a contracts.Adapter
 		var err error
@@ -115,7 +120,9 @@ func (w wiring) Restore(m *manifest.Manifest, target string) (*registry.Registry
 		case compose.ID:
 			a, err = compose.ForRestore(target, w.runner, r.AdapterMetadata.Decode)
 		case postgresql.ID:
-			a, err = postgresql.ForRestore(r.AdapterMetadata.Decode)
+			// One adapter restores every server.
+			databases[r.ID] = r.AdapterMetadata.Decode
+			continue
 		case filesystem.ID:
 			a, err = filesystem.New(filesystem.Options{ProjectDir: target})
 		case files.ID:
@@ -136,6 +143,13 @@ func (w wiring) Restore(m *manifest.Manifest, target string) (*registry.Registry
 			return nil, err
 		}
 		adapters = append(adapters, a)
+	}
+	if len(databases) > 0 {
+		p, err := postgresql.ForRestore(databases)
+		if err != nil {
+			return nil, err
+		}
+		adapters = append(adapters, p)
 	}
 	return register(adapters)
 }

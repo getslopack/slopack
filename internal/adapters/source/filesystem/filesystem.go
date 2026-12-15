@@ -61,6 +61,9 @@ type Options struct {
 	// forward slashes, recorded as executable on Windows, which keeps no
 	// such bit.
 	Executable func(context.Context) ([]string, error)
+	// Captured, if set, lists paths like Skip that are known only when the
+	// snapshot runs, such as the data directory of a database in a bind mount.
+	Captured func(context.Context) ([]string, error)
 }
 
 type Filesystem struct {
@@ -173,7 +176,20 @@ func (f *Filesystem) Capture(ctx context.Context, _ contracts.CaptureInput, out 
 	if err := ctx.Err(); err != nil {
 		return contracts.CaptureResult{}, err
 	}
-	paths, byDefault, err := f.paths()
+	g := *f
+	if f.opt.Captured != nil {
+		captured, err := f.opt.Captured(ctx)
+		if err != nil {
+			return contracts.CaptureResult{}, err
+		}
+		for _, p := range captured {
+			if !platform.LocalPath(p) {
+				return contracts.CaptureResult{}, invalid("path %q must be a clean path inside the project", p)
+			}
+		}
+		g.opt.Skip = slices.Concat(f.opt.Skip, captured)
+	}
+	paths, byDefault, err := g.paths()
 	if err != nil {
 		return contracts.CaptureResult{}, err
 	}

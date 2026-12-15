@@ -262,6 +262,34 @@ func TestSkipIsExact(t *testing.T) {
 	}
 }
 
+func TestCaptured(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "pgdata/PG_VERSION", "17")
+	write(t, dir, "app.py", "")
+	store := memory{}
+	captured := []string{"pgdata"}
+	f, err := New(Options{ProjectDir: dir, Captured: func(context.Context) ([]string, error) { return captured, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Capture(context.Background(), contracts.CaptureInput{}, store); err != nil {
+		t.Fatal(err)
+	}
+	dst := t.TempDir()
+	if _, err := adapter(t, dst).Restore(context.Background(), contracts.RestoreInput{}, store); err != nil {
+		t.Fatal(err)
+	}
+	if got := listing(t, dst); !slices.Equal(got, []string{"app.py"}) {
+		t.Errorf("restored %q", got)
+	}
+	captured = []string{"../x"}
+	_, err = f.Capture(context.Background(), contracts.CaptureInput{}, memory{})
+	var de *domain.Error
+	if !errors.As(err, &de) || de.Code != CodeInvalidArgument {
+		t.Errorf("error = %v", err)
+	}
+}
+
 func TestCaptureRefusesSymlinks(t *testing.T) {
 	dir := project(t)
 	if err := os.Symlink("/etc", filepath.Join(dir, "src", "etc")); err != nil {

@@ -253,8 +253,8 @@ func TestUndeclaredDatabase(t *testing.T) {
 	if err != nil || len(cfg.Resources) != 1 || cfg.Resources[0].ID != "database:gis" || cfg.Resources[0].Adapter != "db.postgresql" {
 		t.Fatalf("fragment %q: %+v, %v", de.ConfigFragment, cfg, err)
 	}
-	var opt struct{ Service, Database, User string }
-	if err := cfg.Resources[0].Config.Decode(&opt); err != nil || opt != (struct{ Service, Database, User string }{"gis", "DATABASE", "USER"}) {
+	var opt struct{ Service, User string }
+	if err := cfg.Resources[0].Config.Decode(&opt); err != nil || opt != (struct{ Service, User string }{"gis", "USER"}) {
 		t.Errorf("config %+v, %v", opt, err)
 	}
 }
@@ -292,6 +292,32 @@ func TestVolumes(t *testing.T) {
 	}
 	if _, _, err := c.Volume(context.Background(), "missing"); err == nil {
 		t.Error("found a volume the configuration does not have")
+	}
+}
+
+// TestDataMounts checks that a bind mount in the project holding the data
+// directory of a declared database is left to the database resource.
+func TestDataMounts(t *testing.T) {
+	dir := project(t, "compose.yaml")
+	c, rec := newCompose(t, Options{ProjectDir: dir, Databases: []string{"db", "custom"}})
+	bind := func(src, target string) string {
+		return `{"type":"bind","source":"` + filepath.ToSlash(filepath.Join(dir, src)) + `","target":"` + target + `"}`
+	}
+	rec.config = `{"name":"p","services":{` +
+		`"db":{"image":"postgres:17","volumes":[` + bind("pgdata", "/var/lib/postgresql/data") + `,` + bind("init", "/docker-entrypoint-initdb.d") + `]},` +
+		`"custom":{"image":"postgres:18","environment":{"PGDATA":"/srv/pg/18/data"},"volumes":[` + bind("data/pg", "/srv/pg") + `]},` +
+		`"web":{"image":"nginx","volumes":[` + bind("site", "/var/lib/postgresql/data") + `]}}}`
+	got, err := c.DataMounts(context.Background())
+	if err != nil || !slices.Equal(got, []string{"pgdata", "data/pg"}) {
+		t.Errorf("data mounts = %q, %v", got, err)
+	}
+	res, err := c.Discover(context.Background(), contracts.DiscoveryInput{ProjectDir: dir})
+	if err != nil || len(res.Warnings) != 2 {
+		t.Fatalf("%+v, %v", res, err)
+	}
+	var de *domain.Error
+	if !errors.As(res.Warnings[0], &de) || de.Code != CodeDataBindMount || !strings.Contains(de.Message, `"db"`) {
+		t.Errorf("warning %v", res.Warnings[0])
 	}
 }
 
