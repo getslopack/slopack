@@ -29,6 +29,8 @@ They see only the age header: the file is encrypted with post-quantum recipients
 
 Not covered: someone who has the identity file or the passphrase. Losing either one makes the archive unrecoverable.
 
+Given no key, `snapshot` encrypts to the user's key, `~/.config/slopack/key.agekey` (or `$XDG_CONFIG_HOME/slopack`), and creates it if it is missing, readable only by the user, and with the `key.created` warning that says where it is. The key is not encrypted on disk: anyone who can read the user's files can open the user's archives. An archive kept on the same machine as that key is lost with it, which is why the warning asks for a copy elsewhere.
+
 ### Someone who crafts a malicious archive
 
 This means someone who can make the user open an archive, including one encrypted to the user's own public key, which is public.

@@ -92,6 +92,7 @@ var codes = map[domain.Code]codeInfo{
 	// Codes of packages that import reporting are literals; their tests
 	// check that they are documented.
 	"input.usage":                  {SeverityError, ExitInput},
+	"key.created":                  {SeverityWarning, ExitOK},
 	"input.unreadable":             {SeverityError, ExitInput},
 	"restore.target_not_empty":     {SeverityBlocker, ExitBlocked},
 	"verify.unsupported_level":     {SeverityBlocker, ExitBlocked},

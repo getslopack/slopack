@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
+	"github.com/getslopack/slopack/internal/domain"
 	"github.com/getslopack/slopack/internal/policy"
 )
 
@@ -51,6 +53,12 @@ func (r *Report) WriteJSON(w io.Writer, red *policy.Redactor) error {
 func (r *Report) WriteText(w io.Writer, red *policy.Redactor) error {
 	out := r.redacted(red)
 	var b strings.Builder
+	// A command line that is not valid is not about the project.
+	if out.Command == "inspect" && !slices.ContainsFunc(out.Errors, func(i Issue) bool { return i.Code == "input.usage" }) {
+		out.writeInspect(&b)
+		_, err := io.WriteString(w, b.String())
+		return err
+	}
 	fmt.Fprintf(&b, "%s: %s\n", out.Command, strings.ToUpper(string(out.Status)))
 	if out.Project != "" {
 		fmt.Fprintf(&b, "Project: %s\n", out.Project)
@@ -130,9 +138,109 @@ func (r *Report) WriteText(w io.Writer, red *policy.Redactor) error {
 		fmt.Fprintf(&b, "Manual action%s: %s\n", resource(a.Resource), a.Message)
 		fragment(&b, a.ConfigFragment)
 	}
+	if out.Archive != "" {
+		fmt.Fprintf(&b, "Archive: %s\n", out.Archive)
+	}
+	if out.KeyFile != "" {
+		fmt.Fprintf(&b, "Key: %s\nPublic key: %s\n", out.KeyFile, out.Recipient)
+	}
 	fmt.Fprintf(&b, "Cleanup: %s\n", out.Cleanup)
+	if out.Next != "" {
+		fmt.Fprintf(&b, "Next: %s\n", out.Next)
+	}
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+// kinds name what each kind of resource keeps, for writeInspect.
+var kinds = map[domain.Kind]string{
+	domain.KindSource:   "project files",
+	domain.KindSecrets:  "secret files",
+	domain.KindDatabase: "database",
+	domain.KindRuntime:  "application",
+	domain.KindStorage:  "volume",
+	domain.KindExternal: "external service",
+}
+
+// writeInspect answers whether the project can be packed, what the archive
+// would hold, and what to do next.
+func (r *Report) writeInspect(b *strings.Builder) {
+	project := r.Project
+	if project == "" {
+		project = "The project"
+	}
+	switch r.Status {
+	case StatusPassed:
+		fmt.Fprintf(b, "%s can be packed.\n", project)
+	case StatusPartial:
+		fmt.Fprintf(b, "%s can be packed, but not all of it.\n", project)
+	default:
+		fmt.Fprintf(b, "%s cannot be packed yet.\n", project)
+	}
+	describe := func(res ResourceResult) string {
+		what := kinds[res.Kind]
+		if what == "" {
+			what = string(res.Kind)
+		}
+		if res.Summary != "" {
+			what += ": " + res.Summary
+		}
+		return what + " (" + string(res.ID) + ")"
+	}
+	var kept, left []string
+	for _, res := range r.Resources {
+		if res.Status == ItemPlanned {
+			kept = append(kept, describe(res))
+		} else {
+			left = append(left, describe(res)+", "+string(res.Status))
+		}
+	}
+	list := func(title string, items []string) {
+		if len(items) == 0 {
+			return
+		}
+		fmt.Fprintf(b, "\n%s\n", title)
+		for _, it := range items {
+			fmt.Fprintf(b, "  - %s\n", it)
+		}
+	}
+	list("The archive will hold, encrypted:", kept)
+	list("Left out:", left)
+	issues := func(title string, groups ...[]Issue) {
+		var all []Issue
+		for _, g := range groups {
+			all = append(all, g...)
+		}
+		if len(all) == 0 {
+			return
+		}
+		fmt.Fprintf(b, "\n%s\n", title)
+		for _, is := range all {
+			if is.Code != "" {
+				fmt.Fprintf(b, "  - %s (%s)\n", is.Message, is.Code)
+			} else {
+				fmt.Fprintf(b, "  - %s\n", is.Message)
+			}
+			if is.ConfigFragment != "" {
+				b.WriteString("    Add to .slopack.yaml:\n")
+				for line := range strings.Lines(is.ConfigFragment) {
+					b.WriteString("      " + strings.TrimSuffix(line, "\n") + "\n")
+				}
+			}
+		}
+	}
+	issues("Fix first:", r.Errors, r.Blockers)
+	var manual []Issue
+	for _, a := range r.ManualActions {
+		manual = append(manual, Issue{Code: a.Code, Message: a.Message, ConfigFragment: a.ConfigFragment})
+	}
+	issues("Not in the archive until you do it:", manual)
+	issues("Worth fixing, though a snapshot works without:", r.Warnings)
+	if r.Next != "" {
+		fmt.Fprintf(b, "\nNext: %s\n", r.Next)
+	} else if r.Status != StatusPassed {
+		b.WriteString("\nThen run slopack inspect again.\n")
+	}
 }
 
 func fragment(b *strings.Builder, yaml string) {

@@ -56,30 +56,42 @@ gh attestation verify slopack_0.1.0-alpha.2_linux_amd64.tar.gz --repo getslopack
 
 </details>
 
-You will also need Docker with Compose v2 for a Compose project, or mise to restore one without Docker (and Docker to verify it, unless `--on-host`), and [age](https://github.com/FiloSottile/age) v1.3 or newer to make keys. The first time slopack copies a volume, Docker pulls its small helper image; see [docs/compatibility.md](docs/compatibility.md#docker-volumes).
+You will also need Docker with Compose v2 for a Compose project, or mise to restore one without Docker (and Docker to verify it, unless `--on-host`). slopack makes its own key, so you need no key tools. The first time slopack copies a volume, Docker pulls its small helper image; see [docs/compatibility.md](docs/compatibility.md#docker-volumes).
 
 ## A quick tour
 
-**1. Make a key.** Archives are encrypted to post-quantum age keys. Keep the key outside the project, and do not lose it: without it, nobody can open the archive, including you.
+**1. Look before you leap.** In the project's directory, `inspect` tells you whether the project can be packed, what the archive would hold, and what it would leave out, with the `.slopack.yaml` lines that fix a problem. It changes nothing, needs no key, and does not even need Docker running:
+
+```bash
+slopack inspect
+```
+
+**2. Pack it.** With the project's services running:
+
+```bash
+slopack snapshot
+```
+
+The archive goes beside the project, named after it and the time, such as `../app-20261216-120000.slopack`; `--output` puts it elsewhere. It is encrypted to your post-quantum [age](https://age-encryption.org) key, which the first snapshot creates in `~/.config/slopack/key.agekey`. **Keep a copy of that key somewhere safe**, such as a password manager: without it, nobody can open your archives, including you. On another machine, put it in the same place, or pass it with `--identity`. `slopack key` shows where it is, and its public key, which others pass to `--recipient` to make archives for you.
+
+<details>
+<summary>Other keys, or a passphrase</summary>
+
+To encrypt to someone else, or to a key you keep yourself, pass their public key with `--recipient age1pq1...` or a file of them with `--recipients-file`, and open the archive with `--identity` and the private key. [age](https://github.com/FiloSottile/age) v1.3 or newer makes such keys:
 
 ```bash
 age-keygen -pq -o ~/keys/app.agekey
 age-keygen -y ~/keys/app.agekey > ~/keys/app.recipients
 ```
 
-Or use a passphrase instead of a key: pass `--passphrase` in place of `--recipients-file` and `--identity`, and slopack asks for it on the terminal. It never reads a passphrase from arguments, the environment, or a pipe, so scripts and agents use key files.
+Or pass `--passphrase` to `snapshot`, `verify`, `restore`, and `extract`, and slopack asks for a passphrase on the terminal. It never reads one from arguments, the environment, or a pipe, so scripts and agents use keys.
 
-**2. Look before you leap.** `inspect` shows what a snapshot would take and what it would leave out, and suggests the `.slopack.yaml` lines that fix a problem. It changes nothing, and does not even need Docker running:
+</details>
 
-```bash
-slopack inspect --project-dir .
-```
-
-**3. Pack it.** With the project's services running:
+**3. Check it.** `verify` checks that the archive is whole and decrypts:
 
 ```bash
-slopack snapshot --project-dir . --output ../app.slopack --recipients-file ~/keys/app.recipients
-slopack verify ../app.slopack --identity ~/keys/app.agekey
+slopack verify ../app-20261216-120000.slopack
 ```
 
 Add `--offline` to put the project's Docker images into the archive too, so the restore needs no registry: handy for images you built yourself. The archive gets as big as the images. Without it, the manifest pins each image by its registry digest, and a restore names the exact image to pull. `--with-images` is the old name of `--offline` and works until 1.0.
@@ -87,8 +99,8 @@ Add `--offline` to put the project's Docker images into the archive too, so the 
 To prove the archive boots, not just decrypts, verify it at the `boot` level. Like a restore, it shows its plan first:
 
 ```bash
-slopack verify ../app.slopack --identity ~/keys/app.agekey --level boot --dry-run
-slopack verify ../app.slopack --identity ~/keys/app.agekey --level boot --approve <plan_id>
+slopack verify ../app-20261216-120000.slopack --level boot --dry-run
+slopack verify ../app-20261216-120000.slopack --level boot --approve <plan_id>
 ```
 
 It restores the archive into a temporary directory as a separate Compose project, loads the data, starts the services, and waits until they are healthy. The sandbox publishes no ports, so it runs next to the original project, and its networks have no way out unless you add `--allow-network`. Then it removes everything it created: containers, networks, volumes, and the directory. Images loaded from an archive taken with `--offline` stay in Docker. A project the sandbox cannot contain, such as one with privileged services, the Docker socket, or bind mounts outside the project, is refused before anything starts. A project without Docker is verified in a Docker container too, which reaches the network only to install; `--on-host` runs it on your machine instead, unisolated.
@@ -98,8 +110,8 @@ To prove the application works, not just starts, list checks under `checks` in `
 Anyone who has your public age key can make an archive for you, so sign yours to show who made them. `--sign` uses the SSH key Git signs commits with, or pass `--sign-key ~/.ssh/id_ed25519.pub`; the private key stays in ssh-agent or on its hardware key. The receiver lists trusted keys in `~/.config/slopack/allowed_signers`, in Git's format, or trusts a GitHub user's keys:
 
 ```bash
-slopack snapshot --project-dir . --output ../app.slopack --recipients-file ~/keys/app.recipients --sign
-slopack verify ../app.slopack --identity ~/keys/app.agekey --signer github:alice --require-signature
+slopack snapshot --output ../app.slopack --sign
+slopack verify ../app.slopack --signer github:alice --require-signature
 ```
 
 `verify` and `restore` report who signed the archive. A signature that does not match always stops them; `--require-signature` also refuses unsigned archives and unknown signers. `--detached-signature` also writes `app.slopack.sig`, which anyone can check without decrypting.
@@ -107,15 +119,14 @@ slopack verify ../app.slopack --identity ~/keys/app.agekey --signer github:alice
 A check in the sandbox proves the archive ran once; an attestation keeps that proof. `verify --level boot --attest` (or `application`) signs a statement of what was checked, when, and with which result, and appends it to `app.slopack.att` beside the archive. `verify` lists the attestations an archive has collected, and who signed them. To check and attest an archive right after taking it, pass `--verify`; it runs the sandbox without asking, since it holds what you just captured:
 
 ```bash
-slopack snapshot --project-dir . --output ../app.slopack --recipients-file ~/keys/app.recipients --sign --verify boot --identity ~/keys/app.agekey
+slopack snapshot --output ../app.slopack --sign --verify boot
 ```
 
-**4. Unpack it somewhere else.** Restore always goes into a new or empty directory, so it never overwrites anything. Try a dry run first to see the plan:
+**4. Unpack it somewhere else.** Restore always goes into a new or empty directory, so it never overwrites anything: by default `./app` for `app-20261216-120000.slopack`, or the one `--target` names. It shows its plan and asks before it changes anything; `--dry-run` only shows the plan:
 
 ```bash
-slopack restore ../app.slopack --target ../app-restored --identity ~/keys/app.agekey --dry-run
-slopack restore ../app.slopack --target ../app-restored --identity ~/keys/app.agekey
-cd ../app-restored && docker compose up --detach
+slopack restore app-20261216-120000.slopack
+cd app && docker compose up --detach
 ```
 
 Or add `--start`, and the restore brings the whole project up once the data is in, waits until its services are healthy, and leaves it running.
@@ -123,7 +134,7 @@ Or add `--start`, and the restore brings the whole project up once the data is i
 To read an archive without restoring it, `extract` checks it as `verify` does, then writes only the files that say what the project is for, or those you name with `--path`. It never writes secrets or data, and runs nothing:
 
 ```bash
-slopack extract ../app.slopack --target ../app-notes --identity ~/keys/app.agekey
+slopack extract ../app.slopack --target ../app-notes
 ```
 
 ## Good to know

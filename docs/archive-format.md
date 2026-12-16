@@ -21,7 +21,7 @@ Not accepted:
 - **Classic X25519 recipients** (`age1…` without `pq`). age marks them deprecated and refuses to mix them with post-quantum recipients, so allowing them would mean a file is only as strong as its weakest recipient.
 - **SSH recipients** (`ssh-ed25519`, `ssh-rsa`). They are classic, so they cannot be mixed with post-quantum recipients. The `ssh-ed25519` stanza stores 4 bytes of the key's SHA-256 fingerprint in the clear, so anyone holding the archive can match it against published keys such as `https://github.com/<user>.keys`. Keys in ssh-agent cannot be used, and an encrypted SSH key needs an interactive passphrase anyway.
 
-age itself recommends that new systems support only native post-quantum keys. Users generate a key with `age-keygen`, which creates a post-quantum key by default. A post-quantum public key is about 1,960 characters, so recipients are best passed in a recipients file rather than as a command-line value.
+age itself recommends that new systems support only native post-quantum keys. `snapshot` creates the user's own post-quantum key when given none, and `age-keygen` creates other keys, post-quantum by default. A post-quantum public key is about 1,960 characters, so recipients are best passed in a recipients file rather than as a command-line value.
 
 Passphrase archives use scrypt with work factor 2^18 (about one second on a modern machine). Readers accept no higher factor, so a crafted archive cannot demand more work. The passphrase is read only from a terminal without echo.
 

@@ -202,21 +202,30 @@ func TestInspectText(t *testing.T) {
 	}
 	r.ManualActions = []ManualAction{{Resource: "runtime:main", Code: "compose.undeclared_database", Message: "declare db",
 		ConfigFragment: "resources:\n  - id: database:db\n"}}
+	r.Warnings = []Issue{{Code: "recipe.no_lockfile", Message: "no lock file"}}
+	r.Next = "slopack snapshot"
 	r.Finalize()
 
 	var buf bytes.Buffer
 	if err := r.WriteText(&buf, &policy.Redactor{}); err != nil {
 		t.Fatal(err)
 	}
-	want := `inspect: PARTIAL
-Project: app
-Resource runtime:main (runtime, runtime.compose): planned; 1 service: web
-Resource source:files (source, source.filesystem): planned
-Manual action (runtime:main): declare db
-  Add to .slopack.yaml:
-    resources:
-      - id: database:db
-Cleanup: not_applicable
+	want := `app can be packed, but not all of it.
+
+The archive will hold, encrypted:
+  - application: 1 service: web (runtime:main)
+  - project files (source:files)
+
+Not in the archive until you do it:
+  - declare db (compose.undeclared_database)
+    Add to .slopack.yaml:
+      resources:
+        - id: database:db
+
+Worth fixing, though a snapshot works without:
+  - no lock file (recipe.no_lockfile)
+
+Next: slopack snapshot
 `
 	if buf.String() != want {
 		t.Errorf("text =\n%s\nwant\n%s", buf.String(), want)

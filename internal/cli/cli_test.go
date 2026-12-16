@@ -103,7 +103,6 @@ func TestUsageErrors(t *testing.T) {
 	for _, args := range [][]string{
 		{"frobnicate"},
 		{"snapshot", "--output", filepath.Join(dir, "app.tar")},
-		{"snapshot", "--output", filepath.Join(dir, "app.slopack")},
 		{"snapshot", "--output", filepath.Join(dir, "app.slopack"), "--recipient", "age1notpq"},
 		{"snapshot", "--output", filepath.Join(dir, "app.slopack"), "--no-such-flag"},
 		{"snapshot", "--output", filepath.Join(dir, "app.slopack"), "--dry-run", "--with-images=maybe"},
@@ -148,11 +147,12 @@ func TestFlagsAfterArguments(t *testing.T) {
 func TestInspect(t *testing.T) {
 	dir := t.TempDir()
 	r := cli(t, "", false, "inspect", "--project-dir", dir)
-	if r.exit != reporting.ExitOK || !strings.Contains(r.out, "inspect: PASSED\nProject: "+filepath.Base(dir)+"\n") ||
-		!strings.Contains(r.out, "Resource database:main (database, db.fake): planned") {
+	if r.exit != reporting.ExitOK || !strings.HasPrefix(r.out, filepath.Base(dir)+" can be packed.\n") ||
+		!strings.Contains(r.out, "  - database (database:main)\n") || !strings.HasSuffix(r.out, "Next: slopack snapshot --project-dir "+dir+"\n") {
 		t.Errorf("exit %d, %s", r.exit, r.out)
 	}
-	if r := cli(t, "", false, "inspect", "--project-dir", dir, "--json"); r.exit != reporting.ExitOK || r.report.PlanID != "" {
+	if r := cli(t, "", false, "inspect", "--project-dir", dir, "--json"); r.exit != reporting.ExitOK || r.report.PlanID != "" ||
+		!strings.Contains(r.out, `"next": "slopack snapshot --project-dir `) {
 		t.Errorf("json: exit %d, %s", r.exit, r.out)
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
@@ -248,6 +248,123 @@ func TestSnapshotThenRestore(t *testing.T) {
 	if r := cli(t, "", false, "extract", archive, "--target", filepath.Join(t.TempDir(), "x"), "--identity", k.identity, "--json"); r.exit != 0 ||
 		len(r.report.Warnings) != 1 || r.report.Warnings[0].Code != "extract.not_found" {
 		t.Fatalf("extract: exit %d, %s", r.exit, r.out)
+	}
+}
+
+// TestUserKey takes a project from snapshot to restore with no key and no
+// paths: snapshot creates the user's key once and writes the archive beside
+// the project, and verify and restore find both.
+func TestUserKey(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "my app")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(parent)
+	if r := cli(t, "", false, "verify", "x.slopack", "--json"); r.code() != string(CodeUsage) {
+		t.Errorf("verify without a key: %s", r.out)
+	}
+
+	if r := cli(t, "", false, "inspect", "--project-dir", "my app"); !strings.HasSuffix(r.out, "Next: slopack snapshot --project-dir '"+dir+"'\n") {
+		t.Errorf("inspect of a relative directory: %s", r.out)
+	}
+
+	r := cli(t, "", false, "snapshot", "--project-dir", dir, "--json")
+	if r.exit != reporting.ExitOK || len(r.report.Warnings) != 1 || r.report.Warnings[0].Code != string(CodeKeyCreated) {
+		t.Fatalf("snapshot: exit %d, %s", r.exit, r.out)
+	}
+	key, err := DefaultKeyPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Windows keeps no Unix permissions.
+	if info, err := os.Stat(key); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("key: %v, %v", info, err)
+	}
+	archives, _ := filepath.Glob(filepath.Join(parent, "my-app-*.slopack"))
+	if len(archives) != 1 || !strings.Contains(r.out, `"next": "slopack verify my-app-`) {
+		t.Fatalf("archives %q, %s", archives, r.out)
+	}
+	if r := cli(t, "", false, "snapshot", "--project-dir", dir, "--output", filepath.Join(parent, "again.slopack"), "--json"); r.exit != reporting.ExitOK || len(r.report.Warnings) != 0 {
+		t.Errorf("second snapshot: exit %d, %s", r.exit, r.out)
+	}
+
+	if r := cli(t, "", false, "verify", archives[0]); r.exit != reporting.ExitOK {
+		t.Errorf("verify: exit %d, %s", r.exit, r.out)
+	}
+	dry := cli(t, "", false, "restore", archives[0], "--dry-run", "--json")
+	if dry.exit != reporting.ExitOK {
+		t.Fatalf("restore --dry-run: exit %d, %s", dry.exit, dry.out)
+	}
+	if r := cli(t, "", false, "restore", archives[0], "--approve", dry.report.PlanID, "--json"); r.exit != reporting.ExitOK {
+		t.Fatalf("restore: exit %d, %s", r.exit, r.out)
+	}
+	if _, err := os.Stat(filepath.Join(parent, "my-app")); err != nil {
+		t.Errorf("restore without --target: %v", err)
+	}
+}
+
+func TestKey(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	var shown [2]struct {
+		Warnings []struct {
+			Code string `json:"code"`
+		} `json:"warnings"`
+		KeyFile   string `json:"key_file"`
+		Recipient string `json:"recipient"`
+	}
+	for i := range shown {
+		r := cli(t, "", false, "key", "--json")
+		if r.exit != reporting.ExitOK {
+			t.Fatalf("key: exit %d, %s", r.exit, r.out)
+		}
+		if err := json.Unmarshal([]byte(r.out), &shown[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path, _ := DefaultKeyPath()
+	if len(shown[0].Warnings) != 1 || shown[0].Warnings[0].Code != string(CodeKeyCreated) || len(shown[1].Warnings) != 0 {
+		t.Errorf("warnings %+v, %+v", shown[0].Warnings, shown[1].Warnings)
+	}
+	if shown[0].KeyFile != path || shown[1].Recipient != shown[0].Recipient {
+		t.Errorf("key %+v, then %+v", shown[0], shown[1])
+	}
+	if _, err := age.ParseHybridRecipient(shown[0].Recipient); err != nil {
+		t.Errorf("public key: %v", err)
+	}
+	if r := cli(t, "", false, "key", "extra", "--json"); r.code() != string(CodeUsage) {
+		t.Errorf("key with an argument: %s", r.out)
+	}
+}
+
+func TestDefaultTarget(t *testing.T) {
+	for archive, want := range map[string]string{
+		"../app-20261216-120000.slopack": "app",
+		"/x/app.slopack":                 "app",
+		"backup-2026.slopack":            "backup-2026",
+		".slopack":                       "restored",
+	} {
+		if got := defaultTarget(archive); got != want {
+			t.Errorf("defaultTarget(%q) = %q, want %q", archive, got, want)
+		}
+	}
+}
+
+func TestShellQuote(t *testing.T) {
+	windows := `'C:\app\a.slopack'`
+	if runtime.GOOS == "windows" {
+		windows = `C:\app\a.slopack`
+	}
+	for s, want := range map[string]string{
+		"../app-20261216-120000.slopack": "../app-20261216-120000.slopack",
+		"my app.slopack":                 "'my app.slopack'",
+		"it's.slopack":                   `'it'\''s.slopack'`,
+		`C:\app\a.slopack`:               windows,
+	} {
+		if got := shellQuote(s); got != want {
+			t.Errorf("shellQuote(%q) = %s, want %s", s, got, want)
+		}
 	}
 }
 

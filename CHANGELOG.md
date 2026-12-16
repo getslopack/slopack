@@ -4,6 +4,16 @@ All notable changes to slopack are listed here. Versions follow [Semantic Versio
 
 ## Unreleased
 
+### Changed
+
+- A project goes from `inspect` to `restore` with no flags. `snapshot` without a key encrypts to the user's key, `~/.config/slopack/key.agekey`, and creates it on the first snapshot with the `key.created` warning; `verify`, `restore`, and `extract` decrypt with it without `--identity`. Without `--output`, the archive goes beside the project, named after it and the time; without `--target`, `restore` writes into a directory named after the archive.
+- `inspect` answers in its text output whether the project can be packed, what the archive would hold, and what is left to fix. Its JSON is unchanged.
+
+### Added
+
+- `slopack key` shows where the user's key is, and its public key to pass to `--recipient`, creating the key if it is missing.
+- Reports name the archive a snapshot wrote in `archive`, and the command to run next in `next`, with the project's absolute path.
+
 ## 0.1.0-alpha.2
 
 ### Added

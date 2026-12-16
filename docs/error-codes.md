@@ -40,6 +40,7 @@ Each code has a default exit code. A blocker always exits with 3. A warning alon
 | Code | Severity | Exit | Meaning |
 |---|---|---|---|
 | `input.usage` | error | 2 | The command line is not valid: an unknown command or flag, a missing argument, or an identity file that is not an age identity file. |
+| `key.created` | warning | 0 | `snapshot` was given no key, or `key` was run, and created yours in `~/.config/slopack/key.agekey` (or `$XDG_CONFIG_HOME/slopack`). The archive opens only with it: keep a copy somewhere safe, and pass it with `--identity` on another machine. |
 | `input.unreadable` | error | 2 | A file named on the command line, such as the archive, an identity file, or a recipients file, cannot be read. |
 
 ### Configuration

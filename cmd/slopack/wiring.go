@@ -93,6 +93,9 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 			sqlites[r.ID] = opt.Path
 		}
 		declared = append(declared, domain.Resource{ID: r.ID, Kind: r.Kind, AdapterID: r.Adapter, Required: *r.Required})
+		if r.Adapter == sqlite.ID {
+			declared[len(declared)-1].Summary = "SQLite, " + sqlites[r.ID]
+		}
 		if r.Adapter != postgresql.ID {
 			// Not built in: the planner reports it.
 			continue
@@ -107,6 +110,7 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 		if err := r.Config.Decode(&opt); err != nil {
 			return nil, nil, configError("resources[%d].config: %v", i, err)
 		}
+		declared[len(declared)-1].Summary = "PostgreSQL, service " + opt.Service
 		servers[r.ID] = postgresql.Options{Service: opt.Service, Database: opt.Database, User: opt.User,
 			Exclude: opt.Exclude, Passwords: opt.Passwords}
 		databases = append(databases, opt.Service)

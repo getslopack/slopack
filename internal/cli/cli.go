@@ -10,8 +10,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
+	"time"
+	"unicode"
 
 	"filippo.io/age"
 
@@ -65,13 +69,17 @@ type IO struct {
 
 const usage = `usage:
   slopack inspect [--project-dir DIR] [--json]
-  slopack snapshot --output FILE.slopack ((--recipient R | --recipients-file FILE)... | --passphrase) [--project-dir DIR] [--consistency live|quiesced] [--offline] [--require-portable] [--sign] [--sign-key FILE] [--detached-signature] [--verify integrity|boot|application [--identity FILE]] [--dry-run] [--json]
+  slopack snapshot [--output FILE.slopack] [(--recipient R | --recipients-file FILE)... | --passphrase] [--project-dir DIR] [--consistency live|quiesced] [--offline] [--require-portable] [--sign] [--sign-key FILE] [--detached-signature] [--verify integrity|boot|application [--identity FILE]] [--dry-run] [--json]
   slopack archive ...    same as snapshot
-  slopack restore ARCHIVE --target DIR (--identity FILE | --passphrase) [--start] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
-  slopack verify ARCHIVE (--identity FILE | --passphrase) [--level integrity|boot|application] [--allow-network] [--on-host] [--attest [--sign-key FILE]] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
-  slopack extract ARCHIVE --target DIR (--identity FILE | --passphrase) [--path PATH]... [SIGNERS] [--json]
+  slopack restore ARCHIVE [--target DIR] [--identity FILE | --passphrase] [--start] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
+  slopack verify ARCHIVE [--identity FILE | --passphrase] [--level integrity|boot|application] [--allow-network] [--on-host] [--attest [--sign-key FILE]] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
+  slopack key [--json]
+  slopack extract ARCHIVE --target DIR [--identity FILE | --passphrase] [--path PATH]... [SIGNERS] [--json]
 
 SIGNERS: [--allowed-signers FILE] [--signer github:USER]... [--require-signature]
+
+Without a key, snapshot encrypts to yours, which it creates in ~/.config/slopack/key.agekey,
+and verify, restore, and extract decrypt with it. key shows where it is, and its public key.
 `
 
 // Run runs one command and returns its exit code.
@@ -100,6 +108,8 @@ func Run(ctx context.Context, args []string, io IO, w Wiring, version string) in
 		rep, json, err = verify(ctx, args[1:], io, w, version)
 	case "extract":
 		rep, json, err = extract(ctx, args[1:], io, w)
+	case "key":
+		rep, json, err = key(args[1:])
 	case "version", "--version":
 		_, _ = fmt.Fprintln(io.Stdout, "slopack", version)
 		return reporting.ExitOK
@@ -182,9 +192,7 @@ func snapshot(ctx context.Context, args []string, io IO, w Wiring, version strin
 		return nil, *json, err
 	case len(positional) > 0:
 		return nil, *json, usageError("snapshot takes no arguments, got %q", positional)
-	case *output == "":
-		return nil, *json, usageError("--output is required")
-	case filepath.Ext(*output) != ".slopack":
+	case *output != "" && filepath.Ext(*output) != ".slopack":
 		return nil, *json, usageError("--output must end in .slopack, so that the archive is never captured into itself")
 	case *consistency != manifest.ConsistencyLive && *consistency != manifest.ConsistencyQuiesced:
 		return nil, *json, usageError("--consistency must be %s or %s", manifest.ConsistencyLive, manifest.ConsistencyQuiesced)
@@ -225,14 +233,21 @@ func snapshot(ctx context.Context, args []string, io IO, w Wiring, version strin
 			}
 			ids = []age.Identity{id}
 		}
-	case len(rs) == 0 && !*passphrase && !*dryRun:
-		return nil, *json, usageError("pass --recipient, --recipients-file, or --passphrase")
+	}
+	userKey := len(rs) == 0 && !*passphrase
+	var keyCreated *domain.Error
+	if userKey && !*dryRun {
+		r, created, err := userRecipient()
+		if err != nil {
+			return nil, *json, err
+		}
+		rs, keyCreated = []age.Recipient{r}, created
 	}
 	if *verifyLevel != "" && !*dryRun && ids == nil {
-		if *identity == "" {
+		if *identity == "" && !userKey {
 			return nil, *json, usageError("--verify needs --identity, to decrypt the archive it checks")
 		}
-		if ids, err = readIdentities(*identity); err != nil {
+		if ids, err = identities(io, *identity, false); err != nil {
 			return nil, *json, err
 		}
 	}
@@ -240,6 +255,9 @@ func snapshot(ctx context.Context, args []string, io IO, w Wiring, version strin
 	p, err := load(*dir, w, SnapshotMode{Offline: *offline || *withImages, Quiesce: *consistency == manifest.ConsistencyQuiesced})
 	if err != nil {
 		return nil, *json, err
+	}
+	if *output == "" {
+		*output = defaultOutput(p, time.Now())
 	}
 	signFunc, cleanup, err := signer(ctx, platform.Exec{Redactor: io.Redactor}, p.dir, (*sign || *detached) && !*dryRun, *signKey)
 	defer cleanup()
@@ -252,6 +270,19 @@ func snapshot(ctx context.Context, args []string, io IO, w Wiring, version strin
 		Quiesce: *consistency == manifest.ConsistencyQuiesced, Sign: signFunc, DetachedSignature: *detached,
 	})
 	p.completeFragments(rep)
+	if keyCreated != nil {
+		rep.Add(keyCreated)
+	}
+	if !*dryRun && len(rep.Errors) == 0 && len(rep.Blockers) == 0 {
+		rep.Archive = short(*output)
+		switch {
+		case *verifyLevel != "":
+		case userKey:
+			rep.Next = "slopack verify " + shellQuote(rep.Archive) + " --level boot"
+		case *passphrase:
+			rep.Next = "slopack verify " + shellQuote(rep.Archive) + " --passphrase --level boot"
+		}
+	}
 	if ids != nil && len(rep.Errors) == 0 && len(rep.Blockers) == 0 {
 		trusted, err := (&trustFlags{allowedSigners: new(string), require: new(bool)}).policy(ctx)
 		if err != nil {
@@ -290,7 +321,72 @@ func inspect(ctx context.Context, args []string, w Wiring) (*reporting.Report, b
 		ProjectDir: p.dir, ProjectName: p.name, Adapters: p.adapters, Declared: p.declared, Platforms: p.platforms,
 	})
 	p.completeFragments(rep)
+	if rep.Project == "" {
+		rep.Project = p.name
+	}
+	if len(rep.Errors) == 0 && len(rep.Blockers) == 0 {
+		rep.Next = "slopack snapshot"
+		if *dir != "." {
+			rep.Next += " --project-dir " + shellQuote(p.dir)
+		}
+	}
 	return rep, *json, nil
+}
+
+// defaultOutput is the archive of a snapshot given no --output: beside the
+// project, so the next snapshot does not capture it, named after the
+// project and the time.
+func defaultOutput(p project, now time.Time) string {
+	name := strings.Map(func(r rune) rune {
+		if plain(r) {
+			return r
+		}
+		return '-'
+	}, p.name)
+	return filepath.Join(filepath.Dir(p.dir), name+"-"+now.Format("20060102-150405")+".slopack")
+}
+
+// archiveTime is the time defaultOutput adds to the name of an archive.
+var archiveTime = regexp.MustCompile(`-\d{8}-\d{6}$`)
+
+// defaultTarget is where restore writes an archive given no --target: a
+// directory in the current one named after the archive, without the time
+// defaultOutput adds, such as ./app for app-20261216-120000.slopack.
+func defaultTarget(archive string) string {
+	name := archiveTime.ReplaceAllString(strings.TrimSuffix(filepath.Base(archive), ".slopack"), "")
+	if name == "" || name == "." || name == ".." {
+		name = "restored"
+	}
+	return name
+}
+
+// short is path relative to the current directory, if that is shorter.
+func short(path string) string {
+	wd, err := os.Getwd()
+	if err != nil {
+		return path
+	}
+	if rel, err := filepath.Rel(wd, path); err == nil && len(rel) < len(path) {
+		return rel
+	}
+	return path
+}
+
+// shellQuote quotes s for a shell if it needs it.
+func shellQuote(s string) string {
+	// A backslash separates a Windows path, and escapes in a POSIX shell.
+	safe := func(r rune) bool {
+		return plain(r) || r == '/' || r == '~' || r == ':' || r == '\\' && runtime.GOOS == "windows"
+	}
+	if s != "" && !strings.ContainsFunc(s, func(r rune) bool { return !safe(r) }) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// plain reports whether r needs no quoting in a shell or a file name.
+func plain(r rune) bool {
+	return r == '-' || r == '_' || r == '.' || unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
 // project is a project directory with its config applied.
@@ -376,7 +472,7 @@ func restore(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Re
 	case len(positional) != 1:
 		return nil, *json, usageError("restore takes one archive")
 	case *target == "":
-		return nil, *json, usageError("--target is required")
+		*target = defaultTarget(positional[0])
 	}
 	ids, err := identities(io, *identity, *passphrase)
 	if err != nil {
@@ -506,6 +602,8 @@ func identities(io IO, path string, passphrase bool) ([]age.Identity, error) {
 	switch {
 	case passphrase && path != "":
 		return nil, usageError("pass --identity or --passphrase, not both")
+	case !passphrase && path == "":
+		return userIdentities()
 	case !passphrase:
 		return readIdentities(path)
 	}
