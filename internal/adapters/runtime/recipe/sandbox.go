@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path"
@@ -282,6 +283,14 @@ func (a *Adapter) removeSandbox(ctx context.Context) error {
 			errs = append(errs, err)
 		}
 	}
+	// Tools leave directories that cannot be written in the home, such as
+	// virtualenv in its cache, which would keep the restore from being removed.
+	_ = filepath.WalkDir(filepath.Join(a.rs.opt.State, sandboxHome), func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			_ = os.Chmod(p, 0o700)
+		}
+		return nil
+	})
 	a.rs.sandbox = sandboxState{}
 	if len(errs) > 0 {
 		return fmt.Errorf("remove the sandbox %s: %v", sb.Name, errs)

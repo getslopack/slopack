@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -170,9 +171,18 @@ func TestSandbox(t *testing.T) {
 		t.Error("http check passed with 204, want 200")
 	}
 
+	// virtualenv leaves directories that cannot be written in its cache.
+	cache := filepath.Join(target, ".slopack", sandboxHome, ".cache", "virtualenv")
+	write(t, cache, map[string]string{"pip/__init__.py": ""})
+	if err := os.Chmod(filepath.Join(cache, "pip"), 0o500); err != nil {
+		t.Fatal(err)
+	}
 	d.ran = nil
 	if err := a.Cleanup(context.Background(), contracts.CleanupInput{Resource: in.Resource}); err != nil {
 		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(target, ".slopack")); err != nil {
+		t.Errorf("the sandbox's home cannot be removed: %v", err)
 	}
 	want := []string{"rm --force --volumes slopack-verify-1", "network rm slopack-verify-1", "network rm slopack-verify-1-out"}
 	if !slices.Equal(d.ran, want) {
