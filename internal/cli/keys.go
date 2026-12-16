@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 	"io/fs"
 	"os"
@@ -9,7 +10,9 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/getslopack/slopack/internal/application"
 	"github.com/getslopack/slopack/internal/domain"
+	"github.com/getslopack/slopack/internal/reporting"
 )
 
 // CodeKeyCreated warns that snapshot created the user's key, without which
@@ -34,7 +37,7 @@ func DefaultKeyPath() (string, error) {
 
 // userRecipient returns the recipient of the user's key, and the warning
 // that it was created, if it was missing.
-func userRecipient() (age.Recipient, *domain.Error, error) {
+func userRecipient() (*age.HybridRecipient, *domain.Error, error) {
 	path, err := DefaultKeyPath()
 	if err != nil {
 		return nil, nil, err
@@ -44,7 +47,7 @@ func userRecipient() (age.Recipient, *domain.Error, error) {
 	if _, err = os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 		ids, err = createKey(path)
 		created = &domain.Error{Code: CodeKeyCreated, Message: fmt.Sprintf(
-			"created your key in %s; the archive opens only with it, so keep a copy somewhere safe, "+
+			"created your key in %s; archives made for it open only with it, so keep a copy somewhere safe, "+
 				"such as a password manager, and pass it with --identity on another machine", path)}
 	} else if err == nil {
 		ids, err = readIdentities(path)
@@ -56,6 +59,34 @@ func userRecipient() (age.Recipient, *domain.Error, error) {
 		return id.Recipient(), created, nil
 	}
 	return nil, nil, usageError("%s is not a post-quantum age key; pass --recipient", path)
+}
+
+// key shows where the user's key is and its public key, which others pass
+// to --recipient, creating the key if it is missing.
+func key(args []string) (*reporting.Report, bool, error) {
+	fs := flag.NewFlagSet("key", flag.ContinueOnError)
+	json := fs.Bool("json", false, "")
+	positional, err := parse(fs, args)
+	switch {
+	case err != nil:
+		return nil, *json, err
+	case len(positional) > 0:
+		return nil, *json, usageError("key takes no arguments, got %q", positional)
+	}
+	r, created, err := userRecipient()
+	if err != nil {
+		return nil, *json, err
+	}
+	path, err := DefaultKeyPath()
+	if err != nil {
+		return nil, *json, err
+	}
+	rep := reporting.New(application.NewID(), "key")
+	if created != nil {
+		rep.Add(created)
+	}
+	rep.KeyFile, rep.Recipient = path, r.String()
+	return rep, *json, nil
 }
 
 // userIdentities reads the user's key, for an archive opened without

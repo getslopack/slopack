@@ -266,6 +266,10 @@ func TestUserKey(t *testing.T) {
 		t.Errorf("verify without a key: %s", r.out)
 	}
 
+	if r := cli(t, "", false, "inspect", "--project-dir", "my app"); !strings.HasSuffix(r.out, "Next: slopack snapshot --project-dir '"+dir+"'\n") {
+		t.Errorf("inspect of a relative directory: %s", r.out)
+	}
+
 	r := cli(t, "", false, "snapshot", "--project-dir", dir, "--json")
 	if r.exit != reporting.ExitOK || len(r.report.Warnings) != 1 || r.report.Warnings[0].Code != string(CodeKeyCreated) {
 		t.Fatalf("snapshot: exit %d, %s", r.exit, r.out)
@@ -297,6 +301,39 @@ func TestUserKey(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(parent, "my-app")); err != nil {
 		t.Errorf("restore without --target: %v", err)
+	}
+}
+
+func TestKey(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	var shown [2]struct {
+		Warnings []struct {
+			Code string `json:"code"`
+		} `json:"warnings"`
+		KeyFile   string `json:"key_file"`
+		Recipient string `json:"recipient"`
+	}
+	for i := range shown {
+		r := cli(t, "", false, "key", "--json")
+		if r.exit != reporting.ExitOK {
+			t.Fatalf("key: exit %d, %s", r.exit, r.out)
+		}
+		if err := json.Unmarshal([]byte(r.out), &shown[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path, _ := DefaultKeyPath()
+	if len(shown[0].Warnings) != 1 || shown[0].Warnings[0].Code != string(CodeKeyCreated) || len(shown[1].Warnings) != 0 {
+		t.Errorf("warnings %+v, %+v", shown[0].Warnings, shown[1].Warnings)
+	}
+	if shown[0].KeyFile != path || shown[1].Recipient != shown[0].Recipient {
+		t.Errorf("key %+v, then %+v", shown[0], shown[1])
+	}
+	if _, err := age.ParseHybridRecipient(shown[0].Recipient); err != nil {
+		t.Errorf("public key: %v", err)
+	}
+	if r := cli(t, "", false, "key", "extra", "--json"); r.code() != string(CodeUsage) {
+		t.Errorf("key with an argument: %s", r.out)
 	}
 }
 

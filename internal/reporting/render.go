@@ -141,6 +141,9 @@ func (r *Report) WriteText(w io.Writer, red *policy.Redactor) error {
 	if out.Archive != "" {
 		fmt.Fprintf(&b, "Archive: %s\n", out.Archive)
 	}
+	if out.KeyFile != "" {
+		fmt.Fprintf(&b, "Key: %s\nPublic key: %s\n", out.KeyFile, out.Recipient)
+	}
 	fmt.Fprintf(&b, "Cleanup: %s\n", out.Cleanup)
 	if out.Next != "" {
 		fmt.Fprintf(&b, "Next: %s\n", out.Next)

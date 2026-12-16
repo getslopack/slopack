@@ -72,12 +72,13 @@ const usage = `usage:
   slopack archive ...    same as snapshot
   slopack restore ARCHIVE [--target DIR] [--identity FILE | --passphrase] [--start] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
   slopack verify ARCHIVE [--identity FILE | --passphrase] [--level integrity|boot|application] [--allow-network] [--on-host] [--attest [--sign-key FILE]] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
+  slopack key [--json]
   slopack extract ARCHIVE --target DIR [--identity FILE | --passphrase] [--path PATH]... [SIGNERS] [--json]
 
 SIGNERS: [--allowed-signers FILE] [--signer github:USER]... [--require-signature]
 
 Without a key, snapshot encrypts to yours, which it creates in ~/.config/slopack/key.agekey,
-and verify, restore, and extract decrypt with it.
+and verify, restore, and extract decrypt with it. key shows where it is, and its public key.
 `
 
 // Run runs one command and returns its exit code.
@@ -106,6 +107,8 @@ func Run(ctx context.Context, args []string, io IO, w Wiring, version string) in
 		rep, json, err = verify(ctx, args[1:], io, w, version)
 	case "extract":
 		rep, json, err = extract(ctx, args[1:], io, w)
+	case "key":
+		rep, json, err = key(args[1:])
 	case "version", "--version":
 		_, _ = fmt.Fprintln(io.Stdout, "slopack", version)
 		return reporting.ExitOK
@@ -323,7 +326,7 @@ func inspect(ctx context.Context, args []string, w Wiring) (*reporting.Report, b
 	if len(rep.Errors) == 0 && len(rep.Blockers) == 0 {
 		rep.Next = "slopack snapshot"
 		if *dir != "." {
-			rep.Next += " --project-dir " + shellQuote(*dir)
+			rep.Next += " --project-dir " + shellQuote(p.dir)
 		}
 	}
 	return rep, *json, nil

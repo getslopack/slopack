@@ -11,7 +11,8 @@ All notable changes to slopack are listed here. Versions follow [Semantic Versio
 
 ### Added
 
-- Reports name the archive a snapshot wrote in `archive`, and the command to run next in `next`.
+- `slopack key` shows where the user's key is, and its public key to pass to `--recipient`, creating the key if it is missing.
+- Reports name the archive a snapshot wrote in `archive`, and the command to run next in `next`, with the project's absolute path.
 
 ## 0.1.0-alpha.2
 

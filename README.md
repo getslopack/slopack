@@ -72,7 +72,7 @@ slopack inspect
 slopack snapshot
 ```
 
-The archive goes beside the project, named after it and the time, such as `../app-20261216-120000.slopack`; `--output` puts it elsewhere. It is encrypted to your post-quantum [age](https://age-encryption.org) key, which the first snapshot creates in `~/.config/slopack/key.agekey`. **Keep a copy of that key somewhere safe**, such as a password manager: without it, nobody can open your archives, including you. On another machine, put it in the same place, or pass it with `--identity`.
+The archive goes beside the project, named after it and the time, such as `../app-20261216-120000.slopack`; `--output` puts it elsewhere. It is encrypted to your post-quantum [age](https://age-encryption.org) key, which the first snapshot creates in `~/.config/slopack/key.agekey`. **Keep a copy of that key somewhere safe**, such as a password manager: without it, nobody can open your archives, including you. On another machine, put it in the same place, or pass it with `--identity`. `slopack key` shows where it is, and its public key, which others pass to `--recipient` to make archives for you.
 
 <details>
 <summary>Other keys, or a passphrase</summary>
