@@ -21,10 +21,13 @@ package_managers:
     install:
       - run: [uv, sync, --frozen]
         env: {UV_PYTHON_PREFERENCE: only-system}
+    # The fetch installs the whole project, so that the cache holds the
+    # build backends of the project and its workspace members too: a
+    # restore builds them.
     offline:
-      inputs: [pyproject.toml, uv.lock]
+      inputs: [.]
       fetch:
-        - run: [uv, sync, --frozen, --no-install-project]
+        - run: [uv, sync, --frozen]
           env: {UV_CACHE_DIR: "${cache}", UV_PYTHON_PREFERENCE: only-system, UV_LINK_MODE: copy}
       install:
         - run: [uv, sync, --frozen, --offline]

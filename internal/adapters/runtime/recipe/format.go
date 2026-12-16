@@ -419,9 +419,12 @@ func projectFile(p string) bool {
 	return true
 }
 
-// input reports whether p is an offline input: a path of the project, or
-// **/ and a file name.
+// input reports whether p is an offline input: a path of the project, **/
+// and a file name, or . for the whole project.
 func input(p string) bool {
+	if p == "." {
+		return true
+	}
 	if name, ok := strings.CutPrefix(p, "**/"); ok {
 		p = name
 		if strings.Contains(p, "/") {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -372,14 +373,14 @@ func (a *Adapter) fetch(ctx context.Context, r resolved, o *Offline, vars map[st
 	return w.Close()
 }
 
-// skipped are directories a **/ input does not enter: dependencies and
-// caches.
+// skipped are directories the inputs . and **/ do not enter: dependencies
+// and caches.
 var skipped = []string{".git", ".slopack", ".yarn", "node_modules", ".venv", "venv", "__pycache__", "vendor", ".next", "target"}
 
 // copyInputs copies the offline inputs that exist from dir to scratch: a
-// file, the regular files of a directory, such as Yarn's releases, or
-// **/name, the files of that name anywhere in the project, such as the
-// manifests of a workspace.
+// file, the regular files of a directory, such as Yarn's releases, **/name,
+// the files of that name anywhere in the project, such as the manifests of
+// a workspace, or ., the whole project, for package managers that build it.
 func copyInputs(dir, scratch string, inputs []string) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -396,25 +397,38 @@ func copyInputs(dir, scratch string, inputs []string) error {
 			if err != nil {
 				return err
 			}
-			if base != "" && d.IsDir() && name != "." && slices.Contains(skipped, d.Name()) {
+			if start == "." && d.IsDir() && name != "." && slices.Contains(skipped, d.Name()) {
 				return fs.SkipDir
 			}
 			if !d.Type().IsRegular() || base != "" && d.Name() != base {
 				return nil
 			}
-			data, err := fs.ReadFile(project, name)
-			if err != nil {
-				return err
-			}
 			dst := filepath.Join(scratch, filepath.FromSlash(name))
 			if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 				return err
 			}
-			return os.WriteFile(dst, data, 0o600)
+			return copyFile(project, name, dst)
 		})
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
 	return nil
+}
+
+func copyFile(project fs.FS, name, dst string) error {
+	src, err := project.Open(name)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = src.Close() }()
+	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(f, src); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }

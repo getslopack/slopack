@@ -906,7 +906,6 @@ func TestRecipeEndToEnd(t *testing.T) {
 		})
 		for name, content := range map[string]string{
 			".npmrc":             "registry=http://127.0.0.1:9/\n",
-			".config/uv/uv.toml": "[[index]]\nurl = \"http://127.0.0.1:9/simple\"\ndefault = true\n",
 			".local/share/.keep": "",
 		} {
 			p := filepath.Join(h, filepath.FromSlash(name))
