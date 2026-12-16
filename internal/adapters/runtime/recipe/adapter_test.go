@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -330,6 +331,9 @@ func TestCaptureNode(t *testing.T) {
 		if len(m.Install) != 1 || "YARN_ENABLE_NETWORK="+m.Install[0].Env["YARN_ENABLE_NETWORK"]+" "+strings.Join(m.Install[0].Run, " ") != want.install || m.Cache != want.cache {
 			t.Errorf("yarn %s: install %+v, cache %q", version, m.Install, m.Cache)
 		}
+		if m.Platform != runtime.GOOS+"/"+runtime.GOARCH {
+			t.Errorf("yarn %s: platform %q", version, m.Platform)
+		}
 	}
 
 	// Offline with a package manager the recipe cannot fetch for.
@@ -433,6 +437,25 @@ func TestRestore(t *testing.T) {
 		t.Errorf("without mise: %v", issues)
 	}
 	r.fail["mise"] = false
+
+	// Dependencies fetched for another platform block the restore.
+	meta.Platform = "plan9/mips"
+	other, err := ForRestore(RestoreOptions{Dir: target, State: filepath.Join(target, ".slopack"), Runner: r,
+		Metadata: map[domain.ResourceID]func(any) error{MainID: decode}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if issues, _ := other.CheckRestore(context.Background(), in); !slices.Equal(codes(issues), []domain.Code{CodeOtherPlatform}) {
+		t.Errorf("other platform: %v", issues)
+	}
+	meta.Platform = runtime.GOOS + "/" + runtime.GOARCH
+	if same, err := ForRestore(RestoreOptions{Dir: target, State: filepath.Join(target, ".slopack"), Runner: r,
+		Metadata: map[domain.ResourceID]func(any) error{MainID: decode}}); err != nil {
+		t.Fatal(err)
+	} else if issues, _ := same.CheckRestore(context.Background(), in); len(issues) != 0 {
+		t.Errorf("this platform: %v", issues)
+	}
+	meta.Platform = ""
 	r.ran = nil
 
 	var deps bytes.Buffer
@@ -494,6 +517,7 @@ func TestRestore(t *testing.T) {
 		"no health":     func(m *metadata) { m.Health = nil },
 		"cache outside": func(m *metadata) { m.Cache = "../x" },
 		"cache online":  func(m *metadata) { m.Offline, m.Cache = false, ".yarn/cache" },
+		"platform":      func(m *metadata) { m.Platform = "darwin" },
 	} {
 		m := meta
 		bad(&m)

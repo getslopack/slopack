@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -39,7 +40,12 @@ type metadata struct {
 	// Cache is the directory of the project the dependencies go into, or
 	// else one of slopack's.
 	Cache string `yaml:"cache,omitempty"`
+	// Platform is the os/arch the dependencies were fetched for, if they
+	// may hold native code.
+	Platform string `yaml:"platform,omitempty"`
 }
+
+var platformName = regexp.MustCompile(`^[a-z0-9]+/[a-z0-9]+$`)
 
 type command struct {
 	Run []string          `yaml:"run"`
@@ -63,6 +69,8 @@ func (m *metadata) validate() error {
 		return fmt.Errorf("static %q is not a directory of the project", m.Static)
 	case m.Cache != "" && (!m.Offline || !projectFile(m.Cache)):
 		return fmt.Errorf("cache %q is not a directory of the project", m.Cache)
+	case m.Platform != "" && (!m.Offline || !platformName.MatchString(m.Platform)):
+		return fmt.Errorf("platform %q is not os/arch", m.Platform)
 	}
 	for _, t := range m.Tools {
 		name, version, ok := strings.Cut(t, "@")
@@ -204,6 +212,7 @@ func (a *Adapter) Capture(ctx context.Context, in contracts.CaptureInput, out co
 			meta.Offline, meta.Cache = true, offline.Cache
 			env.Dependencies = domain.DependenciesOffline
 			if offline.PlatformBound {
+				meta.Platform = runtime.GOOS + "/" + runtime.GOARCH
 				res.Platforms = append(res.Platforms, domain.PlatformLimit{OS: []string{runtime.GOOS}, Code: CodePlatformBound, Message: fmt.Sprintf(
 					"the dependencies of %s in the archive were fetched for %s/%s and may hold native code", r.ID, runtime.GOOS, runtime.GOARCH)})
 			}

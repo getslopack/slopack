@@ -169,6 +169,7 @@ var codes = map[domain.Code]codeInfo{
 	"recipe.no_start":            {SeverityWarning, ExitOK},
 	"recipe.offline_unsupported": {SeverityBlocker, ExitBlocked},
 	"recipe.mise_missing":        {SeverityBlocker, ExitBlocked},
+	"recipe.other_platform":      {SeverityBlocker, ExitBlocked},
 	"recipe.not_isolated":        {SeverityWarning, ExitOK},
 	"recipe.port_in_use":         {SeverityBlocker, ExitBlocked},
 	"recipe.not_healthy":         {SeverityError, ExitFailed},

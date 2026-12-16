@@ -271,7 +271,8 @@ Payload version 1 recorded no images; its archives restore as before. Before the
 - `install`, `build`, and `start`: commands, each `run`, a list of arguments, and `env`;
 - `health`: `port`, `port_env`, the variable that passes the port to the application, and either `http`, a path, or `command`;
 - `static`, the directory of a static site's files, and `offline`, whether `dependencies.tar` is there;
-- `cache`, the directory of the project a restore puts the dependencies into, such as `.yarn/cache`, for package managers that read them after the install; without it, they go into `.slopack/dependencies/` of the target.
+- `cache`, the directory of the project a restore puts the dependencies into, such as `.yarn/cache`, for package managers that read them after the install; without it, they go into `.slopack/dependencies/` of the target;
+- `platform`, the `os/arch` the dependencies were fetched for, such as `darwin/arm64`, if they may hold native code; a restore on another one is blocked.
 
 The runtime's `environment` repeats the toolchains and package managers with their versions and lock files. A restore runs the commands of the metadata, not those of `recipe.yaml`, which is kept to show where they came from, and checks every path against the project before anything runs.
 

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -101,6 +102,11 @@ func (a *Adapter) CheckRestore(ctx context.Context, in contracts.RestoreInput) (
 		issues = append(issues, &domain.Error{Code: CodeMiseMissing, Resource: in.Resource.ID, Message: fmt.Sprintf(
 			"the runtime needs %s, which slopack installs with mise, and mise is not installed; "+
 				"install it from https://mise.jdx.dev, then restore again", strings.Join(m.Tools, ", "))})
+	}
+	if here := runtime.GOOS + "/" + runtime.GOARCH; m.Platform != "" && m.Platform != here {
+		issues = append(issues, &domain.Error{Code: CodeOtherPlatform, Resource: in.Resource.ID, Message: fmt.Sprintf(
+			"the dependencies in the archive were fetched for %s and may hold native code that does not run on %s; "+
+				"restore it on %s, or take a snapshot without --offline", m.Platform, here, m.Platform)})
 	}
 	if a.rs.opt.Verify {
 		issues = append(issues, &domain.Error{Code: CodeNotIsolated, Resource: in.Resource.ID, Message: fmt.Sprintf(

@@ -10,6 +10,7 @@ All notable changes to slopack are listed here. Versions follow [Semantic Versio
 - `snapshot --offline` puts the dependencies of npm, pnpm, Yarn, uv, Poetry, Go, and Bundler projects into the archive, and a restore installs them without the registry. Poetry then puts the virtual environment into the project, as `.venv`, and Yarn 2 and later, whose Plug'n'Play reads the packages from the cache, the cache, as `.yarn/cache`. Yarn 1, which has other flags, gets its own commands.
 - `db.sqlite` copies an SQLite database with the online backup while the application writes, and checks the copy. Undeclared database files in the project are reported with `sqlite.undeclared`.
 - `verify --level boot` and `application` run recipe projects on this machine, in a temporary directory, and say so with `recipe.not_isolated`: there is no sandbox for them yet.
+- An archive taken with `--offline` whose dependencies may hold native code records the architecture they were fetched for, and a restore on another one stops with `recipe.other_platform` before it writes anything.
 - Restore and verify plans list every command they will run, and the plan ID covers them.
 - Commands slopack runs inherit `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, and `NO_PROXY`, in upper or lower case, so package managers and mise work behind a proxy.
 
