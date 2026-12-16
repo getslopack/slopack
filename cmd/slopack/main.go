@@ -19,6 +19,10 @@ var version = "0.0.0-dev"
 // helperImage overrides the pinned helper image; tests set it.
 var helperImage string
 
+// recipeSandboxImage overrides the pinned image of the recipe sandbox;
+// tests set it.
+var recipeSandboxImage string
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	io := cli.IO{
@@ -36,7 +40,7 @@ func main() {
 func run(ctx context.Context, args []string, io cli.IO) int {
 	red := &policy.Redactor{}
 	io.Redactor = red
-	return cli.Run(ctx, args, io, wiring{runner: platform.Exec{Redactor: red}, helper: helperImage}, version)
+	return cli.Run(ctx, args, io, wiring{runner: platform.Exec{Redactor: red}, helper: helperImage, recipeSandbox: recipeSandboxImage}, version)
 }
 
 func readPassword(prompt string) (string, error) {

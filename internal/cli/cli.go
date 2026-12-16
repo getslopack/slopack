@@ -38,8 +38,9 @@ type Wiring interface {
 	// Restore returns the adapters for an archive's resources, restoring into target.
 	Restore(m *manifest.Manifest, target string) (*registry.Registry, error)
 	// Verify returns the adapters that restore into target as a sandbox,
-	// which reaches outside only if allowNetwork is set.
-	Verify(m *manifest.Manifest, target string, allowNetwork bool) (*registry.Registry, error)
+	// which reaches outside only if allowNetwork is set. onHost runs the
+	// runtimes without Compose on this machine instead.
+	Verify(m *manifest.Manifest, target string, allowNetwork, onHost bool) (*registry.Registry, error)
 }
 
 // SnapshotMode is how a snapshot is taken.
@@ -67,7 +68,7 @@ const usage = `usage:
   slopack snapshot --output FILE.slopack ((--recipient R | --recipients-file FILE)... | --passphrase) [--project-dir DIR] [--consistency live|quiesced] [--offline] [--require-portable] [--sign] [--sign-key FILE] [--detached-signature] [--verify integrity|boot|application [--identity FILE]] [--dry-run] [--json]
   slopack archive ...    same as snapshot
   slopack restore ARCHIVE --target DIR (--identity FILE | --passphrase) [--start] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
-  slopack verify ARCHIVE (--identity FILE | --passphrase) [--level integrity|boot|application] [--allow-network] [--attest [--sign-key FILE]] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
+  slopack verify ARCHIVE (--identity FILE | --passphrase) [--level integrity|boot|application] [--allow-network] [--on-host] [--attest [--sign-key FILE]] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
   slopack extract ARCHIVE --target DIR (--identity FILE | --passphrase) [--path PATH]... [SIGNERS] [--json]
 
 SIGNERS: [--allowed-signers FILE] [--signer github:USER]... [--require-signature]
@@ -261,7 +262,7 @@ func snapshot(ctx context.Context, args []string, io IO, w Wiring, version strin
 		rep.Merge(application.Verify(ctx, application.VerifyInput{
 			Archive: *output, Identities: ids, Level: reporting.Level(*verifyLevel), Limits: archive.DefaultLimits(),
 			Adapters: func(m *manifest.Manifest, target string) (*registry.Registry, error) {
-				return w.Verify(m, target, false)
+				return w.Verify(m, target, false, false)
 			},
 			Trust: trusted, Attest: signFunc, Version: version,
 			Interactive: true, Confirm: func(planner.Plan) bool { return true },
@@ -446,6 +447,7 @@ func verify(ctx context.Context, args []string, io IO, w Wiring, version string)
 	passphrase := fs.Bool("passphrase", false, "")
 	level := fs.String("level", string(reporting.LevelIntegrity), "")
 	allowNetwork := fs.Bool("allow-network", false, "")
+	onHost := fs.Bool("on-host", false, "")
 	dryRun := fs.Bool("dry-run", false, "")
 	approve := fs.String("approve", "", "")
 	attest := fs.Bool("attest", false, "")
@@ -462,6 +464,8 @@ func verify(ctx context.Context, args []string, io IO, w Wiring, version string)
 		return nil, *json, usageError("--sign-key signs an attestation; add --attest")
 	case *attest && reporting.Level(*level) != reporting.LevelBoot && reporting.Level(*level) != reporting.LevelApplication:
 		return nil, *json, usageError("--attest needs --level boot or application: an attestation says the archive ran")
+	case *attest && *onHost:
+		return nil, *json, usageError("--attest cannot be used with --on-host: an attestation says the archive ran in a sandbox")
 	}
 	attestFunc, cleanup, err := signer(ctx, platform.Exec{Redactor: io.Redactor}, ".", *attest && !*dryRun, *signKey)
 	defer cleanup()
@@ -479,7 +483,7 @@ func verify(ctx context.Context, args []string, io IO, w Wiring, version string)
 	rep := application.Verify(ctx, application.VerifyInput{
 		Archive: positional[0], Identities: ids, Level: reporting.Level(*level), Limits: archive.DefaultLimits(),
 		Adapters: func(m *manifest.Manifest, target string) (*registry.Registry, error) {
-			return w.Verify(m, target, *allowNetwork)
+			return w.Verify(m, target, *allowNetwork, *onHost)
 		},
 		AllowNetwork: *allowNetwork, DryRun: *dryRun, Approve: *approve, Interactive: io.Interactive,
 		Confirm: func(p planner.Plan) bool { return confirm(io, p) }, Trust: trusted, Attest: attestFunc, Version: version,

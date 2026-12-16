@@ -83,7 +83,7 @@ Show the user the plan of the dry run. Only after they accept it:
 slopack verify ../app.slopack --identity KEY --level boot --approve PLAN_ID --json
 ```
 
-Report the `achieved_level`, every check that did not pass, and every dependency that was not checked. Do not add `--allow-network` unless the user asks for it.
+Report the `achieved_level`, every check that did not pass, and every dependency that was not checked. Do not add `--allow-network` unless the user asks for it. If verify stops with `recipe.sandbox_unavailable` or `recipe.other_platform`, say why; add `--on-host`, which runs the archive's commands on this machine unisolated, only if the user trusts the archive and asks for it.
 
 ## Restore
 
