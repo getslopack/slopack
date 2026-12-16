@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -373,7 +374,11 @@ func short(path string) string {
 
 // shellQuote quotes s for a shell if it needs it.
 func shellQuote(s string) string {
-	if s != "" && !strings.ContainsFunc(s, func(r rune) bool { return !plain(r) && r != '/' && r != '~' }) {
+	// A backslash separates a Windows path, and escapes in a POSIX shell.
+	safe := func(r rune) bool {
+		return plain(r) || r == '/' || r == '~' || r == ':' || r == '\\' && runtime.GOOS == "windows"
+	}
+	if s != "" && !strings.ContainsFunc(s, func(r rune) bool { return !safe(r) }) {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"

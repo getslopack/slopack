@@ -278,7 +278,8 @@ func TestUserKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info, err := os.Stat(key); err != nil || info.Mode().Perm() != 0o600 {
+	// Windows keeps no Unix permissions.
+	if info, err := os.Stat(key); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("key: %v, %v", info, err)
 	}
 	archives, _ := filepath.Glob(filepath.Join(parent, "my-app-*.slopack"))
@@ -351,10 +352,15 @@ func TestDefaultTarget(t *testing.T) {
 }
 
 func TestShellQuote(t *testing.T) {
+	windows := `'C:\app\a.slopack'`
+	if runtime.GOOS == "windows" {
+		windows = `C:\app\a.slopack`
+	}
 	for s, want := range map[string]string{
 		"../app-20261216-120000.slopack": "../app-20261216-120000.slopack",
 		"my app.slopack":                 "'my app.slopack'",
 		"it's.slopack":                   `'it'\''s.slopack'`,
+		`C:\app\a.slopack`:               windows,
 	} {
 		if got := shellQuote(s); got != want {
 			t.Errorf("shellQuote(%q) = %s, want %s", s, got, want)
