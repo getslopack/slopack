@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/getslopack/slopack/internal/contracts"
 	"github.com/getslopack/slopack/internal/domain"
@@ -99,7 +100,7 @@ func (s *Files) Discover(ctx context.Context, in contracts.DiscoveryInput) (cont
 		return contracts.DiscoveryResult{}, err
 	}
 	return contracts.DiscoveryResult{Resources: []domain.Resource{
-		{ID: resourceID, Kind: domain.KindSecrets, AdapterID: ID, Required: true},
+		{ID: resourceID, Kind: domain.KindSecrets, AdapterID: ID, Required: true, Summary: strings.Join(files, ", ")},
 	}}, nil
 }
 

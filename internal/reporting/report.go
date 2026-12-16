@@ -109,6 +109,10 @@ type Report struct {
 	// ContextFiles are the files and directories a snapshot keeps that say
 	// what the project is for, such as PROJECT.md and AGENTS.md.
 	ContextFiles []string `json:"context_files,omitempty"`
+	// Archive is the archive snapshot wrote.
+	Archive string `json:"archive,omitempty"`
+	// Next is the command to run next, such as snapshot after inspect.
+	Next string `json:"next,omitempty"`
 	// Files are the files extract wrote, relative to its target.
 	Files         []string       `json:"files,omitempty"`
 	Errors        []Issue        `json:"errors"`
