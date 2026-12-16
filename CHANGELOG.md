@@ -4,6 +4,8 @@ All notable changes to slopack are listed here. Versions follow [Semantic Versio
 
 ## Unreleased
 
+## 0.1.0-alpha.2
+
 ### Added
 
 - `inspect` and `snapshot` list in `context_files` the files the snapshot keeps that say what the project is for: `PROJECT.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.cursor/rules`, `.kiro/specs`, `openspec`, `specs`, `docs/adr`, and `docs/decisions`. `RESTORE.md` names them first, and `snapshot.no_context` warns when there are none.

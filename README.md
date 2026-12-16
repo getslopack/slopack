@@ -35,7 +35,7 @@ curl -fsSL https://get.slopack.dev/install.sh | sh
 It downloads the latest release for your system from [GitHub Releases](https://github.com/getslopack/slopack/releases), checks its checksum, and puts `slopack` in `~/.local/bin`. A specific version, or another directory:
 
 ```bash
-curl -fsSL https://get.slopack.dev/install.sh | sh -s -- v0.1.0-alpha.1
+curl -fsSL https://get.slopack.dev/install.sh | sh -s -- v0.1.0-alpha.2
 curl -fsSL https://get.slopack.dev/install.sh | SLOPACK_INSTALL_DIR=/usr/local/bin sh
 ```
 
@@ -51,12 +51,12 @@ cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity-regexp '^https://github.com/getslopack/slopack/\.github/workflows/release\.yml@refs/tags/v'
 sha256sum --ignore-missing -c checksums.txt
-gh attestation verify slopack_0.1.0-alpha.1_linux_amd64.tar.gz --repo getslopack/slopack
+gh attestation verify slopack_0.1.0-alpha.2_linux_amd64.tar.gz --repo getslopack/slopack
 ```
 
 </details>
 
-You will also need Docker with Compose v2 for a Compose project, or mise to restore one without Docker, and [age](https://github.com/FiloSottile/age) v1.3 or newer to make keys. The first time slopack copies a volume, Docker pulls its small helper image; see [docs/compatibility.md](docs/compatibility.md#docker-volumes).
+You will also need Docker with Compose v2 for a Compose project, or mise to restore one without Docker (and Docker to verify it, unless `--on-host`), and [age](https://github.com/FiloSottile/age) v1.3 or newer to make keys. The first time slopack copies a volume, Docker pulls its small helper image; see [docs/compatibility.md](docs/compatibility.md#docker-volumes).
 
 ## A quick tour
 
