@@ -44,7 +44,7 @@ func (wiring) Snapshot(string, *config.Config, SnapshotMode) (*registry.Registry
 	return reg, nil, err
 }
 
-func (w wiring) Verify(m *manifest.Manifest, target string, _ bool) (*registry.Registry, error) {
+func (w wiring) Verify(m *manifest.Manifest, target string, _, _ bool) (*registry.Registry, error) {
 	return w.Restore(m, target)
 }
 
@@ -110,6 +110,7 @@ func TestUsageErrors(t *testing.T) {
 		{"snapshot", "--output", filepath.Join(dir, "app.slopack"), "--dry-run", "--consistency", "frozen"},
 		{"restore", "app.slopack", "--identity", "key.txt"},
 		{"verify", "--identity", "key.txt"},
+		{"verify", "app.slopack", "--identity", "key.txt", "--level", "boot", "--attest", "--on-host"},
 		{"inspect", "extra"},
 		{"extract", "app.slopack", "--identity", "key.txt"},
 		{"extract", "--target", filepath.Join(dir, "out"), "--identity", "key.txt"},

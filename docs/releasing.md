@@ -1,6 +1,6 @@
 # Releasing
 
-Releases are built by [GoReleaser](https://goreleaser.com/) from `.goreleaser.yaml`. CI builds a snapshot of every push, without signing, so a broken release build fails before a tag. A tag `v*` on `main` runs `.github/workflows/release.yml`, which tests again, checks the helper image digest, and publishes a GitHub release. A tag with a pre-release suffix, such as `v0.1.0-alpha.1`, makes a pre-release.
+Releases are built by [GoReleaser](https://goreleaser.com/) from `.goreleaser.yaml`. CI builds a snapshot of every push, without signing, so a broken release build fails before a tag. A tag `v*` on `main` runs `.github/workflows/release.yml`, which tests again, checks the helper image digest, and publishes a GitHub release. `recipe.SandboxImage` must pin the digest that `.github/workflows/recipe-sandbox.yml` last published, or verify of a project without Docker needs `--on-host`. A tag with a pre-release suffix, such as `v0.1.0-alpha.1`, makes a pre-release.
 
 A release holds, for Linux, macOS, and Windows on amd64 and arm64:
 

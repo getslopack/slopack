@@ -31,6 +31,8 @@ type wiring struct {
 	runner platform.Runner
 	// helper overrides the pinned helper image, for tests.
 	helper string
+	// recipeSandbox overrides the pinned image of the recipe sandbox.
+	recipeSandbox string
 }
 
 func configError(format string, args ...any) error {
@@ -201,12 +203,12 @@ func recipes(dir string) (*recipe.Library, error) {
 }
 
 func (w wiring) Restore(m *manifest.Manifest, target string) (*registry.Registry, error) {
-	return w.restore(m, target, nil)
+	return w.restore(m, target, nil, false)
 }
 
 // Verify names the sandbox's Compose project at random, so it shares
 // nothing with another project, whatever the compose file names it.
-func (w wiring) Verify(m *manifest.Manifest, target string, allowNetwork bool) (*registry.Registry, error) {
+func (w wiring) Verify(m *manifest.Manifest, target string, allowNetwork, onHost bool) (*registry.Registry, error) {
 	b := make([]byte, 6)
 	if _, err := rand.Read(b); err != nil {
 		return nil, err
@@ -215,10 +217,12 @@ func (w wiring) Verify(m *manifest.Manifest, target string, allowNetwork bool) (
 	if helper == "" {
 		helper = dockervolume.Image
 	}
-	return w.restore(m, target, &compose.Sandbox{ProjectName: "slopack-verify-" + hex.EncodeToString(b), AllowNetwork: allowNetwork, Helper: helper})
+	return w.restore(m, target, &compose.Sandbox{ProjectName: "slopack-verify-" + hex.EncodeToString(b), AllowNetwork: allowNetwork, Helper: helper}, onHost)
 }
 
-func (w wiring) restore(m *manifest.Manifest, target string, sandbox *compose.Sandbox) (*registry.Registry, error) {
+// restore wires the adapters that restore m into target, or, with sandbox,
+// that verify it there; onHost runs recipe runtimes outside the sandbox.
+func (w wiring) restore(m *manifest.Manifest, target string, sandbox *compose.Sandbox, onHost bool) (*registry.Registry, error) {
 	var adapters []contracts.Adapter
 	databases := map[domain.ResourceID]func(any) error{}
 	recipes := map[domain.ResourceID]func(any) error{}
@@ -276,8 +280,16 @@ func (w wiring) restore(m *manifest.Manifest, target string, sandbox *compose.Sa
 		if !ok {
 			return nil, fmt.Errorf("the runner cannot start an application")
 		}
-		r, err := recipe.ForRestore(recipe.RestoreOptions{Dir: target, State: filepath.Join(target, application.StateDir),
-			Runner: runner, Metadata: recipes, Verify: sandbox != nil})
+		opt := recipe.RestoreOptions{Dir: target, State: filepath.Join(target, application.StateDir),
+			Runner: runner, Metadata: recipes, Verify: sandbox != nil}
+		if sandbox != nil && !onHost {
+			image := w.recipeSandbox
+			if image == "" {
+				image = recipe.SandboxImage
+			}
+			opt.Sandbox = &recipe.Sandbox{Name: sandbox.ProjectName, Image: image, AllowNetwork: sandbox.AllowNetwork}
+		}
+		r, err := recipe.ForRestore(opt)
 		if err != nil {
 			return nil, err
 		}

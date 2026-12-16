@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -69,6 +70,15 @@ type result struct {
 		} `json:"attestations"`
 	}
 	raw string
+}
+
+// codesOf lists the codes of the warnings of r.
+func codesOf(r result) []string {
+	var out []string
+	for _, w := range r.report.Warnings {
+		out = append(out, w.Code)
+	}
+	return out
 }
 
 func slopack(t *testing.T, args ...string) result {
@@ -861,13 +871,24 @@ func sshKey(t *testing.T) (key, signers string) {
 }
 
 // TestRecipeEndToEnd snapshots the stack fixtures, which run without
-// Docker, and verifies them with their application checks: from the
-// registries, and with --offline from the archive alone, behind a proxy
-// that answers nothing and with a home whose package caches are empty. It
-// needs mise, sqlite3, Poetry through mise, and the network.
+// Docker, and verifies them with their application checks, from the
+// registries and with --offline from the archive alone: in the sandbox,
+// built from tools/recipesandbox, if Docker is there, and with --offline
+// on the host too, behind a proxy that answers nothing and with a home
+// whose package caches are empty. It needs mise, sqlite3, Poetry through
+// mise, and the network.
 func TestRecipeEndToEnd(t *testing.T) {
 	if os.Getenv("SLOPACK_RECIPE_TESTS") != "1" {
 		t.Skip("set SLOPACK_RECIPE_TESTS=1 to run with mise and the network")
+	}
+	var sandbox string
+	if exec.Command("docker", "version").Run() == nil {
+		sandbox = "slopack-recipe-sandbox:e2e"
+		if out, err := exec.Command("docker", "build", "--quiet", "--tag", sandbox, "../../tools/recipesandbox").CombinedOutput(); err != nil {
+			t.Fatalf("docker build: %v\n%s", err, out)
+		}
+		recipeSandboxImage = sandbox
+		t.Cleanup(func() { recipeSandboxImage = "" })
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -973,8 +994,23 @@ func TestRecipeEndToEnd(t *testing.T) {
 					}
 				}
 
-				// Poetry reads no registry from the home, so a proxy that
-				// answers nothing keeps every package manager off the network.
+				// The sandbox installs an --offline archive without the
+				// network, and refuses one fetched for macOS.
+				if sandbox != "" && mode == "offline" && runtime.GOOS != "linux" {
+					dry := slopack(t, "verify", archivePath, "--identity", identity, "--level", "application", "--dry-run")
+					if len(dry.report.Blockers) != 1 || dry.report.Blockers[0].Code != "recipe.other_platform" {
+						t.Fatalf("verify of an --offline archive from %s: %s", runtime.GOOS, dry.raw)
+					}
+				} else if sandbox != "" {
+					v := approved("verify", archivePath, "--identity", identity, "--level", "application")
+					if v.exit != reporting.ExitOK || v.report.AchievedLevel != "application" || slices.Contains(codesOf(v), "recipe.not_isolated") {
+						t.Fatalf("%s verify exit %d: %s", mode, v.exit, v.raw)
+					}
+				}
+				// On the host, which the lockfile verify leaves with the
+				// tools the --offline one needs, Poetry reads no registry from the home, so a
+				// proxy that answers nothing keeps every package manager off
+				// the network.
 				proxies := map[string]string{}
 				if mode == "offline" {
 					t.Setenv("HOME", offline(t))
@@ -983,13 +1019,13 @@ func TestRecipeEndToEnd(t *testing.T) {
 						t.Setenv(p, "http://127.0.0.1:9")
 					}
 				}
-				v := approved("verify", archivePath, "--identity", identity, "--level", "application")
+				v := approved("verify", archivePath, "--identity", identity, "--level", "application", "--on-host")
 				t.Setenv("HOME", home)
 				for p, old := range proxies {
 					t.Setenv(p, old)
 				}
-				if v.exit != reporting.ExitOK || v.report.AchievedLevel != "application" {
-					t.Fatalf("%s verify exit %d: %s", mode, v.exit, v.raw)
+				if v.exit != reporting.ExitOK || v.report.AchievedLevel != "application" || !slices.Contains(codesOf(v), "recipe.not_isolated") {
+					t.Fatalf("%s verify --on-host exit %d: %s", mode, v.exit, v.raw)
 				}
 			}
 

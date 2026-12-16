@@ -34,14 +34,17 @@ type RestoreOptions struct {
 	Runner     Process
 	// Metadata decodes the metadata of each runtime.
 	Metadata map[domain.ResourceID]func(any) error
-	// Verify runs each application on a free port for a check, and stops it.
-	Verify bool
+	// Verify runs each application for a check, and stops it: in Sandbox,
+	// or, without one, on this machine on a free port.
+	Verify  bool
+	Sandbox *Sandbox
 }
 
 type restoreState struct {
 	opt     RestoreOptions
 	meta    map[domain.ResourceID]*metadata
 	running map[domain.ResourceID]*app
+	sandbox sandboxState
 }
 
 // app is an application a restore started.
@@ -97,6 +100,9 @@ func (a *Adapter) CheckRestore(ctx context.Context, in contracts.RestoreInput) (
 	if err != nil {
 		return nil, err
 	}
+	if a.rs.opt.Sandbox != nil {
+		return a.checkSandbox(ctx, in.Resource.ID, m), nil
+	}
 	var issues []error
 	if len(m.Tools) > 0 && a.rs.opt.Runner.Run(ctx, platform.Command{Path: "mise", Args: []string{"--version"}}) != nil {
 		issues = append(issues, &domain.Error{Code: CodeMiseMissing, Resource: in.Resource.ID, Message: fmt.Sprintf(
@@ -124,6 +130,16 @@ func (a *Adapter) PlanCommands(_ context.Context, in contracts.RestoreInput, sta
 		return nil, err
 	}
 	var out []string
+	if sb := a.rs.opt.Sandbox; sb != nil {
+		network := "the network only for mise install and install"
+		switch {
+		case sb.AllowNetwork:
+			network = "the network"
+		case m.Offline:
+			network = "the network only for mise install"
+		}
+		out = append(out, fmt.Sprintf("sandbox: a Docker container of %s, with %s", sb.Image, network))
+	}
 	if len(m.Tools) > 0 {
 		out = append(out, "mise install "+strings.Join(m.Tools, " "))
 	}
@@ -164,6 +180,15 @@ func (a *Adapter) Restore(ctx context.Context, in contracts.RestoreInput, artifa
 		return contracts.RestoreResult{}, err
 	}
 	vars := map[string]string{"port": strconv.Itoa(a.defaultPort(m))}
+	sandboxed := a.rs.opt.Sandbox != nil
+	if sandboxed {
+		if err := a.startSandbox(ctx); err != nil {
+			return contracts.RestoreResult{}, err
+		}
+		if err := a.setOnline(ctx, true); err != nil {
+			return contracts.RestoreResult{}, err
+		}
+	}
 	if m.Offline {
 		cache := cacheDir(a.rs.opt.State, in.Resource.ID)
 		if m.Cache != "" {
@@ -180,12 +205,6 @@ func (a *Adapter) Restore(ctx context.Context, in contracts.RestoreInput, artifa
 		} else if err := os.MkdirAll(cache, 0o700); err != nil {
 			return contracts.RestoreResult{}, err
 		}
-		// Package managers that record where the cache is, as Plug'n'Play
-		// does, get lost between two names of one directory, such as /tmp
-		// and /private/tmp on macOS.
-		if cache, err = filepath.EvalSymlinks(cache); err != nil {
-			return contracts.RestoreResult{}, err
-		}
 		r, err := artifacts.Open(dependenciesArtifact)
 		if err != nil {
 			return contracts.RestoreResult{}, invalidArg(in.Resource.ID, "the dependencies are missing from the archive: %v", err)
@@ -195,16 +214,43 @@ func (a *Adapter) Restore(ctx context.Context, in contracts.RestoreInput, artifa
 		if err != nil {
 			return contracts.RestoreResult{}, err
 		}
+		// Package managers that record where the cache is, as Plug'n'Play
+		// does, get lost between two names of one directory, such as /tmp
+		// and /private/tmp on macOS.
+		if sandboxed {
+			cache, err = a.sandboxPath(cache)
+		} else {
+			cache, err = filepath.EvalSymlinks(cache)
+		}
+		if err != nil {
+			return contracts.RestoreResult{}, err
+		}
 		vars["cache"] = cache
 	}
 	if len(m.Tools) > 0 {
-		if err := a.rs.opt.Runner.Run(ctx, platform.Command{Path: "mise", Args: append([]string{"install"}, m.Tools...),
+		if err := a.run(ctx, platform.Command{Path: "mise", Args: append([]string{"install"}, m.Tools...),
 			Settings: miseSettings(), Dir: a.dir(m)}); err != nil {
 			return contracts.RestoreResult{}, err
 		}
 	}
-	for _, c := range slices.Concat(m.Install, m.Build) {
-		if err := a.rs.opt.Runner.Run(ctx, a.command(m, c, vars, nil)); err != nil {
+	// An archive with its dependencies installs without the network.
+	if sandboxed && m.Offline {
+		if err := a.setOnline(ctx, false); err != nil {
+			return contracts.RestoreResult{}, err
+		}
+	}
+	for _, c := range m.Install {
+		if err := a.run(ctx, a.command(m, c, vars, nil)); err != nil {
+			return contracts.RestoreResult{}, err
+		}
+	}
+	if sandboxed {
+		if err := a.setOnline(ctx, false); err != nil {
+			return contracts.RestoreResult{}, err
+		}
+	}
+	for _, c := range m.Build {
+		if err := a.run(ctx, a.command(m, c, vars, nil)); err != nil {
 			return contracts.RestoreResult{}, err
 		}
 	}
@@ -272,12 +318,15 @@ func (a *Adapter) StartServices(ctx context.Context, _ ...string) error {
 
 func (a *Adapter) start(ctx context.Context, id domain.ResourceID, m *metadata) (*app, error) {
 	port := m.Health.Port
-	if a.rs.opt.Verify {
+	switch {
+	case a.rs.opt.Sandbox != nil:
+		// The port of the sandbox is its own.
+	case a.rs.opt.Verify:
 		var err error
 		if port, err = freePort(); err != nil {
 			return nil, err
 		}
-	} else if !portFree(port) {
+	case !portFree(port):
 		return nil, &domain.Error{Code: CodePortInUse, Resource: id, Message: fmt.Sprintf(
 			"port %d is in use, and the application listens on it; stop what uses it, then start the restored project", port)}
 	}
@@ -294,7 +343,18 @@ func (a *Adapter) start(ctx context.Context, id domain.ResourceID, m *metadata) 
 	}
 	vars := map[string]string{"port": strconv.Itoa(port), "cache": cacheDir(a.rs.opt.State, id)}
 	var err error
-	if p.pid, err = a.rs.opt.Runner.Spawn(a.command(m, *m.Start, vars, extra), p.log); err != nil {
+	if a.rs.opt.Sandbox != nil {
+		if vars["cache"], err = a.sandboxPath(vars["cache"]); err != nil {
+			return nil, err
+		}
+	}
+	cmd := a.command(m, *m.Start, vars, extra)
+	if a.rs.opt.Sandbox != nil {
+		if cmd, err = a.inSandbox(cmd); err != nil {
+			return nil, err
+		}
+	}
+	if p.pid, err = a.rs.opt.Runner.Spawn(cmd, p.log); err != nil {
 		return nil, err
 	}
 	if err := os.WriteFile(filepath.Join(a.rs.opt.State, "run", ns+".pid"), []byte(strconv.Itoa(p.pid)+"\n"), 0o600); err != nil {
@@ -317,10 +377,10 @@ func (a *Adapter) waitHealthy(ctx context.Context, id domain.ResourceID, m *meta
 		}
 		var err error
 		if m.Health.HTTP != "" {
-			err = httpCheck(ctx, p.port, m.Health.HTTP, 0)
+			err = a.httpCheck(ctx, p.port, m.Health.HTTP, 0)
 		} else {
 			cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			err = a.rs.opt.Runner.Run(cctx, a.command(m, *m.Health.Command, vars, nil))
+			err = a.run(cctx, a.command(m, *m.Health.Command, vars, nil))
 			cancel()
 		}
 		if err == nil {
@@ -338,8 +398,17 @@ func (a *Adapter) waitHealthy(ctx context.Context, id domain.ResourceID, m *meta
 	}
 }
 
-// httpCheck sends GET to the application on this machine. With want 0, any
-// answer below 500 passes: the application is up even if / is not found.
+// httpCheck sends GET to the application, in the sandbox if there is one.
+// With want 0, any answer below 500 passes: the application is up even if
+// / is not found.
+func (a *Adapter) httpCheck(ctx context.Context, port int, path string, want int) error {
+	if a.rs.opt.Sandbox != nil {
+		return a.sandboxHTTP(ctx, port, path, want)
+	}
+	return httpCheck(ctx, port, path, want)
+}
+
+// httpCheck sends GET to the application on this machine.
 func httpCheck(ctx context.Context, port int, path string, want int) error {
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -416,7 +485,7 @@ func (a *Adapter) Exec(ctx context.Context, cmd contracts.ServiceCommand) error 
 	m := a.rs.meta[slices.Sorted(maps.Keys(a.rs.meta))[0]]
 	c := a.command(m, command{Run: cmd.Args}, nil, nil)
 	c.Env, c.Stdin, c.Stdout = cmd.Env, cmd.Stdin, cmd.Stdout
-	return a.rs.opt.Runner.Run(ctx, c)
+	return a.run(ctx, c)
 }
 
 // Verify runs the application checks against the running application: an
@@ -440,10 +509,10 @@ func (a *Adapter) Verify(ctx context.Context, in contracts.VerifyInput) (contrac
 			if m.Health != nil && ch.Port == m.Health.Port {
 				port = p.port
 			}
-			err = httpCheck(ctx, port, ch.Path, ch.ExpectedStatus)
+			err = a.httpCheck(ctx, port, ch.Path, ch.ExpectedStatus)
 		case ch.Type == domain.CheckExec:
 			cctx, cancel := context.WithTimeout(ctx, time.Minute)
-			err = a.rs.opt.Runner.Run(cctx, a.command(m, command{Run: ch.Command}, nil, nil))
+			err = a.run(cctx, a.command(m, command{Run: ch.Command}, nil, nil))
 			cancel()
 		default:
 			err = fmt.Errorf("the %s runtime does not run %s checks", m.Recipe, ch.Type)
@@ -453,10 +522,18 @@ func (a *Adapter) Verify(ctx context.Context, in contracts.VerifyInput) (contrac
 	return res, nil
 }
 
-// Cleanup stops the application, unless the restore leaves it running.
-func (a *Adapter) Cleanup(_ context.Context, in contracts.CleanupInput) error {
+// Cleanup stops the application, unless the restore leaves it running, and
+// removes the sandbox.
+func (a *Adapter) Cleanup(ctx context.Context, in contracts.CleanupInput) error {
 	if a.rs == nil {
 		return nil
+	}
+	if a.rs.opt.Sandbox != nil {
+		if p, ok := a.rs.running[in.Resource.ID]; ok {
+			a.stop(p)
+			delete(a.rs.running, in.Resource.ID)
+		}
+		return a.removeSandbox(ctx)
 	}
 	p, ok := a.rs.running[in.Resource.ID]
 	if !ok || in.KeepRunning {
