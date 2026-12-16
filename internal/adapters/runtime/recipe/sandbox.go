@@ -25,9 +25,8 @@ const (
 )
 
 // SandboxImage is the image verify runs recipe runtimes in, built from
-// tools/recipesandbox. It is pinned by digest once recipe-sandbox.yml has
-// published it; until then a sandbox needs RestoreOptions.Sandbox.Image.
-const SandboxImage = ""
+// tools/recipesandbox and published by recipe-sandbox.yml.
+const SandboxImage = "ghcr.io/getslopack/recipe-sandbox@sha256:7ac1db3a10e57819fa530321b99897f456a2efdbb08de1766e12bd742eebee65"
 
 const (
 	// sandboxRoot is where the restored project is in the container.
