@@ -27,6 +27,7 @@ const (
 	CodeNoStart            domain.Code = "recipe.no_start"
 	CodeOfflineUnsupported domain.Code = "recipe.offline_unsupported"
 	CodePlatformBound      domain.Code = "recipe.platform_bound"
+	CodeOtherPlatform      domain.Code = "recipe.other_platform"
 	CodeMiseMissing        domain.Code = "recipe.mise_missing"
 	CodeNotIsolated        domain.Code = "recipe.not_isolated"
 	CodePortInUse          domain.Code = "recipe.port_in_use"

@@ -236,6 +236,7 @@ An archive signed with `snapshot --sign` holds a signature of its manifest; `ver
 | `recipe.offline_unsupported` | blocker | 3 | `--offline` was given, and the recipe cannot put the dependencies of the project's package manager into the archive. Take the snapshot without `--offline`. |
 | `recipe.mise_missing` | blocker | 3 | The archive's runtime needs toolchains, which slopack installs with [mise](https://mise.jdx.dev), and mise is not installed. Install it and restore again. Nothing has been written. |
 | `recipe.not_isolated` | warning | 0 | `verify` runs a recipe runtime on this machine: unlike a Compose project, it is not in a sandbox, and its commands can reach the network and the user's files. Approve the plan only for an archive you trust. |
+| `recipe.other_platform` | blocker | 3 | The archive was taken with `--offline` on another system or architecture, such as `darwin/arm64`, and its dependencies may hold native code for that one only. Restore it there, or take a snapshot without `--offline`, which installs the dependencies for the machine that restores. Nothing has been written. |
 | `recipe.port_in_use` | blocker | 3 | `restore --start` would start the application on a port something else listens on. Stop it, then start the restored project. |
 | `recipe.not_healthy` | error | 1 | The application exited after it started, or did not answer its health check in time, or a static site has no `index.html`. The message names its log, in `.slopack/logs` of the target. |
 

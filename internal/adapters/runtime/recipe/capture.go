@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -39,7 +41,12 @@ type metadata struct {
 	// Cache is the directory of the project the dependencies go into, or
 	// else one of slopack's.
 	Cache string `yaml:"cache,omitempty"`
+	// Platform is the os/arch the dependencies were fetched for, if they
+	// may hold native code.
+	Platform string `yaml:"platform,omitempty"`
 }
+
+var platformName = regexp.MustCompile(`^[a-z0-9]+/[a-z0-9]+$`)
 
 type command struct {
 	Run []string          `yaml:"run"`
@@ -63,6 +70,8 @@ func (m *metadata) validate() error {
 		return fmt.Errorf("static %q is not a directory of the project", m.Static)
 	case m.Cache != "" && (!m.Offline || !projectFile(m.Cache)):
 		return fmt.Errorf("cache %q is not a directory of the project", m.Cache)
+	case m.Platform != "" && (!m.Offline || !platformName.MatchString(m.Platform)):
+		return fmt.Errorf("platform %q is not os/arch", m.Platform)
 	}
 	for _, t := range m.Tools {
 		name, version, ok := strings.Cut(t, "@")
@@ -204,6 +213,7 @@ func (a *Adapter) Capture(ctx context.Context, in contracts.CaptureInput, out co
 			meta.Offline, meta.Cache = true, offline.Cache
 			env.Dependencies = domain.DependenciesOffline
 			if offline.PlatformBound {
+				meta.Platform = runtime.GOOS + "/" + runtime.GOARCH
 				res.Platforms = append(res.Platforms, domain.PlatformLimit{OS: []string{runtime.GOOS}, Code: CodePlatformBound, Message: fmt.Sprintf(
 					"the dependencies of %s in the archive were fetched for %s/%s and may hold native code", r.ID, runtime.GOOS, runtime.GOARCH)})
 			}
@@ -323,24 +333,26 @@ func (a *Adapter) fetch(ctx context.Context, r resolved, o *Offline, vars map[st
 		return err
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
-	if err := copyInputs(r.dir, scratch, o.Inputs); err != nil {
-		return err
+	cache, work := filepath.Join(scratch, "cache"), filepath.Join(scratch, "project")
+	for _, d := range []string{cache, work} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			return err
+		}
 	}
-	cache := filepath.Join(scratch, "cache")
-	if err := os.Mkdir(cache, 0o700); err != nil {
+	if err := copyInputs(r.dir, work, o.Inputs); err != nil {
 		return err
 	}
 	fetchVars := map[string]string{"cache": cache}
 	for k, v := range vars {
 		fetchVars[k] = v
 	}
-	cmds, err := resolved{dir: scratch}.commands(o.Fetch, fetchVars)
+	cmds, err := resolved{dir: work}.commands(o.Fetch, fetchVars)
 	if err != nil {
 		return err
 	}
 	mise := len(tools) > 0 && a.opt.Runner.Run(ctx, platform.Command{Path: "mise", Args: []string{"--version"}}) == nil
 	for _, c := range cmds {
-		cmd := platform.Command{Path: c.Run[0], Args: c.Run[1:], Settings: c.Env, Dir: scratch}
+		cmd := platform.Command{Path: c.Run[0], Args: c.Run[1:], Settings: c.Env, Dir: work}
 		if mise {
 			cmd.Path, cmd.Args = "mise", slices.Concat([]string{"exec"}, tools, []string{"--"}, c.Run)
 			cmd.Settings = miseSettings()
@@ -361,8 +373,14 @@ func (a *Adapter) fetch(ctx context.Context, r resolved, o *Offline, vars map[st
 	return w.Close()
 }
 
+// skipped are directories the inputs . and **/ do not enter: dependencies
+// and caches.
+var skipped = []string{".git", ".slopack", ".yarn", "node_modules", ".venv", "venv", "__pycache__", "vendor", ".next", "target"}
+
 // copyInputs copies the offline inputs that exist from dir to scratch: a
-// file, or the regular files of a directory, such as Yarn's releases.
+// file, the regular files of a directory, such as Yarn's releases, **/name,
+// the files of that name anywhere in the project, such as the manifests of
+// a workspace, or ., the whole project, for package managers that build it.
 func copyInputs(dir, scratch string, inputs []string) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -371,23 +389,46 @@ func copyInputs(dir, scratch string, inputs []string) error {
 	defer func() { _ = root.Close() }()
 	project := root.FS()
 	for _, input := range inputs {
-		err := fs.WalkDir(project, input, func(name string, d fs.DirEntry, err error) error {
-			if err != nil || !d.Type().IsRegular() {
-				return err
-			}
-			data, err := fs.ReadFile(project, name)
+		start, base := input, ""
+		if name, ok := strings.CutPrefix(input, "**/"); ok {
+			start, base = ".", name
+		}
+		err := fs.WalkDir(project, start, func(name string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
+			}
+			if start == "." && d.IsDir() && name != "." && slices.Contains(skipped, d.Name()) {
+				return fs.SkipDir
+			}
+			if !d.Type().IsRegular() || base != "" && d.Name() != base {
+				return nil
 			}
 			dst := filepath.Join(scratch, filepath.FromSlash(name))
 			if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 				return err
 			}
-			return os.WriteFile(dst, data, 0o600)
+			return copyFile(project, name, dst)
 		})
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
 	return nil
+}
+
+func copyFile(project fs.FS, name, dst string) error {
+	src, err := project.Open(name)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = src.Close() }()
+	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(f, src); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }

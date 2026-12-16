@@ -2,6 +2,12 @@ version = 1
 revision = 5
 requires-python = ">=3.12"
 
+[manifest]
+members = [
+    "fastapi-sqlite",
+    "notes",
+]
+
 [[package]]
 name = "annotated-doc"
 version = "0.0.7"
@@ -63,15 +69,17 @@ wheels = [
 [[package]]
 name = "fastapi-sqlite"
 version = "0.1.0"
-source = { virtual = "." }
+source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
+    { name = "notes" },
     { name = "uvicorn" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = "==0.168.1" },
+    { name = "notes", editable = "packages/notes" },
     { name = "uvicorn", specifier = "==0.57.0" },
 ]
 
@@ -92,6 +100,11 @@ sdist = { url = "https://files.pythonhosted.org/packages/f4/93/83426e4c44739bb1a
 wheels = [
     { url = "https://files.pythonhosted.org/packages/30/a7/caf58945e4b58d65a2e1600a58874c054186ed409c4ea39de423a0862dcb/idna-3.22-py3-none-any.whl", hash = "sha256:31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4", size = 70668, upload-time = "2026-12-10T23:00:31.536Z" },
 ]
+
+[[package]]
+name = "notes"
+version = "0.1.0"
+source = { editable = "packages/notes" }
 
 [[package]]
 name = "opentelemetry-api"

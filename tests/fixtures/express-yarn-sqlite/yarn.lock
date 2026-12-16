@@ -193,7 +193,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "express-yarn-sqlite@workspace:."
   dependencies:
-    express: "npm:5.2.1"
+    web: "workspace:*"
   languageName: unknown
   linkType: soft
 
@@ -647,6 +647,14 @@ __metadata:
   checksum: 10c0/f15d588d79f3675135ba783c91a4083dcd290a2a5be9fcb6514220a1634e23df116847b1cc51f66bfb0644cf9353b2abb7815ae499bab06e46dd33c1a6bf1f4f
   languageName: node
   linkType: hard
+
+"web@workspace:*, web@workspace:packages/web":
+  version: 0.0.0-use.local
+  resolution: "web@workspace:packages/web"
+  dependencies:
+    express: "npm:5.2.1"
+  languageName: unknown
+  linkType: soft
 
 "wrappy@npm:1":
   version: 1.0.2

@@ -283,7 +283,7 @@ func validateInstall(install []Command, o *Offline, vars map[string]bool) error 
 	if o == nil {
 		return nil
 	}
-	if len(o.Inputs) == 0 || slices.ContainsFunc(o.Inputs, func(s string) bool { return !projectFile(s) }) {
+	if len(o.Inputs) == 0 || slices.ContainsFunc(o.Inputs, func(s string) bool { return !input(s) }) {
 		return fmt.Errorf("offline needs its input files")
 	}
 	if len(o.Fetch) == 0 || len(o.Install) == 0 {
@@ -417,6 +417,21 @@ func projectFile(p string) bool {
 		}
 	}
 	return true
+}
+
+// input reports whether p is an offline input: a path of the project, **/
+// and a file name, or . for the whole project.
+func input(p string) bool {
+	if p == "." {
+		return true
+	}
+	if name, ok := strings.CutPrefix(p, "**/"); ok {
+		p = name
+		if strings.Contains(p, "/") {
+			return false
+		}
+	}
+	return projectFile(p) && !strings.Contains(p, "*")
 }
 
 func printable(s string) bool {

@@ -66,6 +66,8 @@ func TestValidateRejects(t *testing.T) {
 		"offline without fetch":       func(r *Recipe) { pm(r).Offline.Fetch = nil },
 		"offline without inputs":      func(r *Recipe) { pm(r).Offline.Inputs = nil },
 		"offline cache outside":       func(r *Recipe) { pm(r).Offline.Cache = "../cache" },
+		"offline glob input":          func(r *Recipe) { pm(r).Offline.Inputs = []string{"packages/*/package.json"} },
+		"offline deep glob input":     func(r *Recipe) { pm(r).Offline.Inputs = []string{"**/packages/package.json"} },
 		"before without version":      func(r *Recipe) { r.PackageManagers[1].Before.Version = 0 },
 		"before without install":      func(r *Recipe) { r.PackageManagers[1].Before.Install = nil },
 		"before offline no fetch":     func(r *Recipe) { r.PackageManagers[1].Before.Offline.Fetch = nil },
