@@ -61,6 +61,12 @@ func (r *Report) WriteText(w io.Writer, red *policy.Redactor) error {
 	for _, c := range out.Commands {
 		fmt.Fprintf(&b, "Runs: %s\n", c)
 	}
+	if len(out.ContextFiles) > 0 {
+		fmt.Fprintf(&b, "Context: %s\n", strings.Join(out.ContextFiles, ", "))
+	}
+	for _, f := range out.Files {
+		fmt.Fprintf(&b, "Wrote: %s\n", f)
+	}
 	if out.RequestedLevel != "" {
 		achieved := out.AchievedLevel
 		if achieved == "" {

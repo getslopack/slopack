@@ -136,6 +136,44 @@ func TestExclude(t *testing.T) {
 	}
 }
 
+var (
+	_ contracts.PathLister    = (*Filesystem)(nil)
+	_ contracts.FileExtractor = (*Filesystem)(nil)
+)
+
+func TestCapturedPaths(t *testing.T) {
+	f := adapter(t, project(t), "docs/*.md", "src")
+	got, err := f.CapturedPaths([]string{"docs", "docs/a.md", "docs/keep.txt", "src/docs", "node_modules/x", ".git", "missing.md"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"docs", "docs/keep.txt"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if _, err := f.CapturedPaths([]string{"../x"}); err == nil {
+		t.Error("a path outside the project was accepted")
+	}
+}
+
+func TestExtractFiles(t *testing.T) {
+	store := memory{}
+	if _, err := adapter(t, project(t)).Capture(context.Background(), contracts.CaptureInput{}, store); err != nil {
+		t.Fatal(err)
+	}
+	dst := t.TempDir()
+	got, err := adapter(t, dst).ExtractFiles(context.Background(), store, dst, []string{"docs", "compose.yaml", "src/doc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"compose.yaml", "docs/a.md", "docs/keep.txt"}
+	if !slices.Equal(got, want) {
+		t.Errorf("extracted %q, want %q", got, want)
+	}
+	if got := listing(t, dst); !slices.Equal(got, []string{"compose.yaml", "docs", "docs/a.md", "docs/keep.txt"}) {
+		t.Errorf("wrote %q", got)
+	}
+}
+
 func TestDefaultExclude(t *testing.T) {
 	dir := project(t)
 	write(t, dir, "web/node_modules/y/index.js", "")

@@ -117,7 +117,7 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 		}
 		m.Checks = append(m.Checks, ch)
 	}
-	c := captured{limits: slices.Clone(in.Platforms)}
+	c := captured{limits: slices.Clone(in.Platforms), context: p.context}
 	var qs quiescence
 	for _, s := range plan.Steps {
 		var err error
@@ -199,6 +199,8 @@ type prepared struct {
 	plan  planner.Plan
 	// declared are the systems the config limits restores to; nil if all.
 	declared *manifest.RestorePlatforms
+	// context are the ContextPaths the snapshot keeps.
+	context []string
 }
 
 // prepare discovers the project and plans its snapshot, recording in rep
@@ -251,13 +253,15 @@ func prepare(ctx context.Context, in SnapshotInput, rep *reporting.Report) (prep
 			rep.Add(err)
 		}
 	}
-	return prepared{graph: g, plan: plan, declared: declared}, true
+	return prepared{graph: g, plan: plan, declared: declared, context: contextFiles(in.Adapters, g, rep)}, true
 }
 
 // captured collects what the captures report beyond their artifacts.
 type captured struct {
 	limits   []domain.PlatformLimit
 	warnings []error
+	// context are the ContextPaths the snapshot keeps, for RESTORE.md.
+	context []string
 }
 
 func snapshotStep(ctx context.Context, reg *registry.Registry, g *domain.Graph, w *archive.Writer, m *manifest.Manifest, s planner.Step, c *captured) error {
@@ -267,7 +271,7 @@ func snapshotStep(ctx context.Context, reg *registry.Registry, g *domain.Graph, 
 	case domain.PhaseCapture:
 		return capture(ctx, reg, g, w, m, s.Resource, c)
 	case domain.PhasePack:
-		return pack(w, m)
+		return pack(w, m, c.context)
 	}
 	return fmt.Errorf("%s: %w", s.Phase, errUnexpectedPhase)
 }
@@ -319,12 +323,12 @@ func (p prefixed) Create(name string, sensitive bool) (io.WriteCloser, error) {
 }
 
 // pack writes RESTORE.md and the manifest, and publishes the archive.
-func pack(w *archive.Writer, m *manifest.Manifest) error {
+func pack(w *archive.Writer, m *manifest.Manifest, contextKept []string) error {
 	doc, err := w.Create(restoreDoc, false)
 	if err != nil {
 		return err
 	}
-	if _, err := doc.Write([]byte(restoreText(m))); err != nil {
+	if _, err := doc.Write([]byte(restoreText(m, contextKept))); err != nil {
 		_ = doc.Close()
 		return err
 	}

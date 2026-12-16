@@ -112,6 +112,19 @@ type Restorer interface {
 	Restore(ctx context.Context, in RestoreInput, artifacts ArtifactReader) (RestoreResult, error)
 }
 
+// PathLister is a source of project files. It reports which of paths,
+// files or directories relative to the project with forward slashes, a
+// snapshot would capture. It must not mutate anything.
+type PathLister interface {
+	CapturedPaths(paths []string) ([]string, error)
+}
+
+// FileExtractor writes the captured files that are one of paths or inside
+// one into dir, and nothing else, and returns the files it wrote.
+type FileExtractor interface {
+	ExtractFiles(ctx context.Context, artifacts ArtifactReader, dir string, paths []string) ([]string, error)
+}
+
 type VerifyInput struct {
 	Resource domain.Resource
 	Exec     CommandExecutor

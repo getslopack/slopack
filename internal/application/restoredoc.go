@@ -10,8 +10,9 @@ import (
 const restoreDoc = "RESTORE.md"
 
 // restoreText is the RESTORE.md of an archive. It is generated from the
-// manifest alone and holds no secrets: resources are named by ID.
-func restoreText(m *manifest.Manifest) string {
+// manifest and the ContextPaths the snapshot keeps, and holds no secrets:
+// resources are named by ID.
+func restoreText(m *manifest.Manifest, contextKept []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Restore %s\n\n", m.Project.Name)
 	fmt.Fprintf(&b, "Snapshot %s, created %s by slopack %s on %s/%s.\n\n",
@@ -30,6 +31,14 @@ func restoreText(m *manifest.Manifest) string {
 	case c != nil:
 		b.WriteString("The data was captured live, with services running: each database dump is consistent on its own, " +
 			"but files, volumes, and databases may not match each other.\n\n")
+	}
+	if len(contextKept) > 0 {
+		b.WriteString("## What the project is for\n\nRead these first; they come back with the project, " +
+			"and `slopack extract ARCHIVE --target DIR --identity FILE` writes them out without restoring anything else:\n\n")
+		for _, p := range contextKept {
+			fmt.Fprintf(&b, "- `%s`\n", p)
+		}
+		b.WriteString("\n")
 	}
 	b.WriteString("## Resources\n\n")
 	for _, r := range m.Resources {

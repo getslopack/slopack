@@ -68,6 +68,7 @@ const usage = `usage:
   slopack archive ...    same as snapshot
   slopack restore ARCHIVE --target DIR (--identity FILE | --passphrase) [--start] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
   slopack verify ARCHIVE (--identity FILE | --passphrase) [--level integrity|boot|application] [--allow-network] [--attest [--sign-key FILE]] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
+  slopack extract ARCHIVE --target DIR (--identity FILE | --passphrase) [--path PATH]... [SIGNERS] [--json]
 
 SIGNERS: [--allowed-signers FILE] [--signer github:USER]... [--require-signature]
 `
@@ -96,6 +97,8 @@ func Run(ctx context.Context, args []string, io IO, w Wiring, version string) in
 		rep, json, err = restore(ctx, args[1:], io, w)
 	case "verify":
 		rep, json, err = verify(ctx, args[1:], io, w, version)
+	case "extract":
+		rep, json, err = extract(ctx, args[1:], io, w)
 	case "version", "--version":
 		_, _ = fmt.Fprintln(io.Stdout, "slopack", version)
 		return reporting.ExitOK
@@ -391,6 +394,48 @@ func restore(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Re
 		DryRun: *dryRun, Start: *start, Approve: *approve, Interactive: io.Interactive,
 		Confirm: func(p planner.Plan) bool { return confirm(io, p) },
 		Limits:  archive.DefaultLimits(), Trust: trusted,
+	})
+	return rep, *json, nil
+}
+
+func extract(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Report, bool, error) {
+	fs := flag.NewFlagSet("extract", flag.ContinueOnError)
+	target := fs.String("target", "", "")
+	identity := fs.String("identity", "", "")
+	passphrase := fs.Bool("passphrase", false, "")
+	var paths list
+	fs.Var(&paths, "path", "")
+	signers := addTrustFlags(fs)
+	json := fs.Bool("json", false, "")
+	positional, err := parse(fs, args)
+	switch {
+	case err != nil:
+		return nil, *json, err
+	case len(positional) != 1:
+		return nil, *json, usageError("extract takes one archive")
+	case *target == "":
+		return nil, *json, usageError("--target is required")
+	}
+	for _, p := range paths {
+		if !platform.LocalPath(p) {
+			return nil, *json, usageError("--path %q must be a path inside the project, with forward slashes", p)
+		}
+	}
+	ids, err := identities(io, *identity, *passphrase)
+	if err != nil {
+		return nil, *json, err
+	}
+	abs, err := filepath.Abs(*target)
+	if err != nil {
+		return nil, *json, usageError("%v", err)
+	}
+	trusted, err := signers.policy(ctx)
+	if err != nil {
+		return nil, *json, err
+	}
+	rep := application.Extract(ctx, application.ExtractInput{
+		Archive: positional[0], Identities: ids, Target: abs, Paths: paths, Adapters: w.Restore,
+		Limits: archive.DefaultLimits(), Trust: trusted,
 	})
 	return rep, *json, nil
 }

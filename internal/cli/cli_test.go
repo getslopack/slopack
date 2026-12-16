@@ -111,6 +111,9 @@ func TestUsageErrors(t *testing.T) {
 		{"restore", "app.slopack", "--identity", "key.txt"},
 		{"verify", "--identity", "key.txt"},
 		{"inspect", "extra"},
+		{"extract", "app.slopack", "--identity", "key.txt"},
+		{"extract", "--target", filepath.Join(dir, "out"), "--identity", "key.txt"},
+		{"extract", "app.slopack", "--target", filepath.Join(dir, "out"), "--identity", "key.txt", "--path", "../etc"},
 	} {
 		r := cli(t, "", false, append(args, "--json")...)
 		if r.exit != reporting.ExitInput || r.report.Status != string(reporting.StatusFailed) {
@@ -239,6 +242,11 @@ func TestSnapshotThenRestore(t *testing.T) {
 	}
 	if r := cli(t, "", false, "restore", archive, "--target", target, "--identity", k.identity, "--approve", dry.report.PlanID, "--json"); r.exit != 0 {
 		t.Fatalf("restore: exit %d, %s", r.exit, r.out)
+	}
+	// The archive holds no project files, so there is nothing to extract.
+	if r := cli(t, "", false, "extract", archive, "--target", filepath.Join(t.TempDir(), "x"), "--identity", k.identity, "--json"); r.exit != 0 ||
+		len(r.report.Warnings) != 1 || r.report.Warnings[0].Code != "extract.not_found" {
+		t.Fatalf("extract: exit %d, %s", r.exit, r.out)
 	}
 }
 

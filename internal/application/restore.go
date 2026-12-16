@@ -490,7 +490,7 @@ func checkTarget(dir string) error {
 		return err
 	}
 	if len(entries) > 0 {
-		return &domain.Error{Code: CodeTargetNotEmpty, Message: fmt.Sprintf("target %s is not empty; restore never merges into an existing directory", dir)}
+		return &domain.Error{Code: CodeTargetNotEmpty, Message: fmt.Sprintf("target %s is not empty; slopack never merges into an existing directory", dir)}
 	}
 	return nil
 }
