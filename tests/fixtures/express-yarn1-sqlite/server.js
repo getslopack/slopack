@@ -1,4 +1,4 @@
-const express = require("express");
+const express = require("web");
 const { DatabaseSync } = require("node:sqlite");
 
 const app = express();

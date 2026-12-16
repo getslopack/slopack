@@ -2,10 +2,13 @@
   "name": "express-yarn1-sqlite",
   "private": true,
   "packageManager": "yarn@1.22.22",
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
     "start": "node server.js"
   },
   "dependencies": {
-    "express": "5.2.1"
+    "web": "1.0.0"
   }
 }

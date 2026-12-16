@@ -21,7 +21,7 @@ For a Docker Compose project:
 
 Without Docker, for a Node.js, Python, Go, or Ruby app or a static site: your files and secrets as above, the toolchain versions and the exact install, build, and start commands, SQLite databases copied consistently while the app runs, and with `--offline` the dependencies too. A restore installs the same toolchains with [mise](https://mise.jdx.dev) and, with `--start`, starts the app. These commands run on your machine, not in a sandbox; see [docs/compatibility.md](docs/compatibility.md#stacks-without-docker).
 
-What it does not do: encrypt with a passphrase instead of a key. `verify` checks that the archive is whole and decrypts; `verify --level boot` also starts it in a throwaway sandbox to prove it comes up, and `--level application` runs your own checks against it there.
+`verify` checks that the archive is whole and decrypts; `verify --level boot` also starts it in a throwaway sandbox to prove it comes up, and `--level application` runs your own checks against it there.
 
 ## Install
 

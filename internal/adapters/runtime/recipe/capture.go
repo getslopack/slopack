@@ -332,24 +332,26 @@ func (a *Adapter) fetch(ctx context.Context, r resolved, o *Offline, vars map[st
 		return err
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
-	if err := copyInputs(r.dir, scratch, o.Inputs); err != nil {
-		return err
+	cache, work := filepath.Join(scratch, "cache"), filepath.Join(scratch, "project")
+	for _, d := range []string{cache, work} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			return err
+		}
 	}
-	cache := filepath.Join(scratch, "cache")
-	if err := os.Mkdir(cache, 0o700); err != nil {
+	if err := copyInputs(r.dir, work, o.Inputs); err != nil {
 		return err
 	}
 	fetchVars := map[string]string{"cache": cache}
 	for k, v := range vars {
 		fetchVars[k] = v
 	}
-	cmds, err := resolved{dir: scratch}.commands(o.Fetch, fetchVars)
+	cmds, err := resolved{dir: work}.commands(o.Fetch, fetchVars)
 	if err != nil {
 		return err
 	}
 	mise := len(tools) > 0 && a.opt.Runner.Run(ctx, platform.Command{Path: "mise", Args: []string{"--version"}}) == nil
 	for _, c := range cmds {
-		cmd := platform.Command{Path: c.Run[0], Args: c.Run[1:], Settings: c.Env, Dir: scratch}
+		cmd := platform.Command{Path: c.Run[0], Args: c.Run[1:], Settings: c.Env, Dir: work}
 		if mise {
 			cmd.Path, cmd.Args = "mise", slices.Concat([]string{"exec"}, tools, []string{"--"}, c.Run)
 			cmd.Settings = miseSettings()
@@ -370,8 +372,14 @@ func (a *Adapter) fetch(ctx context.Context, r resolved, o *Offline, vars map[st
 	return w.Close()
 }
 
+// skipped are directories a **/ input does not enter: dependencies and
+// caches.
+var skipped = []string{".git", ".slopack", ".yarn", "node_modules", ".venv", "venv", "__pycache__", "vendor", ".next", "target"}
+
 // copyInputs copies the offline inputs that exist from dir to scratch: a
-// file, or the regular files of a directory, such as Yarn's releases.
+// file, the regular files of a directory, such as Yarn's releases, or
+// **/name, the files of that name anywhere in the project, such as the
+// manifests of a workspace.
 func copyInputs(dir, scratch string, inputs []string) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -380,9 +388,19 @@ func copyInputs(dir, scratch string, inputs []string) error {
 	defer func() { _ = root.Close() }()
 	project := root.FS()
 	for _, input := range inputs {
-		err := fs.WalkDir(project, input, func(name string, d fs.DirEntry, err error) error {
-			if err != nil || !d.Type().IsRegular() {
+		start, base := input, ""
+		if name, ok := strings.CutPrefix(input, "**/"); ok {
+			start, base = ".", name
+		}
+		err := fs.WalkDir(project, start, func(name string, d fs.DirEntry, err error) error {
+			if err != nil {
 				return err
+			}
+			if base != "" && d.IsDir() && name != "." && slices.Contains(skipped, d.Name()) {
+				return fs.SkipDir
+			}
+			if !d.Type().IsRegular() || base != "" && d.Name() != base {
+				return nil
 			}
 			data, err := fs.ReadFile(project, name)
 			if err != nil {

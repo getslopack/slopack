@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -363,6 +364,28 @@ func TestCopyInputs(t *testing.T) {
 	}
 	if err := copyInputs(dir, scratch, []string{"../x"}); err == nil {
 		t.Error("copied a path outside the project")
+	}
+}
+
+func TestCopyInputsAnywhere(t *testing.T) {
+	dir := project(t, map[string]string{
+		"package.json": "root", "packages/app/package.json": "app", "packages/app/index.js": "js",
+		"node_modules/x/package.json": "dependency", ".yarn/sdks/package.json": "sdk",
+	})
+	scratch := t.TempDir()
+	if err := copyInputs(dir, scratch, []string{"**/package.json"}); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	_ = filepath.WalkDir(scratch, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			rel, _ := filepath.Rel(scratch, p)
+			got = append(got, filepath.ToSlash(rel))
+		}
+		return err
+	})
+	if want := []string{"package.json", "packages/app/package.json"}; !slices.Equal(got, want) {
+		t.Errorf("copied %q, want %q", got, want)
 	}
 }
 
