@@ -11,7 +11,7 @@
 | PostgreSQL (official images) | 17.12, 18.7, 19.0 on Alpine; 17.12 on Debian | Spike only, not CI. |
 | age file format | v1, post-quantum recipients | Reading needs age 1.3 or later outside slopack. |
 | Git | 2.54 on macOS; the versions of the GitHub Actions runners in CI | Restore needs Git 2.29 or later for `git init --object-format`. |
-| mise | 2025.2.6 on macOS arm64 | Stacks without Docker, by hand, not CI. |
+| mise | 2026.12.9 in CI; 2025.2.6 by hand on macOS arm64 | Stacks without Docker. |
 | Node.js, npm | 25.9.0, 11.12 | The Next.js fixture, Next.js 16.5. |
 | Yarn | 1.22.22, 4.19.0 | The Express fixtures; Yarn 4 with Plug'n'Play. |
 | Python, uv, Poetry | 3.12.16, 0.13.15, 2.5.3 | The FastAPI fixtures. |
@@ -21,13 +21,13 @@ Docker Compose v2 is not tested. The current Compose line is v5.
 
 ## Operating systems
 
-slopack is built for Linux, macOS, and Windows on amd64 and arm64. CI runs every test that does not need Docker on `ubuntu-latest`, `macos-latest`, and `windows-latest`. The Docker tests (`SLOPACK_DOCKER_TESTS=1`) do not run in CI yet.
+slopack is built for Linux, macOS, and Windows on amd64 and arm64. CI runs every test that does not need Docker on `ubuntu-latest`, `macos-latest`, and `windows-latest`. The tests of stacks without Docker (`SLOPACK_RECIPE_TESTS=1`) run on `ubuntu-latest` (amd64) and `macos-latest` (arm64), with mise and the tools the fixtures pin. The Docker tests (`SLOPACK_DOCKER_TESTS=1`) do not run in CI yet.
 
 | | Linux | macOS | Windows |
 |---|---|---|---|
 | Unit and adapter tests | CI | CI | CI |
 | Snapshot and restore against Docker | by hand | by hand (Docker Desktop) | not verified |
-| Stacks without Docker (`SLOPACK_RECIPE_TESTS=1`) | not verified | by hand | not verified |
+| Stacks without Docker (`SLOPACK_RECIPE_TESTS=1`) | CI | CI | not verified |
 | Permission bits | kept | kept | derived; see [archive-format.md](archive-format.md#file-trees) |
 | Private files (staging, journal, secrets) | mode 0600 and 0700 | mode 0600 and 0700 | access list for the user and the system |
 
