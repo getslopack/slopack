@@ -138,7 +138,7 @@ You need Go 1.27 or newer.
 go build -o slopack ./cmd/slopack
 go test -race ./...
 SLOPACK_DOCKER_TESTS=1 go test ./...   # also against Docker; needs the postgres:17-alpine and busybox:1.37 images
-SLOPACK_RECIPE_TESTS=1 go test ./cmd/slopack -run Recipe   # Next.js and FastAPI with SQLite; needs mise, sqlite3, and the network
+SLOPACK_RECIPE_TESTS=1 go test ./cmd/slopack -run Recipe   # Node.js and Python apps with SQLite; needs mise, sqlite3, gpg, and the network
 ```
 
 The module is `github.com/getslopack/slopack`. How the pieces fit together is in [docs/](docs/), and how to send a change in [CONTRIBUTING.md](CONTRIBUTING.md). Releases are described in [docs/releasing.md](docs/releasing.md).
