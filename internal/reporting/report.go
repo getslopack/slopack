@@ -105,7 +105,12 @@ type Report struct {
 	Resources      []ResourceResult `json:"resources"`
 	Checks         []CheckResult    `json:"checks"`
 	// Commands are what the plan runs from the archive on this machine.
-	Commands      []string       `json:"commands,omitempty"`
+	Commands []string `json:"commands,omitempty"`
+	// ContextFiles are the files and directories a snapshot keeps that say
+	// what the project is for, such as PROJECT.md and AGENTS.md.
+	ContextFiles []string `json:"context_files,omitempty"`
+	// Files are the files extract wrote, relative to its target.
+	Files         []string       `json:"files,omitempty"`
 	Errors        []Issue        `json:"errors"`
 	Warnings      []Issue        `json:"warnings"`
 	Blockers      []Issue        `json:"blockers"`

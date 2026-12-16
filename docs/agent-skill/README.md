@@ -19,4 +19,6 @@ cp -R slopack/docs/agent-skill/slopack ~/.claude/skills/
 cp -R slopack/docs/agent-skill/slopack ~/.agents/skills/
 ```
 
+For a project on a server, run the agent there, over SSH or with your editor's remote mode, and install slopack and the skill on the server, or put the skill into the project. Only the recipients file goes to the server; keep the private key on the machine where you open the archives.
+
 These folders were checked in December 2026; agents change them from time to time, so check your agent's documentation if the skill does not show up. Then ask the agent, for example, "can this project be restored on another machine?"

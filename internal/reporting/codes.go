@@ -100,6 +100,8 @@ var codes = map[domain.Code]codeInfo{
 	"verify.check_unsupported":     {SeverityBlocker, ExitBlocked},
 	"verify.check_failed":          {SeverityError, ExitFailed},
 	"snapshot.check_dropped":       {SeverityWarning, ExitOK},
+	"snapshot.no_context":          {SeverityWarning, ExitOK},
+	"extract.not_found":            {SeverityWarning, ExitOK},
 	"trust.attestation_mismatch":   {SeverityWarning, ExitOK},
 	"trust.attestation_invalid":    {SeverityWarning, ExitOK},
 	"trust.attest_failed":          {SeverityError, ExitFailed},

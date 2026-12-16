@@ -164,9 +164,23 @@ func kind(m fs.FileMode) string {
 // It never replaces an existing file, and nothing is written outside dir.
 // Directories may already exist, so that several trees can share them.
 func ExtractTree(ctx context.Context, dir string, r io.Reader) error {
+	_, err := extractTree(ctx, dir, r, nil)
+	return err
+}
+
+// ExtractPaths writes only the entries of the tar stream of WriteTree that
+// are one of paths or inside one, as ExtractTree does, and returns the
+// files it wrote. Directories above them are created private.
+func ExtractPaths(ctx context.Context, dir string, r io.Reader, paths []string) ([]string, error) {
+	return extractTree(ctx, dir, r, func(name string) bool {
+		return slices.ContainsFunc(paths, func(p string) bool { return name == p || strings.HasPrefix(name, p+"/") })
+	})
+}
+
+func extractTree(ctx context.Context, dir string, r io.Reader, keep func(string) bool) ([]string, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = root.Close() }()
 	type dirMode struct {
@@ -174,50 +188,55 @@ func ExtractTree(ctx context.Context, dir string, r io.Reader) error {
 		mode fs.FileMode
 	}
 	var dirs []dirMode
+	var files []string
 	tr := tar.NewReader(r)
 	for {
 		if err := ctx.Err(); err != nil {
-			return err
+			return nil, err
 		}
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return invalidTree("%v", err)
+			return nil, invalidTree("%v", err)
 		}
 		name := strings.TrimSuffix(hdr.Name, "/")
 		if !LocalPath(name) {
-			return invalidTree("entry name %q is not a clean relative path", hdr.Name)
+			return nil, invalidTree("entry name %q is not a clean relative path", hdr.Name)
+		}
+		if keep != nil && !keep(name) {
+			continue
 		}
 		native := filepath.FromSlash(name)
 		mode := fs.FileMode(hdr.Mode).Perm()
 		switch hdr.Typeflag {
 		case tar.TypeDir:
 			if err := mkdirAll(root, native, hdr.Name); err != nil {
-				return err
+				return nil, err
 			}
 			dirs = append(dirs, dirMode{native, mode})
 		case tar.TypeReg:
 			if err := extractFile(root, dir, native, mode, hdr, tr); err != nil {
-				return err
+				return nil, err
 			}
+			files = append(files, name)
 		default:
-			return invalidTree("entry %q has unsupported type %q", hdr.Name, hdr.Typeflag)
+			return nil, invalidTree("entry %q has unsupported type %q", hdr.Name, hdr.Typeflag)
 		}
 	}
 	// Last, and deepest first, so that a read-only directory is filled before it is closed.
 	for _, d := range slices.Backward(dirs) {
 		if err := root.Chmod(d.name, d.mode); err != nil {
-			return err
+			return nil, err
 		}
 		if d.mode&0o077 == 0 {
 			if err := MakePrivate(filepath.Join(dir, d.name)); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
-	return nil
+	return files, nil
 }
 
 func extractFile(root *os.Root, dir, name string, mode fs.FileMode, hdr *tar.Header, r io.Reader) error {

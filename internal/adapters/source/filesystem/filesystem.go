@@ -2,8 +2,10 @@ package filesystem
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -246,6 +248,50 @@ func (f *Filesystem) Restore(ctx context.Context, _ contracts.RestoreInput, arti
 	}
 	defer func() { _ = r.Close() }()
 	return contracts.RestoreResult{}, withResource(platform.ExtractTree(ctx, f.opt.ProjectDir, r))
+}
+
+// CapturedPaths returns the paths that exist as a file or directory and
+// that neither they nor a directory above them is excluded.
+func (f *Filesystem) CapturedPaths(paths []string) ([]string, error) {
+	var out []string
+	for _, p := range paths {
+		if !platform.LocalPath(p) {
+			return nil, invalid("path %q must be a clean path inside the project", p)
+		}
+		info, err := os.Lstat(filepath.Join(f.opt.ProjectDir, filepath.FromSlash(p)))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() && !info.IsDir() {
+			continue
+		}
+		excluded := false
+		for i := range len(p) + 1 {
+			if i == len(p) || p[i] == '/' {
+				if drop, _ := f.excluded(p[:i]); drop {
+					excluded = true
+					break
+				}
+			}
+		}
+		if !excluded {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+func (f *Filesystem) ExtractFiles(ctx context.Context, artifacts contracts.ArtifactReader, dir string, paths []string) ([]string, error) {
+	r, err := artifacts.Open(treeName)
+	if err != nil {
+		return nil, invalid("the worktree is missing: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+	files, err := platform.ExtractPaths(ctx, dir, r, paths)
+	return files, withResource(err)
 }
 
 func withResource(err error) error {

@@ -39,6 +39,8 @@ A restore runs the phases in this order: `preflight`, before the target is writt
 
 A runtime does not know which services a restore needs. A database adapter starts its own service through `RestoreInput.Runtime`, the runtime it depends on, and the runtime stops what was started in `cleanup`. A runtime's `cleanup` must not touch services it did not create: if `prepare_runtime` failed, the project name may belong to another project.
 
+A `source` adapter of project files may also implement two interfaces outside the phases. `PathLister` says which of the given paths a snapshot would capture, so that `inspect` and `snapshot` can name the files that say what the project is for. `FileExtractor` writes the captured files under the given paths into a directory, for `slopack extract`, after the core has checked the archive; it writes nothing else of the resource.
+
 `RuntimeController` embeds `CommandExecutor`, which database adapters use to run their tools inside a service, for example `pg_dump`. Command arguments must not contain secrets: values go in `ServiceCommand.Env`, which reaches the service through the environment.
 
 An adapter stores the options it needs for a restore in its resource's `adapter_metadata`, and the composition root builds the restoring adapter from them, for example with `postgresql.ForRestore`. The target machine needs no `.slopack.yaml`.

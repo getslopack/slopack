@@ -87,13 +87,15 @@ These come from discovery and adapters, not from the user: the configuration rej
 | Code | Severity | Exit | Meaning |
 |---|---|---|---|
 | `restore.platform_unsupported` | blocker | 3 | The archive can be restored only on other systems, as its `restore_platforms` say; restore stops before it writes anything. Verify reports it as a warning: integrity does not depend on the system. |
-| `restore.target_not_empty` | blocker | 3 | The restore target exists and is not an empty directory. Restore only writes to a missing or empty directory. |
+| `restore.target_not_empty` | blocker | 3 | The target of a restore or an extract exists and is not an empty directory. slopack only writes to a missing or empty directory. |
+| `extract.not_found` | warning | 0 | The archive holds no file of the project under the paths `extract` was given, or, without `--path`, none of the files that say what the project is for. Nothing was written, except the empty target directory. |
 | `restore.unsupported_payload` | blocker | 3 | The archive holds a `payload_version` newer than the resource's adapter in this slopack reads. Restore with a newer slopack. Integrity can still be verified. |
 | `snapshot.modes_derived` | warning | 0 | The snapshot was taken on Windows, which keeps no permission bits, so its files have derived ones, and only files Git tracks as executable have an executable bit. Reported by the snapshot, and by a restore on Linux or macOS; run `chmod +x` on other scripts that need it. |
 | `snapshot.quiesce_unavailable` | blocker | 3 | `--consistency quiesced` was given, but no runtime of the project can stop its services, for example because the project has no compose file. Take a live snapshot. |
 | `snapshot.unknown_writers` | warning | 0 | A quiesced snapshot left something running that may write to the data, such as a database service that publishes its port to the host. The snapshot is consistent only if nothing wrote through it; the manifest records the writers. |
 | `snapshot.resume_failed` | warning | 4 | A quiesced snapshot could not start again the services it stopped. The archive is complete, but the services are down: start them by hand, as the manual action says. |
 | `snapshot.check_dropped` | warning | 0 | An `sql` check names a resource the snapshot left out, so the manifest does not keep the check. |
+| `snapshot.no_context` | warning | 0 | The snapshot would keep none of the files that say what the project is for and how it works: `PROJECT.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.cursor/rules`, `.kiro/specs`, `openspec`, `specs`, `docs/adr`, or `docs/decisions`. Write one, such as `PROJECT.md`, so that whoever restores the project, a person or an agent, can pick it up. Reported by `inspect` and `snapshot`. |
 | `snapshot.not_portable` | blocker | 3 | `--require-portable` was given, and the archive could be restored only on some systems, for a reason in `.slopack.yaml` or in the file names. Nothing is published. |
 | `snapshot.platform_bound` | warning | 0 | The archive can be restored only on some systems. The report and RESTORE.md say which and why. |
 | `snapshot.platform_excluded` | error | 2 | The snapshot is limited to systems that do not include the one it is taken on, so it could not be restored where it was made. |
