@@ -35,7 +35,7 @@ curl -fsSL https://get.slopack.dev/install.sh | sh
 It downloads the latest release for your system from [GitHub Releases](https://github.com/getslopack/slopack/releases), checks its checksum, and puts `slopack` in `~/.local/bin`. A specific version, or another directory:
 
 ```bash
-curl -fsSL https://get.slopack.dev/install.sh | sh -s -- v0.1.0-alpha.2
+curl -fsSL https://get.slopack.dev/install.sh | sh -s -- v0.1.0-alpha.3
 curl -fsSL https://get.slopack.dev/install.sh | SLOPACK_INSTALL_DIR=/usr/local/bin sh
 ```
 
@@ -51,7 +51,7 @@ cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity-regexp '^https://github.com/getslopack/slopack/\.github/workflows/release\.yml@refs/tags/v'
 sha256sum --ignore-missing -c checksums.txt
-gh attestation verify slopack_0.1.0-alpha.2_linux_amd64.tar.gz --repo getslopack/slopack
+gh attestation verify slopack_0.1.0-alpha.3_linux_amd64.tar.gz --repo getslopack/slopack
 ```
 
 </details>
