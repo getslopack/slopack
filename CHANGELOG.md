@@ -4,6 +4,8 @@ All notable changes to slopack are listed here. Versions follow [Semantic Versio
 
 ## Unreleased
 
+## 0.1.0-alpha.4
+
 ### Added
 
 - A Compose project is snapshotted as it runs: slopack reads the compose files, env files, profiles, and project name from the labels of the running stack, so a project started with `-f compose.yaml -f compose.prod.yaml --env-file .env.prod --profile debug` needs no config. `--compose-file`, `--env-file`, and `--profile` on `inspect` and `snapshot`, and `runtime.config.env_files` and `profiles` in `.slopack.yaml`, choose another one; files other than the running stack's warn with `compose.stack_mismatch`. Env files are captured as secret files, and restore and verify run with the same files, env files, and profiles. When a plain `docker compose up` would run the restored project otherwise, `compose.start_command` gives the command that starts it.
@@ -13,6 +15,10 @@ All notable changes to slopack are listed here. Versions follow [Semantic Versio
 ### Fixed
 
 - Without config, `compose.override.yaml` and its kin were left out, unlike `docker compose up`, and so was `COMPOSE_FILE`; services of a profile were never captured. Files of environments such as `docker-compose.prod.yml` without a default compose file are now `compose.ambiguous_files` instead of a project without Compose.
+
+### Changed
+
+- `runtime.compose` writes `payload_version` 3, which records profiles and env files. slopack 0.1.0-alpha.3 and older verify the integrity of such an archive, but refuse to restore it with `restore.unsupported_payload`; archives of older versions restore as before.
 
 ## 0.1.0-alpha.3
 
