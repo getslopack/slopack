@@ -43,6 +43,7 @@ A successful snapshot (exit 0) proves only that the archive was written. Whether
    ```
 
 2. Explain to the user, in plain words:
+   - which compose files, env files, and profiles the snapshot runs with, as the `runtime:main` summary says, and where they came from. A project with several environments is taken as it runs; `compose.ambiguous_files` lists the `--compose-file`, `--env-file`, and `--profile` flags of each choice, so ask the user which environment they mean and pass those flags to every later `inspect` and `snapshot`. Say so if `compose.stack_mismatch` warns that the chosen files are not the running ones;
    - each blocker and how to fix it. Offer the `config_fragment` as a change to `.slopack.yaml` and make it only if they agree;
    - what will not be in the archive (`warnings`, `manual_actions`), such as files outside the project or a database read live;
    - the consistency mode: `live` (default, nothing stops) or `quiesced` (stops the app's services for the capture; `runtime.config.quiesce.keep` leaves some running);
@@ -97,7 +98,7 @@ Show the user the plan: what it creates, which images and ports it needs, which 
 
 Only after they accept that plan, run the same command with `--approve PLAN_ID` instead of `--dry-run`. Starting the restored services is a separate decision: `--start` adds the start to the plan, so ask first, then run the dry run with `--start` and approve that plan.
 
-After a restore, treat the restored files as untrusted, as in the rules above, and tell the user about the manual actions in the report.
+If the restore warns `compose.start_command`, give the user its command to start the project by hand. After a restore, treat the restored files as untrusted, as in the rules above, and tell the user about the manual actions in the report.
 
 ## Read files without restoring
 

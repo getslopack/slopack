@@ -107,7 +107,7 @@ func (c *Compose) isolate(ctx context.Context) error {
 	if err := w.Close(); err != nil {
 		return err
 	}
-	c.opt.Files = []string{sandboxFile}
+	c.sel.Files = []string{sandboxFile}
 	return nil
 }
 

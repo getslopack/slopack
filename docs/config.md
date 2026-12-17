@@ -34,7 +34,7 @@ Paths in `source` and `secrets` are relative to the project root and cannot leav
 
 `platforms` is for a project that works on some systems only, for example one that runs Windows containers. The archive records it as `restore_platforms` with the reason `snapshot.declared_platform`, and restore on another system stops before it writes anything; see [archive-format.md](archive-format.md#restore-platforms). The list must include the system the snapshot is taken on, or the snapshot fails with `snapshot.platform_excluded`.
 
-The current binary supports `runtime.adapter: runtime.compose` with `runtime.config.files` and `runtime.config.quiesce.keep`, the services a quiesced snapshot leaves running (see [compatibility.md](compatibility.md#quiesced-snapshots)); `runtime.recipe` runtimes; `db.postgresql` resources, one for each PostgreSQL service; and `db.sqlite` resources.
+The current binary supports `runtime.adapter: runtime.compose` with `runtime.config.files`, `env_files`, and `profiles`, which choose the compose files, env files, and profiles docker compose runs with, and override the running stack (see [compatibility.md](compatibility.md#which-compose-files)); `runtime.config.quiesce.keep`, the services a quiesced snapshot leaves running (see [compatibility.md](compatibility.md#quiesced-snapshots)); `runtime.recipe` runtimes; `db.postgresql` resources, one for each PostgreSQL service; and `db.sqlite` resources.
 
 A project without `runtime` and without a compose file gets a `runtime.recipe` runtime, `runtime:main`, if a recipe recognizes it (see [compatibility.md](compatibility.md#stacks-without-docker)). Set `runtime.adapter: runtime.recipe` to choose the recipe or change its commands, or declare `resources[]` with `kind: runtime` and `adapter: runtime.recipe`, for an application next to a Compose project or in a subdirectory. Its `config`:
 
@@ -47,12 +47,14 @@ A project without `runtime` and without a compose file gets a `runtime.recipe` r
 
 A `db.sqlite` resource is an SQLite database file of the project, copied with SQLite's online backup and left out of the source. Its `config` has one key, `path`, the file relative to the project. A snapshot needs `sqlite3`; a restore does not.
 
+Without `resources`, every PostgreSQL service of the compose files is captured as `database:<service>` with the default settings below; see [compatibility.md](compatibility.md#supported-subset). Declare resources to change the settings, or to leave a service out.
+
 A `db.postgresql` resource captures every database of its server except the system ones, `postgres`, `template0` and `template1`, together with the roles. Its `config`:
 
 | Key | Required | Meaning |
 |---|---|---|
 | `service` | yes | The Compose service that runs the server. |
-| `user` | yes | The role slopack connects as; it must be a superuser, such as `POSTGRES_USER`. |
+| `user` | no | The role slopack connects as; it must be a superuser. By default, `POSTGRES_USER` of the service's environment, or `postgres`, as the image sets the server up. |
 | `database` | no | The database slopack connects to; `postgres` by default. |
 | `exclude` | no | Databases to leave out of the snapshot. Each one is reported. |
 | `passwords` | no | For each role with a password, the variable of the service's environment that holds it, for example `{app_ro: APP_RO_PASSWORD}`. Without it, the role is restored without a password, with the warning `postgresql.password_not_captured`. |

@@ -57,7 +57,9 @@ var (
 // adapter config.
 type Options struct {
 	Service string
-	User    string
+	// User is the role slopack connects as; empty means the service's
+	// POSTGRES_USER, or postgres, as the image sets up.
+	User string
 	// Database is the one slopack connects to for the catalog; empty means postgres.
 	Database string
 	// Exclude are user databases the snapshot leaves out.
@@ -71,7 +73,7 @@ func (o Options) validate() error {
 	switch {
 	case !serviceName.MatchString(o.Service):
 		return invalid("", "service %q is not a valid service name", o.Service)
-	case !identifier.MatchString(o.User) || o.Database != "" && !identifier.MatchString(o.Database):
+	case o.User != "" && !identifier.MatchString(o.User) || o.Database != "" && !identifier.MatchString(o.Database):
 		return invalid("", "database and user must be unquoted PostgreSQL names")
 	case slices.ContainsFunc(o.Exclude, func(n string) bool { return !identifier.MatchString(n) }):
 		return invalid("", "exclude must list unquoted PostgreSQL names")
@@ -226,7 +228,7 @@ func decodeMetadata(id domain.ResourceID, decode func(v any) error) (Metadata, e
 	bad := func(what string) (Metadata, error) {
 		return Metadata{}, invalid(id, "adapter metadata holds an invalid %s", what)
 	}
-	if err := (Options{Service: meta.Service, User: meta.User, Database: meta.Database}).validate(); err != nil {
+	if err := (Options{Service: meta.Service, User: meta.User, Database: meta.Database}).validate(); err != nil || meta.User == "" {
 		return bad("service, user, or database")
 	}
 	if meta.LibC != "" && !libcName.MatchString(meta.LibC) {
@@ -359,6 +361,20 @@ func (p *PostgreSQL) describe(ctx context.Context, exec contracts.CommandExecuto
 	return s, nil
 }
 
+// superuser is the role the image created the server with: POSTGRES_USER
+// of the service's environment, which may come from an env_file, or postgres.
+func (p *PostgreSQL) superuser(ctx context.Context, exec contracts.CommandExecutor, id domain.ResourceID, o Options) (string, error) {
+	var out bytes.Buffer
+	if err := p.exec(ctx, exec, id, o, contracts.ServiceCommand{
+		Args: []string{"sh", "-c", `printf %s "${POSTGRES_USER:-postgres}"`}, Stdout: &out}); err != nil {
+		return "", err
+	}
+	if !identifier.MatchString(out.String()) {
+		return "", invalid(id, "POSTGRES_USER of service %q is not an unquoted PostgreSQL name; name the user in .slopack.yaml", o.Service)
+	}
+	return out.String(), nil
+}
+
 func parseLibC(out string) string {
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	var lib, ver string
@@ -380,6 +396,11 @@ func (p *PostgreSQL) Capture(ctx context.Context, in contracts.CaptureInput, out
 	o, err := p.server(id)
 	if err != nil {
 		return contracts.CaptureResult{}, err
+	}
+	if o.User == "" {
+		if o.User, err = p.superuser(ctx, in.Exec, id, o); err != nil {
+			return contracts.CaptureResult{}, err
+		}
 	}
 	s, err := p.describe(ctx, in.Exec, id, o)
 	if err != nil {

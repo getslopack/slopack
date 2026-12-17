@@ -44,7 +44,7 @@ func TestInspect(t *testing.T) {
 	status(t, rep, reporting.StatusPartial)
 	want := []reporting.ResourceResult{
 		{ID: "external:mail", Status: reporting.ItemSkipped, Kind: domain.KindExternal, Adapter: "external.none"},
-		{ID: "runtime:main", Status: reporting.ItemPlanned, Kind: domain.KindRuntime, Adapter: compose.ID, Summary: "2 services: db, web"},
+		{ID: "runtime:main", Status: reporting.ItemPlanned, Kind: domain.KindRuntime, Adapter: compose.ID, Summary: "Compose, compose.yaml; 2 services: db, web"},
 	}
 	if len(rep.Resources) != len(want) {
 		t.Fatalf("resources %+v", rep.Resources)

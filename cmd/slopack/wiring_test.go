@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/getslopack/slopack/internal/adapters/database/postgresql"
 	"github.com/getslopack/slopack/internal/adapters/runtime/compose"
 	"github.com/getslopack/slopack/internal/adapters/source/filesystem"
 	"github.com/getslopack/slopack/internal/cli"
@@ -26,11 +27,12 @@ func TestSourceKeepsComposeFiles(t *testing.T) {
 	}
 	cfg := &config.Config{}
 	cfg.Source.Include = []string{"node_modules"}
-	if _, _, err := (wiring{}).Snapshot(dir, cfg, cli.SnapshotMode{}); err != nil {
+	w := wiring{runner: printConfig(`{"name":"app","services":{}}`)}
+	if _, _, err := w.Snapshot(dir, cfg, cli.SnapshotMode{}); err != nil {
 		t.Fatalf("include: %v", err)
 	}
 	cfg.Source.Exclude = []string{"*.yaml"}
-	_, _, err := (wiring{}).Snapshot(dir, cfg, cli.SnapshotMode{})
+	_, _, err := w.Snapshot(dir, cfg, cli.SnapshotMode{})
 	var de *domain.Error
 	if !errors.As(err, &de) || de.Code != filesystem.CodeRequiredExcluded {
 		t.Errorf("excluded compose file: error = %v", err)
@@ -45,6 +47,26 @@ func (p printConfig) Run(_ context.Context, cmd platform.Command) error {
 		_, _ = io.WriteString(cmd.Stdout, string(p))
 	}
 	return nil
+}
+
+// TestDatabasesWithoutConfig checks that, with no resources declared, every
+// PostgreSQL service is captured, with the user of its image.
+func TestDatabasesWithoutConfig(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w := wiring{runner: printConfig(`{"name":"app","services":{"db":{"image":"postgres:17"},"web":{"image":"nginx"}}}`)}
+	reg, declared, err := w.Snapshot(dir, nil, cli.SnapshotMode{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(declared) != 1 || declared[0].ID != "database:db" || declared[0].AdapterID != postgresql.ID || !declared[0].Required {
+		t.Fatalf("declared %+v", declared)
+	}
+	if _, err := reg.ForResource(declared[0]); err != nil {
+		t.Errorf("no adapter captures it: %v", err)
+	}
 }
 
 // TestDeclaredDatabaseIsCaptured checks that only a PostgreSQL service no
@@ -109,7 +131,7 @@ func TestQuiesceKeepConfig(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := (wiring{}).Snapshot(dir, cfg, cli.SnapshotMode{Quiesce: true}); (err == nil) != ok {
+		if _, _, err := (wiring{runner: printConfig(`{"name":"app","services":{}}`)}).Snapshot(dir, cfg, cli.SnapshotMode{Quiesce: true}); (err == nil) != ok {
 			t.Errorf("%q: %v", body, err)
 		}
 	}
@@ -180,7 +202,7 @@ func TestRecipeRuntime(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := (wiring{}).Snapshot(dir, cfg, cli.SnapshotMode{}); (err == nil) != ok {
+		if _, _, err := (wiring{runner: printConfig(`{"name":"app","services":{}}`)}).Snapshot(dir, cfg, cli.SnapshotMode{}); (err == nil) != ok {
 			t.Errorf("%q: %v", body, err)
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/getslopack/slopack/internal/contracts"
@@ -33,6 +34,9 @@ type Options struct {
 	// Files are relative to ProjectDir, with forward slashes. If empty, .env
 	// is used when present.
 	Files []string
+	// Extra are captured besides Files or .env, such as the env files that
+	// docker compose reads.
+	Extra []string
 }
 
 type Files struct {
@@ -40,7 +44,7 @@ type Files struct {
 }
 
 func New(opt Options) (*Files, error) {
-	for _, f := range opt.Files {
+	for _, f := range slices.Concat(opt.Files, opt.Extra) {
 		if !platform.LocalPath(f) {
 			return nil, invalid("secret file %q must be a clean path inside the project", f)
 		}
@@ -69,12 +73,16 @@ func (s *Files) Paths() ([]string, error) { return s.files(s.opt.ProjectDir) }
 // files returns the files to capture from dir. Named files must exist; the
 // default may be absent.
 func (s *Files) files(dir string) ([]string, error) {
-	files := s.opt.Files
+	files := slices.Clone(s.opt.Files)
 	if len(files) == 0 {
-		if _, err := os.Lstat(filepath.Join(dir, defaultFile)); err != nil {
-			return nil, nil
+		if _, err := os.Lstat(filepath.Join(dir, defaultFile)); err == nil {
+			files = []string{defaultFile}
 		}
-		files = []string{defaultFile}
+	}
+	for _, f := range s.opt.Extra {
+		if !slices.Contains(files, f) {
+			files = append(files, f)
+		}
 	}
 	for _, f := range files {
 		info, err := os.Lstat(filepath.Join(dir, f))
