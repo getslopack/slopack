@@ -8,6 +8,7 @@ All notable changes to slopack are listed here. Versions follow [Semantic Versio
 
 - A Compose project is snapshotted as it runs: slopack reads the compose files, env files, profiles, and project name from the labels of the running stack, so a project started with `-f compose.yaml -f compose.prod.yaml --env-file .env.prod --profile debug` needs no config. `--compose-file`, `--env-file`, and `--profile` on `inspect` and `snapshot`, and `runtime.config.env_files` and `profiles` in `.slopack.yaml`, choose another one; files other than the running stack's warn with `compose.stack_mismatch`. Env files are captured as secret files, and restore and verify run with the same files, env files, and profiles. When a plain `docker compose up` would run the restored project otherwise, `compose.start_command` gives the command that starts it.
 - `inspect` names the compose files, env files, and profiles it takes, and where they came from.
+- Without `resources` in `.slopack.yaml`, every PostgreSQL service of the compose file is captured as `database:<service>`, instead of the manual action `compose.undeclared_database`. The `user` of a `db.postgresql` resource is optional: by default it is `POSTGRES_USER` of the service, read in its container so that an `env_file` counts, or `postgres`. A snapshot of such a project now needs its database running.
 
 ### Fixed
 

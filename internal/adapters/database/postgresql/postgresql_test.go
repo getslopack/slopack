@@ -2,6 +2,7 @@ package postgresql
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -158,7 +159,11 @@ func (s *server) Exec(ctx context.Context, cmd contracts.ServiceCommand) error {
 			}
 		}
 	case "sh":
-		_, err := io.WriteString(cmd.Stdout, s.ldd)
+		out := s.ldd
+		if strings.Contains(cmd.Args[2], "POSTGRES_USER") {
+			out = cmp.Or(s.env["POSTGRES_USER"], "postgres")
+		}
+		_, err := io.WriteString(cmd.Stdout, out)
 		return err
 	case "printenv":
 		v, ok := s.env[cmd.Args[1]]
@@ -368,6 +373,26 @@ func TestCaptureInventory(t *testing.T) {
 	}
 }
 
+// TestCaptureFindsTheUser checks that without a user the capture connects
+// as the one the image was set up with, and records it for the restore.
+func TestCaptureFindsTheUser(t *testing.T) {
+	for env, want := range map[string]string{"": "postgres", "shop": "shop", "x;y": ""} {
+		s := newServer(map[string][]byte{"app": []byte("rows")})
+		if env != "" {
+			s.env["POSTGRES_USER"] = env
+		}
+		_, meta, _, err := capture(t, adapter(t, Options{Service: "db"}), s)
+		if want == "" {
+			code(t, err, CodeInvalidArgument)
+			continue
+		}
+		var m Metadata
+		if err != nil || meta.Decode(&m) != nil || m.User != want || !strings.Contains(strings.Join(s.cmds, "\n"), "psql -X -A -t -q -v ON_ERROR_STOP=1 -U "+want+" ") {
+			t.Errorf("POSTGRES_USER %q: user %q, %v\n%s", env, m.User, err, strings.Join(s.cmds, "\n"))
+		}
+	}
+}
+
 func TestCaptureRejectsUnreadableDump(t *testing.T) {
 	src := newServer(map[string][]byte{"app": []byte("rows")})
 	src.dumpCut = 6
@@ -533,7 +558,6 @@ func TestNew(t *testing.T) {
 		{Service: "-p", User: "app"},
 		{Service: "db", Database: "-c", User: "app"},
 		{Service: "db", User: "x;y"},
-		{Service: "db"},
 		{Service: "db", User: "app", Exclude: []string{"a b"}},
 		{Service: "db", User: "app", Passwords: map[string]string{"ro": "A-B"}},
 	} {

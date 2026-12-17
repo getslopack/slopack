@@ -669,6 +669,62 @@ mkfifo fifo && printf y > tool && chmod 4755 tool && chmod 700 d`)
 // machine, removes the image, and restores it: a snapshot without images is
 // blocked before the target is written, and one with images loads the image
 // under the restored project's name. It needs SLOPACK_DOCKER_TESTS=1.
+// TestWithoutConfigEndToEnd takes the PostgreSQL fixture without its
+// .slopack.yaml: the database of the compose file is captured all the same.
+func TestWithoutConfigEndToEnd(t *testing.T) {
+	if os.Getenv("SLOPACK_DOCKER_TESTS") != "1" {
+		t.Skip("set SLOPACK_DOCKER_TESTS=1 to run against Docker")
+	}
+	src := unique(t, "slopack-noconfig-")
+	copyFixture(t, fixture, src)
+	if err := os.Remove(filepath.Join(src, ".slopack.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	down(t, src)
+	dockerCompose(t, src, "", "up", "--detach", "--wait", "db")
+	seed, err := os.ReadFile(filepath.Join(src, "seed.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dockerCompose(t, src, string(seed), "exec", "-T", "db", "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "app", "-d", "app", "-f", "-")
+
+	r := slopack(t, "inspect", "--project-dir", src)
+	var got []string
+	for _, res := range r.report.Resources {
+		got = append(got, res.ID+" "+res.Summary)
+	}
+	if r.exit != reporting.ExitOK || len(r.report.ManualActions) != 0 || !slices.Contains(got, "database:db PostgreSQL, service db, from the compose file") {
+		t.Fatalf("inspect exit %d: %s", r.exit, r.raw)
+	}
+
+	keys := t.TempDir()
+	id, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, recipients := filepath.Join(keys, "key.txt"), filepath.Join(keys, "recipients.txt")
+	if err := os.WriteFile(identity, []byte(id.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recipients, []byte(id.Recipient().String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archivePath := filepath.Join(t.TempDir(), "app.slopack")
+	if s := slopack(t, "snapshot", "--project-dir", src, "--output", archivePath, "--recipients-file", recipients); s.exit != reporting.ExitOK || len(s.report.ManualActions) != 0 {
+		t.Fatalf("snapshot exit %d: %s", s.exit, s.raw)
+	}
+	dst := unique(t, "slopack-noconfig-restored-")
+	down(t, dst)
+	dry := slopack(t, "restore", archivePath, "--target", dst, "--identity", identity, "--dry-run")
+	if s := slopack(t, "restore", archivePath, "--target", dst, "--identity", identity, "--approve", dry.report.PlanID); s.exit != reporting.ExitOK {
+		t.Fatalf("restore exit %d: %s", s.exit, s.raw)
+	}
+	dockerCompose(t, dst, "", "up", "--detach", "--wait", "db")
+	if names := dockerCompose(t, dst, "", "exec", "-T", "db", "psql", "-U", "app", "-d", "app", "-tAc", "select string_agg(name, ',' order by id) from items"); names != "tea,café,чай" {
+		t.Errorf("restored rows = %q", names)
+	}
+}
+
 // TestComposeSelectionEndToEnd takes a project started with an override
 // file, an env file, and a profile, without telling slopack any of them:
 // the snapshot takes the running stack, and the restore says how to start it.

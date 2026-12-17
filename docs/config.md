@@ -47,12 +47,14 @@ A project without `runtime` and without a compose file gets a `runtime.recipe` r
 
 A `db.sqlite` resource is an SQLite database file of the project, copied with SQLite's online backup and left out of the source. Its `config` has one key, `path`, the file relative to the project. A snapshot needs `sqlite3`; a restore does not.
 
+Without `resources`, every PostgreSQL service of the compose files is captured as `database:<service>` with the default settings below; see [compatibility.md](compatibility.md#supported-subset). Declare resources to change the settings, or to leave a service out.
+
 A `db.postgresql` resource captures every database of its server except the system ones, `postgres`, `template0` and `template1`, together with the roles. Its `config`:
 
 | Key | Required | Meaning |
 |---|---|---|
 | `service` | yes | The Compose service that runs the server. |
-| `user` | yes | The role slopack connects as; it must be a superuser, such as `POSTGRES_USER`. |
+| `user` | no | The role slopack connects as; it must be a superuser. By default, `POSTGRES_USER` of the service's environment, or `postgres`, as the image sets the server up. |
 | `database` | no | The database slopack connects to; `postgres` by default. |
 | `exclude` | no | Databases to leave out of the snapshot. Each one is reported. |
 | `passwords` | no | For each role with a password, the variable of the service's environment that holds it, for example `{app_ro: APP_RO_PASSWORD}`. Without it, the role is restored without a password, with the warning `postgresql.password_not_captured`. |

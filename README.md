@@ -145,7 +145,7 @@ slopack extract ../app.slopack --target ../app-notes
 - slopack keeps a lock and a small journal in `.slopack/` inside the project and never packs it. Add `.slopack/` to your `.gitignore`.
 - To let a coding agent (Cursor, Claude Code, Codex) drive slopack, install the [Agent Skill](docs/agent-skill/README.md). It runs the CLI with `--json` and asks you before every step the CLI would ask about.
 - A project with several compose files, such as one per environment, is snapshotted as it runs: slopack reads the files, env file, and profiles from the running stack. To take another one, pass `--compose-file`, `--env-file`, and `--profile` to `inspect` and `snapshot`, or name them in `.slopack.yaml`; see [docs/compatibility.md](docs/compatibility.md#which-compose-files).
-- Most projects need no config at all. When one does, it goes in `.slopack.yaml`; see [docs/config.md](docs/config.md).
+- Most projects need no config at all: without one, slopack captures the PostgreSQL databases of the compose file as well. When one does, it goes in `.slopack.yaml`; see [docs/config.md](docs/config.md).
 - Every command prints a report, or JSON with `--json`, and exits with 0 (all good), 1 (failed), 2 (bad input), 3 (blocked, nothing changed), or 4 (done, but something needs your attention). The codes are in [docs/error-codes.md](docs/error-codes.md).
 - Using slopack from a coding agent? Without a terminal, a restore runs only with `--approve <plan_id>` from a `--dry-run --json`, so the agent approves exactly the plan it was shown.
 

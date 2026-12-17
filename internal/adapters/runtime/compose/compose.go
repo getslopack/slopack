@@ -219,10 +219,10 @@ func (c *Compose) Discover(ctx context.Context, in contracts.DiscoveryInput) (co
 			continue
 		}
 		res.NotCaptured = append(res.NotCaptured, &domain.Error{Code: CodeUndeclaredDatabase, Resource: resourceID,
-			Message: fmt.Sprintf("service %q runs PostgreSQL, but no resource captures its database; "+
-				"declare it, with the database and user of POSTGRES_DB and POSTGRES_USER", svc),
+			Message: fmt.Sprintf("service %q runs PostgreSQL, but .slopack.yaml declares resources and none for its database; "+
+				"declare it, or leave resources out to capture every database of the compose files", svc),
 			ConfigFragment: fmt.Sprintf("resources:\n  - id: database:%s\n    kind: database\n    adapter: db.postgresql\n"+
-				"    required: true\n    config:\n      service: %s\n      user: USER\n", svc, svc)})
+				"    required: true\n    config:\n      service: %s\n", svc, svc)})
 	}
 	res.Resources = append(res.Resources, c.volumes(f, &res)...)
 	for _, m := range c.dataMounts(f) {
@@ -255,6 +255,22 @@ func (c *Compose) dataMounts(f findings) []dataMount {
 		}
 	}
 	return out
+}
+
+// PostgreSQL returns the services that run a PostgreSQL server, or none if
+// the project has no Compose runtime.
+func (c *Compose) PostgreSQL(ctx context.Context) ([]string, error) {
+	files, err := c.files()
+	if err != nil || len(files) == 0 {
+		return nil, err
+	}
+	f, err := c.classify(ctx)
+	return f.postgres, err
+}
+
+// Declare adds services whose data a declared resource captures.
+func (c *Compose) Declare(databases ...string) {
+	c.opt.Databases = append(c.opt.Databases, databases...)
 }
 
 // DataMounts returns the paths, relative to the project, of bind mounts that

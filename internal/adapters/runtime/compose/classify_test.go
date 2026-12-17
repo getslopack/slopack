@@ -254,7 +254,7 @@ func TestUndeclaredDatabase(t *testing.T) {
 		t.Fatalf("fragment %q: %+v, %v", de.ConfigFragment, cfg, err)
 	}
 	var opt struct{ Service, User string }
-	if err := cfg.Resources[0].Config.Decode(&opt); err != nil || opt != (struct{ Service, User string }{"gis", "USER"}) {
+	if err := cfg.Resources[0].Config.Decode(&opt); err != nil || opt != (struct{ Service, User string }{"gis", ""}) {
 		t.Errorf("config %+v, %v", opt, err)
 	}
 }

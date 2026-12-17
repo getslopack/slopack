@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -118,13 +119,6 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 			Exclude: opt.Exclude, Passwords: opt.Passwords}
 		databases = append(databases, opt.Service)
 	}
-	if len(servers) > 0 {
-		p, err := postgresql.New(servers)
-		if err != nil {
-			return nil, nil, err
-		}
-		adapters = append(adapters, p)
-	}
 	opt := compose.Options{ProjectDir: dir, Files: cleanPaths(runtimeOpt.Files), Profiles: runtimeOpt.Profiles, EnvFiles: cleanPaths(runtimeOpt.EnvFiles),
 		Detect: cfg.Runtime == nil || cfg.Runtime.Adapter == compose.ID, Runner: w.runner, Databases: databases,
 		SaveImages: mode.Offline, Quiesce: mode.Quiesce, Keep: runtimeOpt.Quiesce.Keep}
@@ -147,7 +141,29 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 	if err != nil {
 		return nil, nil, err
 	}
-	adapters = append([]contracts.Adapter{c}, adapters...)
+	// Without declared resources, every PostgreSQL server of the compose
+	// files is captured, as the user its image was set up with.
+	if len(cfg.Resources) == 0 && opt.Detect {
+		services, err := c.PostgreSQL(context.Background())
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, svc := range services {
+			id := domain.ResourceID("database:" + svc)
+			declared = append(declared, domain.Resource{ID: id, Kind: domain.KindDatabase, AdapterID: postgresql.ID, Required: true,
+				Summary: "PostgreSQL, service " + svc + ", from the compose file"})
+			servers[id] = postgresql.Options{Service: svc}
+		}
+		c.Declare(services...)
+	}
+	adapters = append(adapters, c)
+	if len(servers) > 0 {
+		p, err := postgresql.New(servers)
+		if err != nil {
+			return nil, nil, err
+		}
+		adapters = append(adapters, p)
+	}
 
 	composeFiles, err := c.Files()
 	if err != nil {
