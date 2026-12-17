@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 
@@ -46,8 +47,10 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 	var adapters []contracts.Adapter
 
 	var runtimeOpt struct {
-		Files   []string `yaml:"files"`
-		Quiesce struct {
+		Files    []string `yaml:"files"`
+		Profiles []string `yaml:"profiles"`
+		EnvFiles []string `yaml:"env_files"`
+		Quiesce  struct {
 			// Keep are services a quiesced snapshot leaves running.
 			Keep []string `yaml:"keep"`
 		} `yaml:"quiesce"`
@@ -122,8 +125,25 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 		}
 		adapters = append(adapters, p)
 	}
-	c, err := compose.New(compose.Options{ProjectDir: dir, Files: runtimeOpt.Files, Runner: w.runner, Databases: databases,
-		SaveImages: mode.Offline, Quiesce: mode.Quiesce, Keep: runtimeOpt.Quiesce.Keep})
+	opt := compose.Options{ProjectDir: dir, Files: cleanPaths(runtimeOpt.Files), Profiles: runtimeOpt.Profiles, EnvFiles: cleanPaths(runtimeOpt.EnvFiles),
+		Detect: cfg.Runtime == nil || cfg.Runtime.Adapter == compose.ID, Runner: w.runner, Databases: databases,
+		SaveImages: mode.Offline, Quiesce: mode.Quiesce, Keep: runtimeOpt.Quiesce.Keep}
+	if len(opt.Files) > 0 {
+		opt.From = config.FileName
+	}
+	if cfg.Runtime != nil && cfg.Runtime.Adapter == recipe.ID && len(mode.ComposeFiles)+len(mode.Profiles)+len(mode.EnvFiles) > 0 {
+		return nil, nil, configError("--compose-file, --profile, and --env-file choose a Compose runtime, but %s sets runtime.adapter: %s", config.FileName, recipe.ID)
+	}
+	if len(mode.ComposeFiles) > 0 {
+		opt.Files, opt.From = cleanPaths(projectPaths(dir, mode.ComposeFiles)), "--compose-file"
+	}
+	if len(mode.Profiles) > 0 {
+		opt.Profiles = mode.Profiles
+	}
+	if len(mode.EnvFiles) > 0 {
+		opt.EnvFiles = cleanPaths(projectPaths(dir, mode.EnvFiles))
+	}
+	c, err := compose.New(opt)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -152,7 +172,11 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 		sqlitePaths = append(sqlitePaths, p)
 	}
 
-	secrets, err := files.New(files.Options{ProjectDir: dir, Files: cfg.Secrets.Files})
+	envFiles, err := c.EnvFiles()
+	if err != nil {
+		return nil, nil, err
+	}
+	secrets, err := files.New(files.Options{ProjectDir: dir, Files: cfg.Secrets.Files, Extra: envFiles})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -173,6 +197,29 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 
 	reg, err := register(adapters)
 	return reg, declared, err
+}
+
+// projectPaths makes absolute paths from the command line relative to the
+// project; relative ones already are.
+func projectPaths(dir string, paths []string) []string {
+	out := make([]string, len(paths))
+	for i, p := range paths {
+		out[i] = p
+		if rel, err := filepath.Rel(dir, p); err == nil && filepath.IsAbs(p) {
+			out[i] = rel
+		}
+	}
+	return out
+}
+
+// cleanPaths cleans paths relative to the project and writes them with
+// forward slashes, as the compose adapter compares them.
+func cleanPaths(paths []string) []string {
+	var out []string
+	for _, p := range paths {
+		out = append(out, path.Clean(filepath.ToSlash(p)))
+	}
+	return out
 }
 
 // recipeRuntime reads the config of a runtime.recipe runtime.

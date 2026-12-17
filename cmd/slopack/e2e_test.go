@@ -58,7 +58,8 @@ type result struct {
 			Code string `json:"code"`
 		} `json:"manual_actions"`
 		Warnings []struct {
-			Code string `json:"code"`
+			Code    string `json:"code"`
+			Message string `json:"message"`
 		} `json:"warnings"`
 		FileSignature *struct {
 			Status string `json:"status"`
@@ -195,8 +196,9 @@ func TestInspectFixtures(t *testing.T) {
 	src := unique(t, "slopack-inspect-")
 	copyFixture(t, fixture, src)
 	for dir, want := range map[string][]string{
-		src:  {"runtime:main planned 2 services: app, db", "database:main planned ", "secrets:main planned ", "source:worktree planned "},
-		noDB: {"runtime:main planned 1 service: web", "source:worktree planned ", "storage:uploads planned mounted by web"},
+		src: {"runtime:main planned Compose, compose.yaml; 2 services: app, db", "database:main planned PostgreSQL, service db",
+			"secrets:main planned .env", "source:worktree planned "},
+		noDB: {"runtime:main planned Compose, compose.yaml; 1 service: web", "source:worktree planned ", "storage:uploads planned mounted by web"},
 	} {
 		r := slopack(t, "inspect", "--project-dir", dir)
 		var got []string
@@ -630,7 +632,9 @@ mkfifo fifo && printf y > tool && chmod 4755 tool && chmod 700 d`)
 	snap := slopack(t, "snapshot", "--project-dir", src, "--output", archivePath, "--recipients-file", recipients)
 	var warnings []string
 	for _, w := range snap.report.Warnings {
-		warnings = append(warnings, w.Code)
+		if w.Code != "snapshot.no_context" {
+			warnings = append(warnings, w.Code)
+		}
 	}
 	if snap.exit != reporting.ExitOK || !slices.Equal(warnings, []string{"volume.special_files", "volume.setid_removed"}) {
 		t.Fatalf("snapshot exit %d: %s", snap.exit, snap.raw)
@@ -665,6 +669,90 @@ mkfifo fifo && printf y > tool && chmod 4755 tool && chmod 700 d`)
 // machine, removes the image, and restores it: a snapshot without images is
 // blocked before the target is written, and one with images loads the image
 // under the restored project's name. It needs SLOPACK_DOCKER_TESTS=1.
+// TestComposeSelectionEndToEnd takes a project started with an override
+// file, an env file, and a profile, without telling slopack any of them:
+// the snapshot takes the running stack, and the restore says how to start it.
+func TestComposeSelectionEndToEnd(t *testing.T) {
+	if os.Getenv("SLOPACK_DOCKER_TESTS") != "1" {
+		t.Skip("set SLOPACK_DOCKER_TESTS=1 to run against Docker")
+	}
+	src := unique(t, "slopack-select-")
+	if err := os.Mkdir(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{
+		"compose.yaml": "services:\n  web:\n    image: busybox:1.37\n    command: [sleep, \"600\"]\n" +
+			"  dbg:\n    image: busybox:1.37\n    command: [sleep, \"600\"]\n    profiles: [debug]\n",
+		"compose.prod.yaml": "services:\n  web:\n    environment:\n      MODE: ${MODE}\n",
+		"compose.dev.yaml":  "services:\n  web:\n    environment:\n      MODE: dev\n",
+		".env.prod":         "MODE=prod\n",
+	} {
+		if err := os.WriteFile(filepath.Join(src, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	name := filepath.Base(src)
+	t.Cleanup(func() {
+		_ = (platform.Exec{Redactor: &policy.Redactor{}}).Run(context.Background(), platform.Command{
+			Path: "docker", Args: []string{"compose", "-p", name, "down", "--timeout", "0"}})
+	})
+	dockerCompose(t, src, "", "-p", name, "-f", filepath.Join(src, "compose.yaml"), "-f", filepath.Join(src, "compose.prod.yaml"),
+		"--env-file", filepath.Join(src, ".env.prod"), "--profile", "debug", "up", "--detach", "--wait")
+
+	r := slopack(t, "inspect", "--project-dir", src)
+	summaries := map[string]string{}
+	for _, res := range r.report.Resources {
+		summaries[res.ID] = res.Summary
+	}
+	if r.exit != reporting.ExitOK ||
+		summaries["runtime:main"] != "Compose, compose.yaml + compose.prod.yaml, env file .env.prod, profile debug, from the running stack; 2 services: dbg, web" ||
+		summaries["secrets:main"] != ".env.prod" {
+		t.Fatalf("inspect exit %d: %v\n%s", r.exit, summaries, r.raw)
+	}
+	if r := slopack(t, "inspect", "--project-dir", src, "--compose-file", "compose.yaml", "--compose-file", "compose.dev.yaml"); !slices.Contains(codesOf(r), "compose.stack_mismatch") {
+		t.Errorf("other files than the running stack: %s", r.raw)
+	}
+
+	keys := t.TempDir()
+	id, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, recipients := filepath.Join(keys, "key.txt"), filepath.Join(keys, "recipients.txt")
+	if err := os.WriteFile(identity, []byte(id.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recipients, []byte(id.Recipient().String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archivePath := filepath.Join(t.TempDir(), "app.slopack")
+	if s := slopack(t, "snapshot", "--project-dir", src, "--output", archivePath, "--recipients-file", recipients); s.exit != reporting.ExitOK {
+		t.Fatalf("snapshot exit %d: %s", s.exit, s.raw)
+	}
+
+	dst := unique(t, "slopack-select-restored-")
+	down(t, dst)
+	dry := slopack(t, "restore", archivePath, "--target", dst, "--identity", identity, "--dry-run")
+	s := slopack(t, "restore", archivePath, "--target", dst, "--identity", identity, "--approve", dry.report.PlanID)
+	start := ""
+	for _, w := range s.report.Warnings {
+		if w.Code == "compose.start_command" {
+			start = w.Message
+		}
+	}
+	if s.exit != reporting.ExitOK || !strings.HasSuffix(start, "docker compose -f compose.yaml -f compose.prod.yaml --env-file .env.prod --profile debug up --detach") {
+		t.Fatalf("restore exit %d: %s", s.exit, s.raw)
+	}
+	if info, err := os.Stat(filepath.Join(dst, ".env.prod")); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("restored env file: %v, %v", info, err)
+	}
+
+	dry = slopack(t, "verify", archivePath, "--identity", identity, "--level", "boot", "--dry-run")
+	if v := slopack(t, "verify", archivePath, "--identity", identity, "--level", "boot", "--approve", dry.report.PlanID); v.exit != reporting.ExitOK || v.report.AchievedLevel != "boot" {
+		t.Errorf("verify exit %d: %s", v.exit, v.raw)
+	}
+}
+
 func TestImagesEndToEnd(t *testing.T) {
 	if os.Getenv("SLOPACK_DOCKER_TESTS") != "1" {
 		t.Skip("set SLOPACK_DOCKER_TESTS=1 to run against Docker")
@@ -710,11 +798,11 @@ func TestImagesEndToEnd(t *testing.T) {
 	}
 	standard, withImages := filepath.Join(t.TempDir(), "standard.slopack"), filepath.Join(t.TempDir(), "images.slopack")
 	s := slopack(t, "snapshot", "--project-dir", src, "--output", standard, "--recipients-file", recipients)
-	if s.exit != reporting.ExitOK || len(s.report.Warnings) != 1 || s.report.Warnings[0].Code != "compose.image_unpinned" {
+	if s.exit != reporting.ExitOK || len(s.report.Warnings) != 2 || s.report.Warnings[1].Code != "compose.image_unpinned" {
 		t.Fatalf("snapshot without images exit %d: %s", s.exit, s.raw)
 	}
 	p := slopack(t, "snapshot", "--project-dir", src, "--output", withImages, "--recipients-file", recipients, "--offline")
-	if p.exit != reporting.ExitOK || len(p.report.Warnings) != 0 {
+	if p.exit != reporting.ExitOK || len(p.report.Warnings) != 1 || p.report.Warnings[0].Code != "snapshot.no_context" {
 		t.Fatalf("snapshot with images exit %d: %s", p.exit, p.raw)
 	}
 	if _, err := docker("image", "rm", built); err != nil {
@@ -816,7 +904,7 @@ func TestSignedEndToEnd(t *testing.T) {
 				}
 				return strings.Join(c, ",")
 			}
-			if v.exit != tc.exit || sig.Signature.Status != tc.status || codes(v.report.Warnings) != tc.warning || codes(v.report.Blockers) != tc.blocker {
+			if v.exit != tc.exit || sig.Signature.Status != tc.status || strings.Join(codesOf(v), ",") != tc.warning || codes(v.report.Blockers) != tc.blocker {
 				t.Errorf("exit %d: %s", v.exit, v.raw)
 			}
 			if tc.status == "signed" && sig.Signature.Principals != "alice@example.com" {

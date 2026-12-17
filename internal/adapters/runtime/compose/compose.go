@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -50,9 +49,19 @@ const volumeAdapter = "storage.docker-volume"
 
 type Options struct {
 	ProjectDir string
-	// Files are compose files relative to ProjectDir. If empty, the default
-	// file is used, and more than one default file is ambiguous.
+	// Files are compose files relative to ProjectDir. If empty, they are
+	// those of the running stack with Detect, or those Compose reads by
+	// default; more than one default file is ambiguous.
 	Files []string
+	// Profiles and EnvFiles are passed to docker compose as --profile and
+	// --env-file; EnvFiles are relative to ProjectDir.
+	Profiles []string
+	EnvFiles []string
+	// From says where Files came from, for people, such as .slopack.yaml.
+	From string
+	// Detect takes what Options leave out from the stack of the project
+	// that runs, and from COMPOSE_FILE and COMPOSE_PROFILES; see Selection.
+	Detect bool
 	// ProjectName is the Compose project. Empty means the Compose default,
 	// which is derived from the directory name.
 	ProjectName string
@@ -75,15 +84,24 @@ type Compose struct {
 	prepared bool
 	// sandbox is set for a project run by verify and then removed.
 	sandbox *Sandbox
+	// sel is how the project runs, found once by selection.
+	resolved    bool
+	sel         Selection
+	selWarnings []error
 }
 
 func New(opt Options) (*Compose, error) {
 	if opt.ProjectName != "" && !projectName.MatchString(opt.ProjectName) {
 		return nil, invalid("project name %q must be lowercase letters, digits, - and _", opt.ProjectName)
 	}
-	for _, f := range opt.Files {
+	for _, f := range slices.Concat(opt.Files, opt.EnvFiles) {
 		if !filepath.IsLocal(f) {
 			return nil, invalid("compose file %q must be inside the project", f)
+		}
+	}
+	for _, p := range opt.Profiles {
+		if !profileName.MatchString(p) {
+			return nil, invalid("profile %q must be letters, digits, ., - and _", p)
 		}
 	}
 	return &Compose{opt: opt}, nil
@@ -96,6 +114,10 @@ type Metadata struct {
 	// Images are the images of the services, by service. Payload version 1
 	// records none.
 	Images []Image `yaml:"images,omitempty"`
+	// Profiles and EnvFiles were passed to docker compose at capture.
+	// Payload version 2 records none.
+	Profiles []string `yaml:"profiles,omitempty"`
+	EnvFiles []string `yaml:"env_files,omitempty"`
 }
 
 func decode(decodeMetadata func(v any) error) (Metadata, error) {
@@ -119,7 +141,7 @@ func ForRestore(dir string, runner platform.Runner, decodeMetadata func(v any) e
 	if err != nil {
 		return nil, err
 	}
-	return New(Options{ProjectDir: dir, Files: meta.Files, Runner: runner})
+	return New(Options{ProjectDir: dir, Files: meta.Files, Profiles: meta.Profiles, EnvFiles: meta.EnvFiles, Runner: runner})
 }
 
 func invalid(format string, args ...any) error {
@@ -134,38 +156,20 @@ func (c *Compose) Descriptor() contracts.AdapterDescriptor {
 	if err != nil {
 		panic(err)
 	}
-	return contracts.AdapterDescriptor{ID: ID, Version: "0.1.0", Kind: domain.KindRuntime, PayloadVersion: 2, Capabilities: caps}
+	return contracts.AdapterDescriptor{ID: ID, Version: "0.1.0", Kind: domain.KindRuntime, PayloadVersion: 3, Capabilities: caps}
 }
 
-// files returns the compose files of dir. None found is not an error: the
-// project has no Compose runtime.
-func (c *Compose) files(dir string) ([]string, error) {
-	if len(c.opt.Files) > 0 {
-		for _, f := range c.opt.Files {
-			if info, err := os.Lstat(filepath.Join(dir, f)); err != nil || !info.Mode().IsRegular() {
-				return nil, invalid("compose file %q is not a regular file in the project", f)
-			}
-		}
-		return c.opt.Files, nil
-	}
-	var found []string
-	for _, f := range defaultFiles {
-		if info, err := os.Lstat(filepath.Join(dir, f)); err == nil && info.Mode().IsRegular() {
-			found = append(found, f)
-		}
-	}
-	if len(found) > 1 {
-		return nil, &domain.Error{Code: CodeAmbiguousFiles, Resource: resourceID, Message: fmt.Sprintf(
-			"found %s; name the compose files in .slopack.yaml under runtime.config.files", strings.Join(found, ", ")),
-			ConfigFragment: fmt.Sprintf("runtime:\n  adapter: %s\n  config:\n    files: [%s]\n", ID, found[0])}
-	}
-	return found, nil
+// files returns the compose files of the project. None found is not an
+// error: the project has no Compose runtime.
+func (c *Compose) files() ([]string, error) {
+	sel, err := c.selection()
+	return sel.Files, err
 }
 
 // Files returns the compose files of the project, relative to it with
 // forward slashes, or none if it has no Compose runtime.
 func (c *Compose) Files() ([]string, error) {
-	files, err := c.files(c.opt.ProjectDir)
+	files, err := c.files()
 	out := make([]string, 0, len(files))
 	for _, f := range files {
 		out = append(out, path.Clean(filepath.ToSlash(f)))
@@ -173,11 +177,18 @@ func (c *Compose) Files() ([]string, error) {
 	return out, err
 }
 
+// EnvFiles returns the env files docker compose reads for the project,
+// relative to it with forward slashes.
+func (c *Compose) EnvFiles() ([]string, error) {
+	sel, err := c.selection()
+	return sel.EnvFiles, err
+}
+
 func (c *Compose) Discover(ctx context.Context, in contracts.DiscoveryInput) (contracts.DiscoveryResult, error) {
 	if err := ctx.Err(); err != nil {
 		return contracts.DiscoveryResult{}, err
 	}
-	files, err := c.files(in.ProjectDir)
+	files, err := c.files()
 	if err != nil || len(files) == 0 {
 		return contracts.DiscoveryResult{}, err
 	}
@@ -194,8 +205,8 @@ func (c *Compose) Discover(ctx context.Context, in contracts.DiscoveryInput) (co
 			"slopack does not support these Compose settings yet: %s; see docs/compatibility.md", msg)}
 	}
 	res := contracts.DiscoveryResult{Resources: []domain.Resource{
-		{ID: resourceID, Kind: domain.KindRuntime, AdapterID: ID, Required: true, Summary: servicesSummary(f.services)},
-	}}
+		{ID: resourceID, Kind: domain.KindRuntime, AdapterID: ID, Required: true, Summary: "Compose, " + c.sel.String() + "; " + servicesSummary(f.services)},
+	}, Warnings: c.selWarnings}
 	for _, msg := range f.unsafe {
 		res.Warnings = append(res.Warnings, &domain.Error{Code: CodeUnsafe, Resource: resourceID,
 			Message: msg + "; a sandboxed verify (L3, L4) will refuse to start it"})
@@ -250,7 +261,7 @@ func (c *Compose) dataMounts(f findings) []dataMount {
 // hold the data directory of a declared database service. Its resource
 // captures the data, so the source must not.
 func (c *Compose) DataMounts(ctx context.Context) ([]string, error) {
-	files, err := c.files(c.opt.ProjectDir)
+	files, err := c.files()
 	if err != nil || len(files) == 0 {
 		return nil, err
 	}
@@ -353,7 +364,7 @@ func (c *Compose) classify(ctx context.Context) (findings, error) {
 	if err != nil {
 		return f, err
 	}
-	files, err := c.files(c.opt.ProjectDir)
+	files, err := c.files()
 	if err != nil {
 		return f, err
 	}
@@ -369,22 +380,15 @@ func (c *Compose) run(ctx context.Context, cmd platform.Command, args ...string)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	files, err := c.files(c.opt.ProjectDir)
+	files, err := c.files()
 	if err != nil {
 		return err
 	}
 	if len(files) == 0 {
 		return invalid("no compose file in %s", c.opt.ProjectDir)
 	}
-	base := []string{"compose", "--project-directory", c.opt.ProjectDir}
-	for _, f := range files {
-		base = append(base, "-f", filepath.Join(c.opt.ProjectDir, f))
-	}
-	if c.opt.ProjectName != "" {
-		base = append(base, "-p", c.opt.ProjectName)
-	}
 	cmd.Path = "docker"
-	cmd.Args = append(base, args...)
+	cmd.Args = append(c.sel.args(c.opt.ProjectDir), args...)
 	return c.opt.Runner.Run(ctx, cmd)
 }
 
@@ -394,7 +398,7 @@ func (c *Compose) Capture(ctx context.Context, _ contracts.CaptureInput, out con
 	if err := ctx.Err(); err != nil {
 		return contracts.CaptureResult{}, err
 	}
-	files, err := c.files(c.opt.ProjectDir)
+	files, err := c.files()
 	if err != nil {
 		return contracts.CaptureResult{}, err
 	}
@@ -413,7 +417,8 @@ func (c *Compose) Capture(ctx context.Context, _ contracts.CaptureInput, out con
 	if err != nil {
 		return contracts.CaptureResult{}, err
 	}
-	return contracts.CaptureResult{Metadata: Metadata{Files: files, Images: images}, Warnings: warnings, Environment: c.environment(images)}, nil
+	meta := Metadata{Files: files, Images: images, Profiles: c.sel.Profiles, EnvFiles: c.sel.EnvFiles}
+	return contracts.CaptureResult{Metadata: meta, Warnings: warnings, Environment: c.environment(images)}, nil
 }
 
 // Restore provides the services' images: it runs after PrepareRuntime and
@@ -432,6 +437,9 @@ func (c *Compose) Restore(ctx context.Context, in contracts.RestoreInput, artifa
 	}
 	_ = r.Close()
 	loaded, err := c.restoreImages(ctx, meta.Images, artifacts)
+	if w := c.startCommand(meta); w != nil {
+		loaded = append(loaded, w)
+	}
 	return contracts.RestoreResult{Warnings: loaded}, err
 }
 

@@ -235,7 +235,7 @@ Restoring a tree never replaces a file and writes nothing outside the target, ev
 
 A pattern without a slash matches a name at any depth; one with a slash matches the path from the project root, in the syntax of Go's `path.Match`. `source.include` patterns bring back what the default list drops, unless `source.exclude` drops it too: `include: [node_modules]` with `exclude: [node_modules/.cache]` keeps the dependencies without their cache. An excluded directory is left out whole, so `include` cannot bring back a file inside a directory that is still excluded.
 
-What the default list drops is reported as the warning `source.excluded_by_default`. The compose files (`runtime.config.files`, or the default compose file found) must stay in the source: excluding one, or a directory above it, is the blocker `source.required_excluded`.
+What the default list drops is reported as the warning `source.excluded_by_default`. The compose files the snapshot runs with (see [compatibility.md](compatibility.md#which-compose-files)) must stay in the source: excluding one, or a directory above it, is the blocker `source.required_excluded`.
 
 ## Git repository
 
@@ -252,14 +252,14 @@ A snapshot is blocked with `git.unsupported_state` if a restore could not reprod
 
 ## Docker Compose
 
-`runtime.compose` stores the effective configuration, `config.json`, the output of `docker compose config --format json`. It holds interpolated values and `env_file` contents, so it is marked sensitive. The adapter metadata records the compose files, relative to the project, and the image of each service:
+`runtime.compose` stores the effective configuration, `config.json`, the output of `docker compose config --format json`. It holds interpolated values and `env_file` contents, so it is marked sensitive. The adapter metadata records the compose files, relative to the project; `profiles` and `env_files`, the profiles and env files passed to docker compose, if any; and the image of each service:
 
 - `service`, and `ref`, the service's `image:`; a service that only builds its image has no `ref`, because Compose names that image after the project;
 - `id`, the image of the service's container, or else the image `ref` names on the machine; none if neither is there;
 - `digests`, the registry references Docker knows for the image, and `platform`, its `os/architecture`;
 - `artifact`, in a snapshot taken with `--offline`: `images/<hex>.tar`, the output of `docker save` for the image ID, where `<hex>` is the ID without `sha256:`. Services with the same image share one artifact. `docker save` by ID keeps no names.
 
-Payload version 1 recorded no images; its archives restore as before. Before the target is written, a restore checks every image: it must be for the platform of the Docker engine here, and present, or saved in the archive. A name that stands for another image here blocks the restore if the archive holds the image, and only warns if it does not. After `prepare_runtime`, and before any service starts, the restore loads the saved images that are not here and tags each image with the name the restored project looks it up by, `ref` or `<project>-<service>`. It never replaces a name, and never removes images, even after a failure.
+Payload version 1 recorded no images, and version 2 no profiles or env files; their archives restore as before. A restore runs docker compose with the recorded files, profiles, and env files, and, when a plain `docker compose up` in the restored project would run something else, says how to start it with the warning `compose.start_command`. Before the target is written, a restore checks every image: it must be for the platform of the Docker engine here, and present, or saved in the archive. A name that stands for another image here blocks the restore if the archive holds the image, and only warns if it does not. After `prepare_runtime`, and before any service starts, the restore loads the saved images that are not here and tags each image with the name the restored project looks it up by, `ref` or `<project>-<service>`. It never replaces a name, and never removes images, even after a failure.
 
 ## Recipes
 

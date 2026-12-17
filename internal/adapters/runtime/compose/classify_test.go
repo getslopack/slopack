@@ -242,7 +242,7 @@ func TestUndeclaredDatabase(t *testing.T) {
 	if err != nil || len(res.NotCaptured) != 2 || !strings.Contains(res.NotCaptured[1].Error(), `"tuned"`) {
 		t.Fatalf("%+v, %v", res, err)
 	}
-	if res.Resources[0].Summary != "6 services: client, db, gis, shell, tuned, web" {
+	if res.Resources[0].Summary != "Compose, compose.yaml; 6 services: client, db, gis, shell, tuned, web" {
 		t.Errorf("summary %q", res.Resources[0].Summary)
 	}
 	var de *domain.Error

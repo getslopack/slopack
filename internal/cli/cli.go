@@ -53,6 +53,9 @@ type SnapshotMode struct {
 	Offline bool
 	// Quiesce stops the project's writers while the data is captured.
 	Quiesce bool
+	// ComposeFiles, Profiles, and EnvFiles choose how the Compose project
+	// runs, over .slopack.yaml and the running stack.
+	ComposeFiles, Profiles, EnvFiles []string
 }
 
 type IO struct {
@@ -68,14 +71,15 @@ type IO struct {
 }
 
 const usage = `usage:
-  slopack inspect [--project-dir DIR] [--json]
-  slopack snapshot [--output FILE.slopack] [(--recipient R | --recipients-file FILE)... | --passphrase] [--project-dir DIR] [--consistency live|quiesced] [--offline] [--require-portable] [--sign] [--sign-key FILE] [--detached-signature] [--verify integrity|boot|application [--identity FILE]] [--dry-run] [--json]
+  slopack inspect [--project-dir DIR] [COMPOSE] [--json]
+  slopack snapshot [--output FILE.slopack] [(--recipient R | --recipients-file FILE)... | --passphrase] [--project-dir DIR] [COMPOSE] [--consistency live|quiesced] [--offline] [--require-portable] [--sign] [--sign-key FILE] [--detached-signature] [--verify integrity|boot|application [--identity FILE]] [--dry-run] [--json]
   slopack archive ...    same as snapshot
   slopack restore ARCHIVE [--target DIR] [--identity FILE | --passphrase] [--start] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
   slopack verify ARCHIVE [--identity FILE | --passphrase] [--level integrity|boot|application] [--allow-network] [--on-host] [--attest [--sign-key FILE]] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
   slopack key [--json]
   slopack extract ARCHIVE --target DIR [--identity FILE | --passphrase] [--path PATH]... [SIGNERS] [--json]
 
+COMPOSE: [--compose-file FILE]... [--profile NAME]... [--env-file FILE]...
 SIGNERS: [--allowed-signers FILE] [--signer github:USER]... [--require-signature]
 
 Without a key, snapshot encrypts to yours, which it creates in ~/.config/slopack/key.agekey,
@@ -180,6 +184,7 @@ func snapshot(ctx context.Context, args []string, io IO, w Wiring, version strin
 	signKey := fs.String("sign-key", "", "")
 	detached := fs.Bool("detached-signature", false, "")
 	verifyLevel := fs.String("verify", "", "")
+	cf := addComposeFlags(fs)
 	identity := fs.String("identity", "", "")
 	passphrase := fs.Bool("passphrase", false, "")
 	json := fs.Bool("json", false, "")
@@ -252,7 +257,7 @@ func snapshot(ctx context.Context, args []string, io IO, w Wiring, version strin
 		}
 	}
 
-	p, err := load(*dir, w, SnapshotMode{Offline: *offline || *withImages, Quiesce: *consistency == manifest.ConsistencyQuiesced})
+	p, err := load(*dir, w, cf.mode(SnapshotMode{Offline: *offline || *withImages, Quiesce: *consistency == manifest.ConsistencyQuiesced}))
 	if err != nil {
 		return nil, *json, err
 	}
@@ -306,6 +311,7 @@ func inspect(ctx context.Context, args []string, w Wiring) (*reporting.Report, b
 	fs := flag.NewFlagSet("inspect", flag.ContinueOnError)
 	dir := fs.String("project-dir", ".", "")
 	json := fs.Bool("json", false, "")
+	cf := addComposeFlags(fs)
 	positional, err := parse(fs, args)
 	switch {
 	case err != nil:
@@ -313,7 +319,7 @@ func inspect(ctx context.Context, args []string, w Wiring) (*reporting.Report, b
 	case len(positional) > 0:
 		return nil, *json, usageError("inspect takes no arguments, got %q", positional)
 	}
-	p, err := load(*dir, w, SnapshotMode{})
+	p, err := load(*dir, w, cf.mode(SnapshotMode{}))
 	if err != nil {
 		return nil, *json, err
 	}
@@ -329,8 +335,40 @@ func inspect(ctx context.Context, args []string, w Wiring) (*reporting.Report, b
 		if *dir != "." {
 			rep.Next += " --project-dir " + shellQuote(p.dir)
 		}
+		rep.Next += cf.args()
 	}
 	return rep, *json, nil
+}
+
+// composeFlags choose how a Compose project runs, over .slopack.yaml and
+// the running stack.
+type composeFlags struct{ files, profiles, envFiles list }
+
+func addComposeFlags(fs *flag.FlagSet) *composeFlags {
+	c := &composeFlags{}
+	fs.Var(&c.files, "compose-file", "")
+	fs.Var(&c.profiles, "profile", "")
+	fs.Var(&c.envFiles, "env-file", "")
+	return c
+}
+
+func (c *composeFlags) mode(m SnapshotMode) SnapshotMode {
+	m.ComposeFiles, m.Profiles, m.EnvFiles = c.files, c.profiles, c.envFiles
+	return m
+}
+
+// args are the flags again, for the next command.
+func (c *composeFlags) args() string {
+	var b strings.Builder
+	for _, f := range []struct {
+		name   string
+		values list
+	}{{"compose-file", c.files}, {"profile", c.profiles}, {"env-file", c.envFiles}} {
+		for _, v := range f.values {
+			b.WriteString(" --" + f.name + " " + shellQuote(v))
+		}
+	}
+	return b.String()
 }
 
 // defaultOutput is the archive of a snapshot given no --output: beside the

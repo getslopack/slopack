@@ -8,8 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 
@@ -150,6 +150,9 @@ func TestInspect(t *testing.T) {
 	if r.exit != reporting.ExitOK || !strings.HasPrefix(r.out, filepath.Base(dir)+" can be packed.\n") ||
 		!strings.Contains(r.out, "  - database (database:main)\n") || !strings.HasSuffix(r.out, "Next: slopack snapshot --project-dir "+dir+"\n") {
 		t.Errorf("exit %d, %s", r.exit, r.out)
+	}
+	if r := cli(t, "", false, "inspect", "--project-dir", dir, "--profile", "debug"); !strings.HasSuffix(r.out, " --profile debug\n") {
+		t.Errorf("next without the Compose flags: %s", r.out)
 	}
 	if r := cli(t, "", false, "inspect", "--project-dir", dir, "--json"); r.exit != reporting.ExitOK || r.report.PlanID != "" ||
 		!strings.Contains(r.out, `"next": "slopack snapshot --project-dir `) {
@@ -436,12 +439,13 @@ func (m modes) Snapshot(dir string, cfg *config.Config, mode SnapshotMode) (*reg
 	return m.wiring.Snapshot(dir, cfg, mode)
 }
 
-// TestSnapshotMode checks that --offline, its old name --with-images, and
-// --consistency reach the adapters.
+// TestSnapshotMode checks that --offline, its old name --with-images,
+// --consistency, and the Compose flags reach the adapters.
 func TestSnapshotMode(t *testing.T) {
 	k := newKeys(t)
 	var got []SnapshotMode
-	for _, flags := range [][]string{{}, {"--offline"}, {"--with-images"}, {"--consistency", "quiesced"}} {
+	compose := []string{"--compose-file", "compose.yaml", "--compose-file", "compose.prod.yaml", "--profile", "debug", "--env-file", ".env.prod"}
+	for _, flags := range [][]string{{}, {"--offline"}, {"--with-images"}, {"--consistency", "quiesced"}, compose} {
 		args := append([]string{"snapshot", "--dry-run", "--project-dir", t.TempDir(), "--output", filepath.Join(t.TempDir(), "app.slopack"),
 			"--recipient", k.recipient}, flags...)
 		if exit := Run(context.Background(), args, IO{Stdout: io.Discard, Stderr: io.Discard, Redactor: &policy.Redactor{}},
@@ -449,8 +453,9 @@ func TestSnapshotMode(t *testing.T) {
 			t.Fatalf("%q: exit %d", flags, exit)
 		}
 	}
-	want := []SnapshotMode{{}, {Offline: true}, {Offline: true}, {Quiesce: true}}
-	if !slices.Equal(got, want) {
+	want := []SnapshotMode{{}, {Offline: true}, {Offline: true}, {Quiesce: true},
+		{ComposeFiles: []string{"compose.yaml", "compose.prod.yaml"}, Profiles: []string{"debug"}, EnvFiles: []string{".env.prod"}}}
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("modes %+v, want %+v", got, want)
 	}
 }

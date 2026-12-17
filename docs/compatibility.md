@@ -95,7 +95,7 @@ The reason is that the CLI defines what actually runs. Compose v5.1.3 is built o
 
 | Need | Command |
 |---|---|
-| Effective configuration | `docker compose -f … --profile … config --format json` |
+| Effective configuration | `docker compose -f … --env-file … --profile … -p … config --format json` |
 | Report without secrets | the same with `--no-interpolate --no-env-resolution` |
 | Required variables | `config --variables` |
 | Running containers | `ps --format json` (one JSON object per line) and `docker inspect` |
@@ -106,6 +106,19 @@ The effective configuration contains secrets. Interpolated values and `env_file`
 Matching the running stack to the files uses container labels: `com.docker.compose.project`, `project.config_files`, `project.working_dir`, and the image ID of each container. To detect drift, slopack runs `up --dry-run` and looks for `Recreate`. The spike confirmed that this does not touch containers.
 
 `config --hash` cannot be used for drift. In v5.1.3 it differs from the container's `config-hash` label for every service with `env_file`, even when Compose itself considers the container up to date.
+
+### Which compose files
+
+A project often has several compose files, such as `compose.yaml` with `compose.dev.yaml`, `compose.stage.yaml`, and `compose.prod.yaml`, and starts one environment with `-f`, `--env-file`, and `--profile`, or with `COMPOSE_FILE` in `.env`. slopack takes the stack that actually runs. It chooses the compose files, env files, profiles, and project name, in this order:
+
+1. `--compose-file`, `--env-file`, and `--profile` given to `inspect` and `snapshot`, relative to the project. Each may be repeated, in Compose's order.
+2. `runtime.config.files`, `env_files`, and `profiles` in `.slopack.yaml`.
+3. The stack that runs from the project directory, by the labels Compose gives its containers: `com.docker.compose.project.config_files` and `environment_file` name the files it was started with, and the profiles are those that enable the services that run. A stack started with `-p` is found by its name.
+4. What `docker compose up` would read: `COMPOSE_FILE` and `COMPOSE_PROFILES` from slopack's environment or the env file, then the default compose file with its override, the first of `compose.override.yml`, `compose.override.yaml`, `docker-compose.override.yml`, and `docker-compose.override.yaml`. Compose reads the rest of the env file, such as `COMPOSE_PROJECT_NAME`, itself.
+
+What the first two name wins, and the rest still comes from the running stack when it runs with the same files. Chosen files that are not those of the running stack only warn, with `compose.stack_mismatch`, since a snapshot of a stopped environment next to a running one is normal; the data then comes from whatever the services of the chosen files reach. The report and `inspect` name the files, env files, and profiles taken, and where they came from.
+
+slopack never chooses between environments: more than one default compose file, files of environments such as `docker-compose.prod.yml` and no default file, or several running stacks of the project are the blocker `compose.ambiguous_files`, which lists the flags for each choice. A compose or env file outside the project is the blocker `compose.outside_project`. Env files are captured as secret files, like `.env`.
 
 ### Quiesced snapshots
 
