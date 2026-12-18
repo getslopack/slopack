@@ -1,0 +1,39 @@
+services:
+  db:
+    image: postgres:17-alpine
+    env_file: .env
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_DB: app
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "app", "-d", "app"]
+      interval: 1s
+      retries: 30
+  app:
+    image: node:22-slim
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: .env
+    volumes:
+      - ./src:/app/src:ro
+      - uploads:/uploads
+    working_dir: /app
+    command:
+      - sh
+      - -ec
+      - |
+        if [ ! -d node_modules/pg ]; then
+          cp src/package*.json .
+          npm ci --ignore-scripts --no-audit --no-fund
+        fi
+        exec node src/server.js
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r => process.exit(r.ok ? 0 : 1))"]
+      interval: 1s
+      retries: 45
+volumes:
+  pgdata:
+  uploads:
