@@ -16,12 +16,12 @@ func TestRestoreConflicts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tcp.Close()
+	defer func() { _ = tcp.Close() }()
 	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer udp.Close()
+	defer func() { _ = udp.Close() }()
 	port := func(proto string, n int) string {
 		return fmt.Sprintf(`"services":{"app":{"ports":[{"host_ip":"127.0.0.1","protocol":%q,"published":"%d"}]}}`, proto, n)
 	}

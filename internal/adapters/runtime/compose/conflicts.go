@@ -113,7 +113,7 @@ func localBind(dir, source string) bool {
 	if err != nil {
 		return false
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	_, err = r.Stat(rel)
 	return err == nil || errors.Is(err, os.ErrNotExist)
 }
