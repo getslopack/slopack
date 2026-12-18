@@ -38,10 +38,11 @@ const (
 type result struct {
 	exit   int
 	report struct {
-		Status        string `json:"status"`
-		PlanID        string `json:"plan_id"`
-		SnapshotID    string `json:"snapshot_id"`
-		AchievedLevel string `json:"achieved_level"`
+		Status        string                 `json:"status"`
+		PlanID        string                 `json:"plan_id"`
+		SnapshotID    string                 `json:"snapshot_id"`
+		Checkpoints   []reporting.Checkpoint `json:"checkpoints"`
+		AchievedLevel string                 `json:"achieved_level"`
 		Checks        []struct {
 			ID     string `json:"id"`
 			Status string `json:"status"`

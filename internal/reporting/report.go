@@ -87,6 +87,15 @@ type ManualAction struct {
 	ConfigFragment string `json:"config_fragment,omitempty"`
 }
 
+type Checkpoint struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	CreatedAt   string `json:"created_at"`
+	SizeBytes   int64  `json:"size_bytes"`
+	Consistency string `json:"consistency"`
+	Status      Status `json:"status"`
+}
+
 // Report is the result of one command. Fields are added compatibly; text
 // output is for people and is not an API.
 type Report struct {
@@ -97,6 +106,7 @@ type Report struct {
 	Project        string           `json:"project,omitempty"`
 	PlanID         string           `json:"plan_id,omitempty"`
 	SnapshotID     string           `json:"snapshot_id,omitempty"`
+	Checkpoints    []Checkpoint     `json:"checkpoints,omitempty"`
 	RequestedLevel Level            `json:"requested_level,omitempty"`
 	AchievedLevel  Level            `json:"achieved_level,omitempty"`
 	Signature      *Signature       `json:"signature,omitempty"`

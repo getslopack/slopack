@@ -15,6 +15,10 @@ import (
 // non-nil, so JSON clients always see the same keys.
 func (r *Report) redacted(red *policy.Redactor) Report {
 	out := *r
+	out.Checkpoints = slices.Clone(r.Checkpoints)
+	for i := range out.Checkpoints {
+		out.Checkpoints[i].Label = red.Redact(out.Checkpoints[i].Label)
+	}
 	issues := func(in []Issue) []Issue {
 		res := make([]Issue, len(in))
 		for i, is := range in {
@@ -60,6 +64,12 @@ func (r *Report) WriteText(w io.Writer, red *policy.Redactor) error {
 		return err
 	}
 	fmt.Fprintf(&b, "%s: %s\n", out.Command, strings.ToUpper(string(out.Status)))
+	if out.Command == "history" && out.Status == StatusPassed && len(out.Checkpoints) == 0 {
+		b.WriteString("No checkpoints for this project.\n")
+	}
+	for _, cp := range out.Checkpoints {
+		fmt.Fprintf(&b, "%s  %s  %s  %s  %d bytes  %q\n", cp.ID, cp.CreatedAt, cp.Status, cp.Consistency, cp.SizeBytes, cp.Label)
+	}
 	if out.Project != "" {
 		fmt.Fprintf(&b, "Project: %s\n", out.Project)
 	}

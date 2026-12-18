@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
-
-	"filippo.io/age"
 )
 
 // TestMigrationRecovery keeps the broken project running throughout restore.
@@ -81,24 +79,16 @@ func TestMigrationRecovery(t *testing.T) {
 		}
 	}
 	check(src, want)
-	id, err := age.GenerateHybridIdentity()
-	if err != nil {
-		t.Fatal(err)
-	}
-	key := filepath.Join(t.TempDir(), "key.txt")
-	write(key, id.String()+"\n")
-	path := filepath.Join(t.TempDir(), "before.slopack")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	app := dockerCompose(t, src, "", "ps", "-q", "app")
 	start := time.Now()
-	snap := slopack(t, "snapshot", "--project-dir", src, "--consistency", "quiesced", "--output", path, "--recipient", id.Recipient().String())
-	if snap.exit != 0 {
+	snap := slopack(t, "checkpoint", "before migration", "--project-dir", src, "--consistency", "quiesced")
+	if snap.exit != 0 || len(snap.report.Checkpoints) != 1 || snap.report.AchievedLevel != "integrity" {
 		t.Fatal(snap.raw)
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("quiesced snapshot: %s, %d bytes", time.Since(start), info.Size())
+	cp := snap.report.Checkpoints[0]
+	t.Logf("quiesced checkpoint: %s, %d bytes", time.Since(start), cp.SizeBytes)
 	check(src, want)
 	// Docker's event history is bounded. Missing timings are not a test failure.
 	events := dockerOutput(t, "events", "--since", "2m", "--until", time.Now().UTC().Format(time.RFC3339Nano), "--filter", "container="+app,
@@ -123,7 +113,7 @@ func TestMigrationRecovery(t *testing.T) {
 	t.Log("Git restored the server, but the API still returns 503 (missing column)")
 
 	down(t, dst)
-	args := []string{"restore", path, "--target", dst, "--identity", key, "--start"}
+	args := []string{"restore", cp.ID, "--project-dir", src, "--to", dst, "--start"}
 	start = time.Now()
 	dry := slopack(t, append(args, "--dry-run")...)
 	if dry.exit != 0 || dry.report.PlanID == "" {

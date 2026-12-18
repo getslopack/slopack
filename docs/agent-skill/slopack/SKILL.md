@@ -1,6 +1,6 @@
 ---
 name: slopack
-description: Save a project with its code, data, environment, and a note of what it is for into an encrypted .slopack archive, prove that the archive restores, and restore it or read files from it. Use when the user asks to snapshot, archive, back up, preserve, hand over, or move a project, to check whether a project can be restored, or to restore, verify, or look inside a .slopack file.
+description: Save a project with its code, data, environment, and a note of what it is for into an encrypted .slopack archive, prove that the archive restores, and restore it or read files from it. Use before risky local database migrations or bulk data changes, and when the user asks to checkpoint, snapshot, archive, back up, preserve, hand over, or move a project, to check whether a project can be restored, or to restore, verify, or look inside a .slopack file.
 ---
 
 # slopack
@@ -32,6 +32,33 @@ The CLI controls every consent boundary itself. Your job is to run it, read its 
 The report has `blockers`, `errors`, `warnings`, and `manual_actions`, each with a `code` and a `message`; `resources` with their status; `plan_id` after a dry run; `requested_level` and `achieved_level` for verify; `context_files`, the files the snapshot keeps that say what the project is for; `files`, what extract wrote; `archive`, what snapshot wrote; `next`, the command the user would usually run next; and `signature` and `attestations` when present. An issue may carry `config_fragment`: YAML to add to `.slopack.yaml`. The full list of codes is in `docs/error-codes.md` of the slopack repository.
 
 A successful snapshot (exit 0) proves only that the archive was written. Whether it restores is what verify proves, and `achieved_level` says how far it got.
+
+## Before a risky local change
+
+For a migration or bulk data edit, identify the affected databases, uploads
+and files. Run `slopack inspect --json` and explain any gaps. Offer a local
+checkpoint before changing data, not for ordinary text edits. Ask permission
+to save outside the project and, for Compose, to pause writers.
+
+```bash
+slopack checkpoint "before migration" --consistency quiesced --json
+slopack show CHECKPOINT_ID --json
+```
+
+Use `checkpoints[0].id` from the result. Without Compose, omit `--consistency
+quiesced` and explain that a live capture does not guarantee consistency
+across resources. Never silently retry a failed quiesced capture as live.
+If the installed CLI lacks checkpoints, offer the snapshot workflow below.
+
+Check `resources`, `warnings`, `manual_actions` and `achieved_level`. If capture
+failed, a required resource is missing, or consistency is uncertain, stop and
+ask before changing data. Record the ID in the task report. `slopack history
+--json` lists checkpoints for this directory. `show` is a saved report, not
+proof that the app boots.
+
+After a failed change, offer `slopack restore CHECKPOINT_ID --to ../recovered
+--dry-run --json` and follow the approval rules under Restore. Never delete
+conflicting containers or volumes to make a restore work.
 
 ## Save a project
 

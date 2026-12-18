@@ -58,6 +58,35 @@ gh attestation verify slopack_0.1.0-alpha.4_linux_amd64.tar.gz --repo getslopack
 
 You will also need Docker with Compose v2 for a Compose project, or mise to restore one without Docker (and Docker to verify it, unless `--on-host`). slopack makes its own key, so you need no key tools. The first time slopack copies a volume, Docker pulls its small helper image; see [docs/compatibility.md](docs/compatibility.md#docker-volumes).
 
+## Before a risky migration (experimental, build from this branch)
+
+Git can put the code back, but not a dropped column or a deleted upload.
+In a running Compose project, save a local checkpoint before an agent changes data:
+
+```bash
+slopack checkpoint "before auth migration" --consistency quiesced
+slopack history
+slopack show cp_012345abcdef
+slopack restore cp_012345abcdef --to ../auth-recovered --start
+```
+
+Use the ID printed by `checkpoint`. `quiesced` temporarily stops Compose
+writers; it cannot stop outside writers. Omit it for a live snapshot without
+a cross-resource consistency guarantee. Check the resources and warnings
+before proceeding. A checkpoint verifies archive integrity, not application startup.
+Restore still requires approval. It never rolls back in place.
+
+These commands accept `--json` and `--project-dir DIR` (default: current
+directory). `checkpoints` lists IDs, labels, timestamps, sizes, consistency
+modes and capture statuses; `show` reads the saved report, not a fresh check.
+Labels appear in output, so don't put secrets in them.
+
+Each checkpoint is a full encrypted `.slopack` archive and encrypted report
+under `$XDG_STATE_HOME/slopack/checkpoints` (default `~/.local/state/slopack/checkpoints`).
+History belongs to the physical directory path: moving the project changes
+which history you see. Keep the state directory and your slopack key outside
+the project. There is no automatic pruning. See the [recovery test](tests/fixtures/compose-recovery/README.md).
+
 ## A quick tour
 
 **1. Look before you leap.** In the project's directory, `inspect` tells you whether the project can be packed, what the archive would hold, and what it would leave out, with the `.slopack.yaml` lines that fix a problem. It changes nothing, needs no key, and does not even need Docker running:
@@ -140,7 +169,7 @@ slopack extract ../app.slopack --target ../app-notes
 ## Good to know
 
 - The restored Compose project is named after the target directory, unless the compose file sets `name:`. slopack will not reuse a name Docker already knows, so give the copy a different directory name than the original.
-- A restore starts the database services to load their dumps, and with `--start` the whole project, with the ports and `container_name` of the compose file. If the original project is running on the same machine and publishes the same ports, stop it first.
+- Restore checks [Compose conflicts](docs/compatibility.md) after writing files and before starting services. Stopping the original may free ports, but stopped containers still own their names. Prefer project-scoped volumes and networks, relative bind mounts and dynamic ports.
 - An archive that can be restored only on some systems, because of `platforms` in the config or file names another system cannot hold, says so in the snapshot report and in `RESTORE.md`. Add `--require-portable` to make that an error instead.
 - slopack keeps a lock and a small journal in `.slopack/` inside the project and never packs it. Add `.slopack/` to your `.gitignore`.
 - To let a coding agent (Cursor, Claude Code, Codex) drive slopack, install the [Agent Skill](docs/agent-skill/README.md). It runs the CLI with `--json` and asks you before every step the CLI would ask about.
