@@ -78,6 +78,7 @@ func (f *findings) add(list *[]string, format string, args ...any) {
 
 // external is a top-level volume, network, secret or config.
 type external struct {
+	Name       string            `json:"name"`
 	External   bool              `json:"external"`
 	Driver     string            `json:"driver"`
 	DriverOpts map[string]string `json:"driver_opts"`

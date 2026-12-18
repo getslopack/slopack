@@ -472,9 +472,7 @@ func (c *Compose) PrepareRuntime(ctx context.Context) error {
 	if err := c.run(ctx, platform.Command{Stdout: &cfg}, "config", "--format", "json"); err != nil {
 		return err
 	}
-	var parsed struct {
-		Name string `json:"name"`
-	}
+	var parsed restoreConfig
 	if err := json.Unmarshal(cfg.Bytes(), &parsed); err != nil || !projectName.MatchString(parsed.Name) {
 		return invalid("cannot read the project name from the compose configuration")
 	}
@@ -496,6 +494,9 @@ func (c *Compose) PrepareRuntime(ctx context.Context) error {
 				"Docker already has %s of Compose project %q; restore into a directory with another name",
 				check.what, parsed.Name)}
 		}
+	}
+	if err := c.checkConflicts(ctx, parsed); err != nil {
+		return err
 	}
 	c.prepared = true
 	return nil

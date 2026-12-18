@@ -129,6 +129,7 @@ var codes = map[domain.Code]codeInfo{
 	"compose.image_unpinned":      {SeverityWarning, ExitOK},
 	"compose.invalid_argument":    {SeverityError, ExitInput},
 	"compose.project_exists":      {SeverityBlocker, ExitBlocked},
+	"compose.resource_conflict":   {SeverityBlocker, ExitBlocked},
 	"compose.sandbox_refused":     {SeverityBlocker, ExitBlocked},
 	"compose.not_isolated":        {SeverityError, ExitFailed},
 	"compose.not_captured":        {SeverityWarning, ExitPartial},

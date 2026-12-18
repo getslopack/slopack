@@ -158,7 +158,9 @@ Keys are checked against an allowlist; a key that is not listed is unsupported u
 
 **Unsupported** (`compose.unsupported_key`): any other key blocks the snapshot, for example `sysctls`, `cgroup_parent`, `label_file`, or `mac_address`, as do volume mounts of other types. The blocker lists up to 10 of them.
 
-**Kept as they are:** `container_name` and published `ports`. A restore starts the database services with them, and `--start` every service, so it fails if the original project runs on the same machine with the same names or ports; stop the original first.
+**Restore conflicts:** after writing the target files, before starting even the database, restore checks the resolved Compose configuration. A different project name does not isolate explicit names: existing container names (including stopped containers), volume names and network names block restore. External volumes and networks, non-local volumes, volume driver options and bind mounts outside the target also block it (`compose.resource_conflict`). Use project-relative bind sources and project-scoped resources.
+
+Fixed published TCP and UDP ports are probed on the local host for all services. Docker chooses dynamic ports and ports from ranges. A probe does not reserve a port, see a remote daemon's listeners or guarantee that Docker can publish it. Restore does not rewrite `container_name`, ports, credentials or application URLs. It is not a sandbox. A dry run alone does not perform these runtime checks.
 
 `restore --start` runs `docker compose up --detach --wait --no-build --pull never` on the whole project once the data is imported, so a service that exits or never becomes healthy fails the restore, and the services are stopped again with their data kept. The report lists the result as the check `start runtime:main`.
 
