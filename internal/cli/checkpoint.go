@@ -81,6 +81,12 @@ func checkpoints(ctx context.Context, args []string, streams IO, w Wiring, versi
 	dir := fs.String("project-dir", ".", "")
 	asJSON := fs.Bool("json", false, "")
 	mode := manifest.ConsistencyLive
+	var dry bool
+	var remove list
+	if cmd == "prune" {
+		fs.BoolVar(&dry, "dry-run", false, "")
+		fs.Var(&remove, "delete", "")
+	}
 	if cmd == "checkpoint" {
 		fs.StringVar(&mode, "consistency", mode, "")
 	}
@@ -99,9 +105,19 @@ func checkpoints(ctx context.Context, args []string, streams IO, w Wiring, versi
 		}
 		rep, err := saveCheckpoint(ctx, streams, w, version, *dir, store, pos[0], mode)
 		return rep, *asJSON, err
-	case "show":
+	case "prune":
+		if len(pos) != 0 || (dry && len(remove) != 0) || (!dry && (len(remove) != 1 || !checkpointID.MatchString(remove[0]))) {
+			return nil, *asJSON, usageError("use prune --dry-run or prune --delete CHECKPOINT")
+		}
+		rep, err := prune(ctx, store, strings.Join(remove, ""))
+		return rep, *asJSON, err
+	case "show", "pin", "unpin":
 		if len(pos) != 1 || !checkpointID.MatchString(pos[0]) {
-			return nil, *asJSON, usageError("show takes one checkpoint ID")
+			return nil, *asJSON, usageError("%s takes one checkpoint ID", cmd)
+		}
+		if cmd != "show" {
+			rep, err := setPin(store, pos[0], cmd)
+			return rep, *asJSON, err
 		}
 		rep, err := readCheckpoint(store, pos[0])
 		return rep, *asJSON, err
@@ -109,27 +125,32 @@ func checkpoints(ctx context.Context, args []string, streams IO, w Wiring, versi
 		if len(pos) != 0 {
 			return nil, *asJSON, usageError("history takes no arguments")
 		}
-		rep := reporting.New(application.NewID(), cmd)
-		entries, err := os.ReadDir(store)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, *asJSON, err
-		}
-		for _, entry := range entries {
-			if !entry.IsDir() || !checkpointID.MatchString(entry.Name()) {
-				continue
-			}
-			item, err := readCheckpoint(store, entry.Name())
-			if err != nil {
-				rep.Add(err)
-				continue
-			}
-			rep.Checkpoints = append(rep.Checkpoints, item.Checkpoints[0])
-		}
-		slices.SortFunc(rep.Checkpoints, func(a, b reporting.Checkpoint) int {
-			return strings.Compare(b.CreatedAt, a.CreatedAt)
-		})
-		return rep, *asJSON, nil
+		return history(store), *asJSON, nil
 	}
+}
+
+func history(store string) *reporting.Report {
+	rep := reporting.New(application.NewID(), "history")
+	entries, err := os.ReadDir(store)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		rep.Add(err)
+		return rep
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !checkpointID.MatchString(entry.Name()) {
+			continue
+		}
+		item, err := readCheckpoint(store, entry.Name())
+		if err != nil {
+			rep.Add(err)
+			continue
+		}
+		rep.Checkpoints = append(rep.Checkpoints, item.Checkpoints[0])
+	}
+	slices.SortFunc(rep.Checkpoints, func(a, b reporting.Checkpoint) int {
+		return strings.Compare(b.CreatedAt, a.CreatedAt)
+	})
+	return rep
 }
 
 // Publish the encrypted archive and its encrypted report in one rename.
@@ -207,5 +228,10 @@ func readCheckpoint(store, id string) (*reporting.Report, error) {
 	}
 	rep.Command, rep.OperationID = "show", application.NewID()
 	rep.Archive = checkpointPath(store, id)
+	_, err = os.Lstat(filepath.Join(store, id, "pinned"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	rep.Checkpoints[0].Pinned = err == nil
 	return &rep, nil
 }

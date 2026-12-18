@@ -77,6 +77,8 @@ const usage = `usage:
   slopack checkpoint LABEL [--project-dir DIR] [--consistency live|quiesced] [--json]
   slopack history [--project-dir DIR] [--json]
   slopack show CHECKPOINT [--project-dir DIR] [--json]
+  slopack pin|unpin CHECKPOINT [--project-dir DIR] [--json]
+  slopack prune (--dry-run | --delete CHECKPOINT) [--project-dir DIR] [--json]
   slopack restore ARCHIVE|CHECKPOINT [--target DIR | --to DIR] [--project-dir DIR] [--identity FILE | --passphrase] [--start] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
   slopack verify ARCHIVE [--identity FILE | --passphrase] [--level integrity|boot|application] [--allow-network] [--on-host] [--attest [--sign-key FILE]] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
   slopack key [--json]
@@ -109,7 +111,7 @@ func Run(ctx context.Context, args []string, io IO, w Wiring, version string) in
 		rep, json, err = inspect(ctx, args[1:], w)
 	case "snapshot", "archive":
 		rep, json, err = snapshot(ctx, args[1:], io, w, version)
-	case "checkpoint", "history", "show":
+	case "checkpoint", "history", "show", "pin", "unpin", "prune":
 		rep, json, err = checkpoints(ctx, args, io, w, version)
 	case "restore":
 		rep, json, err = restore(ctx, args[1:], io, w)

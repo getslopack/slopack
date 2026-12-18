@@ -67,7 +67,20 @@ func (r *Report) WriteText(w io.Writer, red *policy.Redactor) error {
 	if out.Command == "history" && out.Status == StatusPassed && len(out.Checkpoints) == 0 {
 		b.WriteString("No checkpoints for this project.\n")
 	}
+	if p := out.Prune; p != nil {
+		action := "Deleted"
+		if p.DryRun {
+			action = "Would delete"
+		}
+		fmt.Fprintf(&b, "%s %d checkpoint(s), %d archive bytes\n", action, len(out.Checkpoints), p.Bytes)
+		if p.KeptID != "" {
+			fmt.Fprintf(&b, "Protected (integrity checked): %s\n", p.KeptID)
+		}
+	}
 	for _, cp := range out.Checkpoints {
+		if cp.Pinned {
+			b.WriteString("[pinned] ")
+		}
 		fmt.Fprintf(&b, "%s  %s  %s  %s  %d bytes  %q\n", cp.ID, cp.CreatedAt, cp.Status, cp.Consistency, cp.SizeBytes, cp.Label)
 	}
 	if out.Project != "" {

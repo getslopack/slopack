@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/getslopack/slopack/internal/journal"
 	"github.com/getslopack/slopack/internal/reporting"
 )
 
@@ -15,15 +16,7 @@ func TestCheckpointLifecycle(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Chdir(t.TempDir())
-	run := func(args ...string) reporting.Report {
-		t.Helper()
-		r := cli(t, "", false, append(args, "--json")...)
-		var rep reporting.Report
-		if r.exit != 0 || json.Unmarshal([]byte(r.out), &rep) != nil || rep.Command != args[0] {
-			t.Fatalf("%v: %s", args, r.out)
-		}
-		return rep
-	}
+	run := checkpointRunner(t)
 	if len(run("history").Checkpoints) != 0 {
 		t.Fatal("new project has history")
 	}
@@ -81,6 +74,75 @@ func TestCheckpointLifecycle(t *testing.T) {
 	}
 	if r := cli(t, "", false, "show", "../"+id); r.exit == 0 {
 		t.Fatal("accepted a path as a checkpoint ID")
+	}
+}
+
+func checkpointRunner(t *testing.T) func(...string) reporting.Report {
+	return func(args ...string) reporting.Report {
+		t.Helper()
+		r := cli(t, "", false, append(args, "--json")...)
+		var rep reporting.Report
+		if r.exit != 0 || json.Unmarshal([]byte(r.out), &rep) != nil || rep.Command != args[0] {
+			t.Fatalf("%v: %s", args, r.out)
+		}
+		return rep
+	}
+}
+
+func TestPrune(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	run := checkpointRunner(t)
+	first := run("checkpoint", "first")
+	id := first.Checkpoints[0].ID
+	second := run("checkpoint", "second")
+	newest := second.Checkpoints[0].ID
+	preview := run("prune", "--dry-run")
+	if len(preview.Checkpoints) != 1 || preview.Checkpoints[0].ID != id || len(run("history").Checkpoints) != 2 {
+		t.Fatalf("unexpected preview: %+v", preview)
+	}
+	if preview.Prune == nil || !preview.Prune.DryRun || preview.Prune.KeptID != newest || preview.Prune.Bytes != first.Checkpoints[0].SizeBytes {
+		t.Fatalf("incorrect preview totals: %+v", preview.Prune)
+	}
+	lock, err := journal.Acquire(filepath.Dir(filepath.Dir(first.Archive)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy := cli(t, "", false, "prune", "--delete", id, "--json")
+	if err := lock.Release(); err != nil || busy.exit != reporting.ExitBlocked {
+		t.Fatalf("concurrent prune: %v, %s", err, busy.out)
+	}
+	run("pin", id)
+	if !run("show", id).Checkpoints[0].Pinned || len(run("prune", "--dry-run").Checkpoints) != 0 {
+		t.Fatal("pinned checkpoint offered for deletion")
+	}
+	for _, args := range [][]string{{"prune"}, {"prune", id}, {"prune", "--delete", id}, {"prune", "--delete", newest},
+		{"prune", "--delete", "../" + id}, {"prune", "--dry-run", "--delete", id}} {
+		if r := cli(t, "", false, args...); r.exit == 0 {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+	run("unpin", id)
+	if err := os.WriteFile(second.Archive, []byte("broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := cli(t, "", false, "prune", "--delete", id); r.exit == 0 {
+		t.Fatal("discarded last intact checkpoint")
+	}
+	run("checkpoint", "replacement")
+	extra := filepath.Join(filepath.Dir(second.Archive), "unrelated")
+	if err := os.WriteFile(extra, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := cli(t, "", false, "prune", "--delete", newest); r.exit != reporting.ExitBlocked {
+		t.Fatalf("unrelated file was not protected: %s", r.out)
+	}
+	if deleted := run("prune", "--delete", id); deleted.Prune.DryRun || deleted.Prune.Bytes != preview.Prune.Bytes {
+		t.Fatalf("incorrect deletion result: %+v", deleted)
+	}
+	if _, err := os.Stat(first.Archive); !os.IsNotExist(err) || len(run("history").Checkpoints) != 2 {
+		t.Fatalf("selected archive not deleted or unrelated archive lost: %v", err)
 	}
 }
 

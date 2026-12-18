@@ -94,6 +94,7 @@ type Checkpoint struct {
 	SizeBytes   int64  `json:"size_bytes"`
 	Consistency string `json:"consistency"`
 	Status      Status `json:"status"`
+	Pinned      bool   `json:"pinned"`
 }
 
 // Report is the result of one command. Fields are added compatibly; text
@@ -107,6 +108,7 @@ type Report struct {
 	PlanID         string           `json:"plan_id,omitempty"`
 	SnapshotID     string           `json:"snapshot_id,omitempty"`
 	Checkpoints    []Checkpoint     `json:"checkpoints,omitempty"`
+	Prune          *PruneResult     `json:"prune,omitempty"`
 	RequestedLevel Level            `json:"requested_level,omitempty"`
 	AchievedLevel  Level            `json:"achieved_level,omitempty"`
 	Signature      *Signature       `json:"signature,omitempty"`
@@ -134,6 +136,12 @@ type Report struct {
 	ManualActions []ManualAction `json:"manual_actions"`
 	Cleanup       ItemStatus     `json:"cleanup"`
 	DurationMS    int64          `json:"duration_ms"`
+}
+
+type PruneResult struct {
+	DryRun bool   `json:"dry_run"`
+	Bytes  int64  `json:"archive_bytes"`
+	KeptID string `json:"kept_id,omitempty"`
 }
 
 // Signature is who signed the archive: status is signed, unknown_signer,

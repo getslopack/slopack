@@ -85,7 +85,15 @@ Each checkpoint is a full encrypted `.slopack` archive and encrypted report
 under `$XDG_STATE_HOME/slopack/checkpoints` (default `~/.local/state/slopack/checkpoints`).
 History belongs to the physical directory path: moving the project changes
 which history you see. Keep the state directory and your slopack key outside
-the project. There is no automatic pruning. See the [recovery test](tests/fixtures/compose-recovery/README.md).
+the project. There is no automatic pruning. See the [recovery test](tests/fixtures/compose-recovery/README.md)
+or [try the local pilot](docs/checkpoint-pilot.md).
+
+Use `slopack pin ID` to keep a checkpoint and `slopack unpin ID` to release
+it. `slopack prune --dry-run` lists eligible IDs and archive bytes without
+deleting anything. `slopack prune --delete ID` permanently deletes **one**
+eligible checkpoint. Both commands recheck archive integrity without starting
+the app. Only unpinned checkpoints older than the newest complete capture
+that passes this check are eligible. A partial capture cannot replace it.
 
 ## A quick tour
 
