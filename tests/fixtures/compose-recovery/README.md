@@ -29,3 +29,22 @@ installation, startup and the API request. Container downtime measures Docker
 `die` to `start` when events are available, not time to the first healthy
 request. This tiny fixture tests local recovery, not fixed host ports,
 explicitly shared resources, offline recovery or transfer to another machine.
+
+## Medium dataset
+
+```sh
+SLOPACK_DOCKER_TESTS=1 SLOPACK_RECOVERY_MEDIUM=1 go test -count=5 -v -run '^TestMigrationRecovery$' ./cmd/slopack
+```
+
+This adds 65,536 rows of 1 KiB random payloads (73.5 MiB on disk in this
+run) and a 64 MiB random upload referenced by the user. The migration drops
+the table and deletes the upload. The API response includes the upload's
+SHA-256. The test also compares the restored row count and ordered digest
+after timing the first successful API response.
+
+Local baseline, five runs: Go 1.27.5 on macOS arm64, Docker 29.10.1
+(10 CPUs, 7.65 GiB), Compose 5.8.1, PostgreSQL 17.12, Node.js 22.23.2.
+Images were present locally; each fresh app container installs dependencies.
+Median / worst: checkpoint 4.86 / 4.93 s, container downtime 3.89 / 3.98 s,
+restore 6.12 / 6.17 s. Median archive size: 144,069,564 bytes. This is
+a small local workload, not a throughput estimate for production databases.

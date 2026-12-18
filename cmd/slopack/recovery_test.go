@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -61,15 +62,27 @@ func TestMigrationRecovery(t *testing.T) {
 	status := git(src, "status", "--porcelain")
 	down(t, src)
 	dockerCompose(t, src, "", "up", "--detach", "--wait")
-	sql := func(query string) string {
+	sql := func(dir, query string) string {
 		t.Helper()
-		return dockerCompose(t, src, "", "exec", "-T", "db", "psql", "-XAt", "-U", "app", "-v", "ON_ERROR_STOP=1", "-c", query)
+		return dockerCompose(t, dir, "", "exec", "-T", "db", "psql", "-XAt", "-U", "app", "-v", "ON_ERROR_STOP=1", "-c", query)
 	}
-	sql(`create table users(id int primary key, name text, avatar text);
+	sql(src, `create table users(id int primary key, name text, avatar text);
 		insert into users values (1, 'Ada', 'ada.svg')`)
 	const avatar = `<svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg>`
 	dockerCompose(t, src, avatar, "exec", "-T", "app", "sh", "-c", "cat > /uploads/ada.svg")
 	want := fmt.Sprintf("200 Ada:ada.svg:%x", sha256.Sum256([]byte(avatar)))
+	const digest = `select count(*), md5(string_agg(md5(payload), '' order by id)) from events`
+	var eventsDigest string
+	if os.Getenv("SLOPACK_RECOVERY_MEDIUM") == "1" {
+		sql(src, `create extension pgcrypto;
+			create table events as select id, gen_random_bytes(1024) as payload from generate_series(1,65536) id;
+			update users set avatar = 'avatar.bin'`)
+		eventsDigest = sql(src, digest)
+		hash := dockerCompose(t, src, "", "exec", "-T", "app", "sh", "-ec",
+			"dd if=/dev/urandom of=/uploads/avatar.bin bs=1048576 count=64 2>/dev/null; sha256sum /uploads/avatar.bin")
+		want = "200 Ada:avatar.bin:" + strings.Fields(hash)[0]
+		t.Logf("medium: PostgreSQL events table %s bytes, extra upload 67108864 bytes", sql(src, "select pg_total_relation_size('events')"))
+	}
 	check := func(dir, expected string) {
 		t.Helper()
 		got := dockerCompose(t, dir, "", "exec", "-T", "app", "node", "-e",
@@ -101,7 +114,11 @@ func TestMigrationRecovery(t *testing.T) {
 	server := filepath.Join(src, "src/server.js")
 	original := read(server)
 	write(server, "// migration in progress\n")
-	sql("alter table users drop column avatar; update users set name = 'broken'")
+	sql(src, "alter table users drop column avatar; update users set name = 'broken'")
+	if eventsDigest != "" {
+		sql(src, "drop table events")
+		dockerCompose(t, src, "", "exec", "-T", "app", "rm", "/uploads/avatar.bin")
+	}
 	dockerCompose(t, src, "", "exec", "-T", "app", "rm", "/uploads/ada.svg")
 	git(src, "restore", "--", "src/server.js")
 	if read(server) != original {
@@ -124,13 +141,16 @@ func TestMigrationRecovery(t *testing.T) {
 	}
 	check(dst, want)
 	t.Logf("restore including plan, startup and API check: %s", time.Since(start))
+	if eventsDigest != "" && sql(dst, digest) != eventsDigest {
+		t.Error("restored events differ from the original rows")
+	}
 	if read(filepath.Join(dst, "src/server.js")) != original || read(filepath.Join(dst, ".env")) != read(filepath.Join(src, ".env")) ||
 		git(dst, "status", "--porcelain") != status || git(dst, "show", ":notes.md") != "staged\n" ||
 		read(filepath.Join(dst, "notes.md")) != "unstaged\n" || read(filepath.Join(dst, "draft.md")) != "untracked\n" {
 		t.Error("restored files or Git state differ from the snapshot")
 	}
 	check(src, "503 42703")
-	if sql("select name from users where id = 1") != "broken" || git(src, "status", "--porcelain") != status {
+	if sql(src, "select name from users where id = 1") != "broken" || git(src, "status", "--porcelain") != status {
 		t.Error("restore changed the source project")
 	}
 	dockerCompose(t, src, "", "exec", "-T", "app", "test", "!", "-e", "/uploads/ada.svg")
