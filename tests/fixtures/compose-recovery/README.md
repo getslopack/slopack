@@ -48,3 +48,31 @@ Images were present locally; each fresh app container installs dependencies.
 Median / worst: checkpoint 4.86 / 4.93 s, container downtime 3.89 / 3.98 s,
 restore 6.12 / 6.17 s. Median archive size: 144,069,564 bytes. This is
 a small local workload, not a throughput estimate for production databases.
+
+With `pg_dump -Fc -Z1` during quiescence, five runs on the same setup
+gave median / worst: checkpoint 3.08 / 3.36 s, container downtime
+2.07 / 2.25 s, restore 5.94 / 6.08 s. Median archive size: 146,055,060
+bytes (+1.4%). The main gain is during capture.
+
+After batching PostgreSQL catalog queries, overlapping the libc probe,
+and skipping payload writes during integrity checks and restore planning,
+another five runs gave median / worst: checkpoint 2.92 / 3.14 s, container
+downtime 1.99 / 2.18 s, restore 5.93 / 6.05 s. Median restore phases:
+0.28 s planning, 5.49 s applying the plan including startup, 0.16 s API
+check. The change in overall restore time is within run-to-run variation.
+
+Overlapping the uploads import with PostgreSQL after its target checks
+gave median / worst restore of 5.68 / 5.74 s in five runs. Median phases:
+0.28 s planning, 5.23 s applying the plan including startup, 0.16 s API
+check. Both imports must finish successfully before the app starts.
+
+Reading Docker health status directly through Compose `ps` after detached
+startup gave median / worst restore of 4.83 / 4.88 s in five runs. Median
+phases: 0.29 s planning, 4.36 s applying the plan including startup, 0.16 s
+API check. Both health checks still run at the fixture's original 1 s interval.
+
+Set `SLOPACK_RECOVERY_MEDIUM=repeated` to exercise compressible rows
+instead: each row repeats its own 32-byte hash 32 times. The upload stays
+random. In a single comparison, disabling dump compression (`-Z0`) took
+2.93 s to checkpoint this workload versus 2.12 s at `-Z1`. Both the
+dump and its verification stream pass through Docker.

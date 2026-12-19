@@ -83,13 +83,12 @@ func Verify(ctx context.Context, in VerifyInput) *reporting.Report {
 
 // verifyIntegrity returns the manifest of an archive that passed.
 func verifyIntegrity(in VerifyInput, rep *reporting.Report) []byte {
-	x, err := extract(in.Archive, in.Identities, in.StagingParent, in.Limits)
+	x, err := readArchive(in.Archive, in.Identities, in.StagingParent, in.Limits, true)
 	if err != nil {
 		rep.Add(err)
 		rep.Checks = append(rep.Checks, reporting.CheckResult{ID: "integrity", Status: reporting.ItemFailed})
 		return nil
 	}
-	defer func() { _ = x.Remove() }()
 	rep.SnapshotID = x.Manifest.SnapshotID
 	if !checkSignature(x, in.Trust, rep) {
 		rep.Checks = append(rep.Checks, reporting.CheckResult{ID: "integrity", Status: reporting.ItemBlocked})

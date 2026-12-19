@@ -20,6 +20,10 @@ type AdapterDescriptor struct {
 // SQLite: no runtime serves it, so it does not depend on one.
 const FeatureEmbedded domain.Feature = "embedded"
 
+// FeatureConcurrentImport marks storage that can be restored alongside a
+// database once the runtime has started its services and checked the target.
+const FeatureConcurrentImport domain.Feature = "concurrent_import"
+
 // Adapter is implemented by every adapter. An adapter implements only the
 // phase interfaces below that match the phases it declares.
 type Adapter interface {
@@ -91,6 +95,9 @@ type RestoreInput struct {
 	// starts the services it needs; the core stops them at cleanup. Nil if
 	// the resource does not run inside one.
 	Runtime RuntimeController
+	// OnImportReady, if set, may be called once after service startup and
+	// target checks to let the core overlap an independent storage import.
+	OnImportReady func()
 	// DecodeMetadata strictly decodes the metadata returned at capture.
 	DecodeMetadata func(v any) error
 }

@@ -58,7 +58,7 @@ type Metadata struct {
 }
 
 func (v *Volume) Descriptor() contracts.AdapterDescriptor {
-	caps, err := domain.NewCapabilities([]domain.Phase{domain.PhaseCapture, domain.PhaseImportData}, nil)
+	caps, err := domain.NewCapabilities([]domain.Phase{domain.PhaseCapture, domain.PhaseImportData}, []domain.Feature{contracts.FeatureConcurrentImport})
 	if err != nil {
 		panic(err)
 	}

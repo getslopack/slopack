@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/getslopack/slopack/internal/contracts"
@@ -57,6 +58,8 @@ var (
 // adapter config.
 type Options struct {
 	Service string
+	// Quiesce favors faster dumps while the project's writers are stopped.
+	Quiesce bool
 	// User is the role slopack connects as; empty means the service's
 	// POSTGRES_USER, or postgres, as the image sets up.
 	User string
@@ -301,23 +304,25 @@ func (p *PostgreSQL) queryJSON(ctx context.Context, exec contracts.CommandExecut
 	return nil
 }
 
-// serverSQL describes the server. datlocale is datlocprovider's locale
+// serverFields describes the server. datlocale is datlocprovider's locale
 // since PostgreSQL 17, so both are read through to_jsonb.
-const serverSQL = `select json_build_object(
+const serverFields = `
   'version', current_setting('server_version_num')::int,
-  'roles', (select coalesce(json_agg(rolname), '[]') from pg_roles),
-  'extensions', (select coalesce(json_agg(name), '[]') from pg_available_extensions),
   'databases', (select coalesce(json_agg(json_build_object(
       'name', datname, 'owner', pg_get_userbyid(datdba), 'encoding', pg_encoding_to_char(encoding),
       'provider', case coalesce(to_jsonb(d)->>'datlocprovider', 'c') when 'i' then 'icu' when 'b' then 'builtin' else 'libc' end,
       'collate', datcollate, 'ctype', datctype, 'locale', coalesce(to_jsonb(d)->>'datlocale', to_jsonb(d)->>'daticulocale', ''))
     order by datname), '[]')
-    from pg_database d where datallowconn and not datistemplate));`
+    from pg_database d where datallowconn and not datistemplate)`
 
-// rolesSQL lists the roles other than predefined ones and the bootstrap
+const restoreSQL = `select json_build_object(` + serverFields + `,
+  'roles', (select coalesce(json_agg(rolname), '[]') from pg_roles),
+  'extensions', (select coalesce(json_agg(name), '[]') from pg_available_extensions));`
+
+// captureSQL lists the roles other than predefined ones and the bootstrap
 // superuser, which every server has. pg_authid needs a superuser.
-const rolesSQL = `select json_build_object(
-  'roles', (select coalesce(json_agg(json_build_object(
+const captureSQL = `select json_build_object(` + serverFields + `,
+  'captured_roles', (select coalesce(json_agg(json_build_object(
       'name', rolname, 'super', rolsuper, 'login', rolcanlogin, 'createdb', rolcreatedb, 'createrole', rolcreaterole,
       'replication', rolreplication, 'bypassrls', rolbypassrls, 'noinherit', not rolinherit,
       'connlimit', rolconnlimit, 'password', rolpassword is not null) order by rolname), '[]')
@@ -336,22 +341,30 @@ const relationsSQL = `select count(*) from pg_class c join pg_namespace n on n.o
 where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\_toast%' and n.nspname not like 'pg\_temp%';`
 
 type serverInfo struct {
-	Version    int        `json:"version"`
-	Roles      []string   `json:"roles"`
-	Extensions []string   `json:"extensions"`
-	Databases  []Database `json:"databases"`
-	LibC       string     `json:"-"`
+	CapturedRoles []Role       `json:"captured_roles"`
+	Memberships   []Membership `json:"memberships"`
+	Version       int          `json:"version"`
+	Roles         []string     `json:"roles"`
+	Extensions    []string     `json:"extensions"`
+	Databases     []Database   `json:"databases"`
+	LibC          string       `json:"-"`
 }
 
-func (p *PostgreSQL) describe(ctx context.Context, exec contracts.CommandExecutor, id domain.ResourceID, o Options) (serverInfo, error) {
+func (p *PostgreSQL) describe(ctx context.Context, exec contracts.CommandExecutor, id domain.ResourceID, o Options, sql string) (serverInfo, error) {
 	var s serverInfo
-	if err := p.queryJSON(ctx, exec, id, o, o.db(), serverSQL, &s); err != nil {
-		return s, err
-	}
+	var wg sync.WaitGroup
+	var catalogErr error
+	wg.Go(func() {
+		catalogErr = p.queryJSON(ctx, exec, id, o, o.db(), sql, &s)
+	})
 	var out bytes.Buffer
 	// musl reports no collation version, so the C library is read from ldd,
 	// which writes to stderr and, on musl, exits with 1.
 	err := p.exec(ctx, exec, id, o, contracts.ServiceCommand{Args: []string{"sh", "-c", "ldd --version 2>&1 | head -n 2"}, Stdout: &out})
+	wg.Wait()
+	if catalogErr != nil {
+		return s, catalogErr
+	}
 	if errors.Is(err, context.Canceled) {
 		return s, err
 	}
@@ -402,7 +415,7 @@ func (p *PostgreSQL) Capture(ctx context.Context, in contracts.CaptureInput, out
 			return contracts.CaptureResult{}, err
 		}
 	}
-	s, err := p.describe(ctx, in.Exec, id, o)
+	s, err := p.describe(ctx, in.Exec, id, o, captureSQL)
 	if err != nil {
 		return contracts.CaptureResult{}, err
 	}
@@ -412,15 +425,8 @@ func (p *PostgreSQL) Capture(ctx context.Context, in contracts.CaptureInput, out
 		warnings = append(warnings, &domain.Error{Code: code, Resource: id, Message: fmt.Sprintf(format, args...)})
 	}
 
-	var roles struct {
-		Roles       []Role       `json:"roles"`
-		Memberships []Membership `json:"memberships"`
-	}
-	if err := p.queryJSON(ctx, in.Exec, id, o, o.db(), rolesSQL, &roles); err != nil {
-		return contracts.CaptureResult{}, err
-	}
 	names := map[string]bool{}
-	for _, r := range roles.Roles {
+	for _, r := range s.CapturedRoles {
 		switch {
 		case r.Super:
 			return contracts.CaptureResult{}, &domain.Error{Code: CodeUnsupportedRole, Resource: id, Message: fmt.Sprintf(
@@ -431,13 +437,13 @@ func (p *PostgreSQL) Capture(ctx context.Context, in contracts.CaptureInput, out
 		}
 		names[r.Name] = true
 	}
-	meta.Roles = roles.Roles
-	for _, m := range roles.Memberships {
+	meta.Roles = s.CapturedRoles
+	for _, m := range s.Memberships {
 		if identifier.MatchString(m.Role) && names[m.Member] {
 			meta.Memberships = append(meta.Memberships, m)
 		}
 	}
-	if meta.Passwords, err = p.checkPasswords(ctx, in.Exec, id, o, roles.Roles, warn); err != nil {
+	if meta.Passwords, err = p.checkPasswords(ctx, in.Exec, id, o, s.CapturedRoles, warn); err != nil {
 		return contracts.CaptureResult{}, err
 	}
 
@@ -550,8 +556,14 @@ func (p *PostgreSQL) dump(ctx context.Context, exec contracts.CommandExecutor, i
 		_ = pr.CloseWithError(errors.New("dump check stopped"))
 		checked <- err
 	}()
+	args := []string{"pg_dump", "-Fc"}
+	if o.Quiesce {
+		// Keep the stream small on both Docker pipes (dump and check)
+		// without paying the default compression cost during downtime.
+		args = append(args, "-Z1")
+	}
 	dumpErr := p.exec(ctx, exec, id, o, contracts.ServiceCommand{
-		Args:   []string{"pg_dump", "-Fc", "--no-password", "-U", o.User, "-d", db},
+		Args:   append(args, "--no-password", "-U", o.User, "-d", db),
 		Stdout: io.MultiWriter(w, pw),
 	})
 	// A check that ended before pg_dump did is the cause; otherwise a failed
@@ -615,7 +627,7 @@ func (p *PostgreSQL) Restore(ctx context.Context, in contracts.RestoreInput, art
 	if err := in.Runtime.StartServices(ctx, o.Service); err != nil {
 		return contracts.RestoreResult{}, err
 	}
-	s, err := p.describe(ctx, in.Runtime, id, o)
+	s, err := p.describe(ctx, in.Runtime, id, o, restoreSQL)
 	if err != nil {
 		return contracts.RestoreResult{}, err
 	}
@@ -647,6 +659,9 @@ func (p *PostgreSQL) Restore(ctx context.Context, in contracts.RestoreInput, art
 		if _, err := p.query(ctx, in.Runtime, id, o, o.db(), script); err != nil {
 			return contracts.RestoreResult{}, err
 		}
+	}
+	if in.OnImportReady != nil {
+		in.OnImportReady()
 	}
 	for _, d := range meta.Databases {
 		if e, ok := existing[d.Name]; !ok {

@@ -120,6 +120,7 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 	c := captured{limits: slices.Clone(in.Platforms), context: p.context}
 	var qs quiescence
 	for _, s := range plan.Steps {
+		stepStart := time.Now()
 		var err error
 		var data json.RawMessage
 		if s.Phase == domain.PhasePack {
@@ -144,6 +145,7 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 				err = snapshotStep(ctx, in.Adapters, g, w, m, s, &c)
 			}
 		}
+		elapsed := time.Since(stepStart)
 		if rerr := record(j, s, err, data); err == nil {
 			err = rerr
 		}
@@ -157,7 +159,7 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 			return rep
 		}
 		if s.Phase == domain.PhaseCapture {
-			rep.Resources = append(rep.Resources, reporting.ResourceResult{ID: s.Resource, Status: reporting.ItemPassed})
+			rep.Resources = append(rep.Resources, reporting.ResourceResult{ID: s.Resource, Status: reporting.ItemPassed, CaptureMS: elapsed.Milliseconds()})
 		}
 	}
 	rep.SnapshotID = m.SnapshotID

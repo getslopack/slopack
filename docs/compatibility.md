@@ -162,7 +162,9 @@ Keys are checked against an allowlist; a key that is not listed is unsupported u
 
 Fixed published TCP and UDP ports are probed on the local host for all services. Docker chooses dynamic ports and ports from ranges. A probe does not reserve a port, see a remote daemon's listeners or guarantee that Docker can publish it. Restore does not rewrite `container_name`, ports, credentials or application URLs. It is not a sandbox. A dry run alone does not perform these runtime checks.
 
-`restore --start` runs `docker compose up --detach --wait --no-build --pull never` on the whole project once the data is imported, so a service that exits or never becomes healthy fails the restore, and the services are stopped again with their data kept. The report lists the result as the check `start runtime:main`.
+`restore --start` runs `docker compose up --detach --no-build --pull never` on the whole project once the data is imported. For single-container services with explicit health checks and only required `service_healthy` dependencies, Slopack reads `docker compose ps --all --format json` until every expected container is running and healthy. It also does this when starting a single database without dependencies. It waits 100 ms between queries for the first two seconds, then 500 ms. Docker runs the original checks at their configured intervals. Missing, duplicate, exited or unhealthy containers fail the restore.
+
+Other configurations, including profiles, scaling, deploy settings and services without explicit checks, use Compose's native `--wait`, as does sandbox verification. On failure Slopack stops the restored services and keeps their data. The report lists the application startup result as `start runtime:main`.
 
 ### Images
 
@@ -225,6 +227,14 @@ A `db.sqlite` resource is a database file of the project. The snapshot copies it
 ### Dump and restore
 
 `pg_dump` and `pg_restore` run inside the database service through `docker compose exec -T`. That client is the server's own version, so the client and server majors always match, and no port is published. The dump is in custom format (`-Fc`) and streams over stdout; restore streams over stdin. stdout and stderr stay separate, and exit codes are passed through: dumping a database that does not exist exits with 1.
+
+For `--consistency quiesced`, snapshots and checkpoints use `pg_dump -Fc -Z1`
+to reduce the time writers are stopped. This can produce a larger dump.
+Live captures use the PostgreSQL default compression. Both use the same
+restore path and full stream check. The optional `resources[].capture_ms`
+in JSON reports is elapsed time for that resource's capture step, including
+streaming and inline checks, rounded down to whole milliseconds. It excludes
+the final archive integrity check and is not a measure of downtime.
 
 In the spike, a database with one million rows dumped to 26 MB in 1.0 s and restored in 2.9 s.
 

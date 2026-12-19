@@ -69,12 +69,14 @@ func run(ctx context.Context, in RestoreInput, op planner.Operation, rep *report
 		rep.Add(err)
 		return false
 	}
-	x, err := extract(in.Archive, in.Identities, in.StagingParent, in.Limits)
+	x, err := readArchive(in.Archive, in.Identities, in.StagingParent, in.Limits, in.DryRun)
 	if err != nil {
 		rep.Add(err)
 		return false
 	}
-	defer func() { _ = x.Remove() }()
+	if !in.DryRun {
+		defer func() { _ = x.Remove() }()
+	}
 	m := x.Manifest
 	rep.SnapshotID = m.SnapshotID
 	if !checkSignature(x, in.Trust, rep) {
@@ -174,19 +176,49 @@ func run(ctx context.Context, in RestoreInput, op planner.Operation, rep *report
 	// results hold the result of each application check that ran, by index.
 	results := map[int]error{}
 	failed := false
-	for _, s := range plan.Steps {
+	type pendingImport struct {
+		result contracts.RestoreResult
+		err    error
+	}
+	var pending chan pendingImport
+	for i, s := range plan.Steps {
 		if s.Phase == domain.PhaseCleanup {
 			cleanups = append(cleanups, s)
 			continue
 		}
-		if failed || s.Phase == domain.PhasePreflight {
+		if (failed && pending == nil) || s.Phase == domain.PhasePreflight {
 			continue
 		}
 		var err error
-		if s.Phase == domain.PhaseCheck {
+		var res contracts.RestoreResult
+		switch {
+		case pending != nil:
+			// Join even on database or journal failure, before cleanup. Only
+			// the main goroutine updates the report and journal, in plan order.
+			done := <-pending
+			pending = nil
+			res, err = done.result, done.err
+		case s.Phase == domain.PhaseCheck:
 			err = verifyStep(ctx, reg, g, s.Resource, m.Checks, assigned[s.Resource], results)
-		} else {
-			err = restoreStep(ctx, reg, g, x.Dir, resources, s, rep)
+		case s.Phase == domain.PhaseImportData:
+			var ready func()
+			if op == planner.Restore && i+1 < len(plan.Steps) && canOverlap(reg, g, s, plan.Steps[i+1]) {
+				next := plan.Steps[i+1].Resource
+				ready = func() {
+					done := make(chan pendingImport, 1)
+					pending = done
+					go func() {
+						res, err := importData(ctx, reg, g, x.Dir, resources[next], nil)
+						done <- pendingImport{res, err}
+					}()
+				}
+			}
+			res, err = importData(ctx, reg, g, x.Dir, resources[s.Resource], ready)
+		default:
+			err = restoreStep(ctx, reg, g, s)
+		}
+		for _, w := range res.Warnings {
+			rep.Warn(w)
 		}
 		if rerr := record(j, s, err, nil); err == nil {
 			err = rerr
@@ -198,7 +230,6 @@ func run(ctx context.Context, in RestoreInput, op planner.Operation, rep *report
 			}
 		}
 		if err != nil {
-			failed = true
 			blockers := len(rep.Blockers)
 			rep.Add(err)
 			if s.Resource != "" {
@@ -208,10 +239,11 @@ func run(ctx context.Context, in RestoreInput, op planner.Operation, rep *report
 				}
 				rep.Resources = append(rep.Resources, reporting.ResourceResult{ID: s.Resource, Status: status})
 			}
-			if op == planner.Restore {
+			if op == planner.Restore && !failed {
 				rep.ManualActions = append(rep.ManualActions, reporting.ManualAction{Message: fmt.Sprintf(
 					"%s holds a partial restore; remove it, and anything the report says was created, before restoring again", in.Target)})
 			}
+			failed = true
 			continue
 		}
 		if s.Phase == domain.PhaseImportData {
@@ -430,24 +462,37 @@ func (p payloadCheck) ForResource(r domain.Resource) (contracts.Adapter, error) 
 	return a, nil
 }
 
-func restoreStep(ctx context.Context, reg *registry.Registry, g *domain.Graph, staging string, resources map[domain.ResourceID]manifest.Resource,
-	s planner.Step, rep *reporting.Report) error {
+// Only siblings whose sole dependency is the same runtime can overlap.
+// The volume adapter refuses volumes already created during service startup.
+func canOverlap(reg *registry.Registry, g *domain.Graph, db, volume planner.Step) bool {
+	if db.Phase != domain.PhaseImportData || volume.Phase != domain.PhaseImportData {
+		return false
+	}
+	a, _ := g.Resource(db.Resource)
+	b, _ := g.Resource(volume.Resource)
+	if a.Kind != domain.KindDatabase || b.Kind != domain.KindStorage ||
+		len(a.DependsOn) != 1 || !slices.Equal(a.DependsOn, b.DependsOn) {
+		return false
+	}
+	rt, _ := g.Resource(a.DependsOn[0])
+	adapter, err := reg.ForResource(b)
+	return rt.Kind == domain.KindRuntime && err == nil && adapter.Descriptor().Capabilities.Has(contracts.FeatureConcurrentImport)
+}
+
+func importData(ctx context.Context, reg *registry.Registry, g *domain.Graph, staging string, mr manifest.Resource, ready func()) (contracts.RestoreResult, error) {
+	r, a, err := adapterFor(reg, g, mr.ID)
+	if err != nil {
+		return contracts.RestoreResult{}, err
+	}
+	return a.(contracts.Restorer).Restore(ctx, contracts.RestoreInput{
+		Resource: r, Runtime: runtimeFor(r, g, reg), DecodeMetadata: mr.AdapterMetadata.Decode, OnImportReady: ready,
+	}, stagedArtifacts(staging, mr))
+}
+
+func restoreStep(ctx context.Context, reg *registry.Registry, g *domain.Graph, s planner.Step) error {
 	switch s.Phase {
 	case domain.PhaseExtract:
 		return nil
-	case domain.PhaseImportData:
-		r, a, err := adapterFor(reg, g, s.Resource)
-		if err != nil {
-			return err
-		}
-		mr := resources[s.Resource]
-		res, err := a.(contracts.Restorer).Restore(ctx, contracts.RestoreInput{
-			Resource: r, Runtime: runtimeFor(r, g, reg), DecodeMetadata: mr.AdapterMetadata.Decode,
-		}, stagedArtifacts(staging, mr))
-		for _, w := range res.Warnings {
-			rep.Warn(w)
-		}
-		return err
 	case domain.PhasePrepareRuntime:
 		_, a, err := adapterFor(reg, g, s.Resource)
 		if err != nil {
@@ -495,12 +540,14 @@ func checkTarget(dir string) error {
 	return nil
 }
 
-// extract checks the archive (L1) and unpacks it into a private staging directory.
-func extract(path string, ids []age.Identity, stagingParent string, lim archive.Limits) (*archive.Extracted, error) {
+func readArchive(path string, ids []age.Identity, stagingParent string, lim archive.Limits, checkOnly bool) (*archive.Extracted, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, unreadable("archive", path, err)
 	}
 	defer func() { _ = f.Close() }()
+	if checkOnly {
+		return archive.Check(f, ids, stagingParent, lim)
+	}
 	return archive.Extract(f, ids, stagingParent, lim)
 }

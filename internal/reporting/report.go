@@ -67,11 +67,12 @@ type Issue struct {
 }
 
 type ResourceResult struct {
-	ID      domain.ResourceID `json:"id"`
-	Status  ItemStatus        `json:"status"`
-	Kind    domain.Kind       `json:"kind,omitempty"`
-	Adapter string            `json:"adapter,omitempty"`
-	Summary string            `json:"summary,omitempty"`
+	ID        domain.ResourceID `json:"id"`
+	Status    ItemStatus        `json:"status"`
+	Kind      domain.Kind       `json:"kind,omitempty"`
+	Adapter   string            `json:"adapter,omitempty"`
+	Summary   string            `json:"summary,omitempty"`
+	CaptureMS int64             `json:"capture_ms,omitempty"`
 }
 
 type CheckResult struct {

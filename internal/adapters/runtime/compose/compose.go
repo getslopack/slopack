@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/getslopack/slopack/internal/contracts"
 	"github.com/getslopack/slopack/internal/domain"
@@ -81,10 +82,12 @@ type Compose struct {
 	opt Options
 	// prepared is set once PrepareRuntime has found the project name unused,
 	// so the project Cleanup stops is the restored one.
-	prepared bool
+	prepared       bool
+	healthServices map[string]bool
 	// sandbox is set for a project run by verify and then removed.
 	sandbox *Sandbox
 	// sel is how the project runs, found once by selection.
+	selectionMu sync.Mutex
 	resolved    bool
 	sel         Selection
 	selWarnings []error
@@ -498,6 +501,9 @@ func (c *Compose) PrepareRuntime(ctx context.Context) error {
 	if err := c.checkConflicts(ctx, parsed); err != nil {
 		return err
 	}
+	if c.sandbox == nil {
+		c.healthServices = healthServices(cfg.Bytes())
+	}
 	c.prepared = true
 	return nil
 }
@@ -556,12 +562,22 @@ func (c *Compose) StartServices(ctx context.Context, services ...string) error {
 	if err := checkServices(services...); err != nil {
 		return err
 	}
-	args := []string{"up", "--detach", "--wait", "--no-build", "--pull", "never"}
+	poll := len(c.healthServices) > 0 && (len(services) == 0 || len(services) == 1 && c.healthServices[services[0]])
+	args := []string{"up", "--detach"}
+	if !poll {
+		args = append(args, "--wait")
+	}
+	args = append(args, "--no-build", "--pull", "never")
 	if c.sandbox != nil {
 		args = append(args, "--wait-timeout", strconv.Itoa(sandboxWait))
 	}
-	args = append(args, services...)
-	return c.run(ctx, platform.Command{}, args...)
+	if err := c.run(ctx, platform.Command{}, append(args, services...)...); err != nil || !poll {
+		return err
+	}
+	if len(services) == 0 {
+		services = slices.Sorted(maps.Keys(c.healthServices))
+	}
+	return c.waitHealthy(ctx, services)
 }
 
 func (c *Compose) StopServices(ctx context.Context, services ...string) error {

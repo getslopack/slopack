@@ -51,9 +51,10 @@ type result struct {
 			Code string `json:"code"`
 		} `json:"blockers"`
 		Resources []struct {
-			ID      string `json:"id"`
-			Status  string `json:"status"`
-			Summary string `json:"summary"`
+			ID        string `json:"id"`
+			Status    string `json:"status"`
+			Summary   string `json:"summary"`
+			CaptureMS int64  `json:"capture_ms"`
 		} `json:"resources"`
 		ManualActions []struct {
 			Code string `json:"code"`

@@ -158,7 +158,18 @@ func TestRoundTrip(t *testing.T) {
 	defer func() { _ = x.Remove() }()
 
 	private(t, x.Dir)
+	checked, err := readArchive(bytes.NewReader(data), []age.Identity{id}, t.TempDir(), DefaultLimits(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(checked.ManifestData, x.ManifestData) {
+		t.Fatal("check and extraction returned different manifests")
+	}
 	for p, want := range files {
+		info, err := os.Stat(filepath.Join(checked.Dir, filepath.FromSlash(p)))
+		if err != nil || info.Size() != 0 {
+			t.Fatalf("check should stage only an empty placeholder for %s: %v, %v", p, info, err)
+		}
 		full := filepath.Join(x.Dir, filepath.FromSlash(p))
 		got, err := os.ReadFile(full)
 		if err != nil {
@@ -515,6 +526,8 @@ func TestMaliciousArchives(t *testing.T) {
 			data := craft(t, id, window, tt.build)
 			_, staging, err := extract(t, data, []age.Identity{id}, lim)
 			code(t, err, tt.want)
+			_, err = Check(bytes.NewReader(data), []age.Identity{id}, staging, lim)
+			code(t, err, tt.want)
 			if entries, _ := os.ReadDir(staging); len(entries) != 0 {
 				t.Error("staging was not removed")
 			}
@@ -545,6 +558,14 @@ func TestSignedArchive(t *testing.T) {
 	defer func() { _ = x.Remove() }()
 	if !bytes.Equal(x.ManifestData, signed) || string(x.Signature) != "signature" {
 		t.Errorf("manifest %q, signature %q", x.ManifestData, x.Signature)
+	}
+	staging := t.TempDir()
+	checked, err := Check(bytes.NewReader(data), []age.Identity{id}, staging, DefaultLimits())
+	if err != nil || checked.Dir != "" || !bytes.Equal(checked.ManifestData, signed) || !bytes.Equal(checked.Signature, x.Signature) {
+		t.Fatalf("check signed archive: %+v, %v", checked, err)
+	}
+	if entries, err := os.ReadDir(staging); err != nil || len(entries) != 0 {
+		t.Fatalf("check left staging files: %v, %v", entries, err)
 	}
 
 	w, err = Create(filepath.Join(t.TempDir(), "failed.slopack"), []age.Recipient{id.Recipient()})

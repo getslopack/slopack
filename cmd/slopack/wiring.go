@@ -116,7 +116,7 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 		}
 		declared[len(declared)-1].Summary = "PostgreSQL, service " + opt.Service
 		servers[r.ID] = postgresql.Options{Service: opt.Service, Database: opt.Database, User: opt.User,
-			Exclude: opt.Exclude, Passwords: opt.Passwords}
+			Exclude: opt.Exclude, Passwords: opt.Passwords, Quiesce: mode.Quiesce}
 		databases = append(databases, opt.Service)
 	}
 	opt := compose.Options{ProjectDir: dir, Files: cleanPaths(runtimeOpt.Files), Profiles: runtimeOpt.Profiles, EnvFiles: cleanPaths(runtimeOpt.EnvFiles),
@@ -152,7 +152,7 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 			id := domain.ResourceID("database:" + svc)
 			declared = append(declared, domain.Resource{ID: id, Kind: domain.KindDatabase, AdapterID: postgresql.ID, Required: true,
 				Summary: "PostgreSQL, service " + svc + ", from the compose file"})
-			servers[id] = postgresql.Options{Service: svc}
+			servers[id] = postgresql.Options{Service: svc, Quiesce: mode.Quiesce}
 		}
 		c.Declare(services...)
 	}

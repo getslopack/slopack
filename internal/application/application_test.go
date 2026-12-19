@@ -332,6 +332,93 @@ func TestRestoreFailureStillCleansUp(t *testing.T) {
 	}
 }
 
+type importProbe struct {
+	*fake.Database
+	storage bool
+	started chan struct{}
+	fail    bool
+}
+
+func (p importProbe) Descriptor() contracts.AdapterDescriptor {
+	d := p.Database.Descriptor()
+	if p.storage {
+		d.Kind = domain.KindStorage
+		d.Capabilities, _ = domain.NewCapabilities([]domain.Phase{
+			domain.PhaseDiscover, domain.PhasePlan, domain.PhaseCapture, domain.PhaseImportData, domain.PhaseCheck,
+		}, []domain.Feature{contracts.FeatureConcurrentImport})
+	}
+	return d
+}
+
+func (p importProbe) Discover(ctx context.Context, in contracts.DiscoveryInput) (contracts.DiscoveryResult, error) {
+	res, err := p.Database.Discover(ctx, in)
+	if p.storage {
+		for i := range res.Resources {
+			res.Resources[i].Kind = domain.KindStorage
+			res.Resources[i].DependsOn = []domain.ResourceID{"runtime:app"}
+		}
+	}
+	return res, err
+}
+
+func (p importProbe) Restore(ctx context.Context, in contracts.RestoreInput, artifacts contracts.ArtifactReader) (contracts.RestoreResult, error) {
+	if p.storage {
+		close(p.started)
+	} else {
+		if in.OnImportReady == nil {
+			return contracts.RestoreResult{}, errors.New("missing import callback")
+		}
+		in.OnImportReady()
+		select {
+		case <-p.started:
+		case <-time.After(5 * time.Second):
+			return contracts.RestoreResult{}, errors.New("storage did not start during database import")
+		}
+	}
+	if p.fail {
+		return contracts.RestoreResult{}, &domain.Error{Code: fake.CodeNotFound, Resource: in.Resource.ID, Message: "import failed"}
+	}
+	return p.Database.Restore(ctx, in, artifacts)
+}
+
+func TestOverlappingImports(t *testing.T) {
+	e := newEnv(t)
+	db := importProbe{Database: fake.NewDatabase("db.fake", map[domain.ResourceID][]byte{"database:main": []byte("rows")})}
+	vol := importProbe{Database: fake.NewDatabase("storage.fake", map[domain.ResourceID][]byte{"storage:uploads": []byte("files")}), storage: true}
+	status(t, Snapshot(t.Context(), SnapshotInput{
+		ProjectDir: t.TempDir(), ProjectName: "app", Output: e.output, Version: "0.0.0-test",
+		Recipients: []age.Recipient{e.identity.Recipient()}, Adapters: register(t, fake.NewRuntime([]byte("{}")), db, vol),
+	}), reporting.StatusPassed)
+	for _, failure := range []string{"none", "database", "storage", "both"} {
+		t.Run(failure, func(t *testing.T) {
+			tg := newTarget()
+			db.started = make(chan struct{})
+			vol.started = db.started
+			db.fail = failure == "database" || failure == "both"
+			vol.fail = failure == "storage" || failure == "both"
+			rep := e.restore(tg, t.TempDir(), func(in *RestoreInput) {
+				in.Interactive, in.Start, in.Confirm = true, true, func(planner.Plan) bool { return true }
+				in.Adapters = func(*manifest.Manifest, string) (*registry.Registry, error) {
+					return register(t, tg.runtime, db, vol), nil
+				}
+			})
+			switch failure {
+			case "none":
+				status(t, rep, reporting.StatusPassed)
+			case "both":
+				status(t, rep, reporting.StatusFailed, fake.CodeNotFound, fake.CodeNotFound)
+			default:
+				status(t, rep, reporting.StatusFailed, fake.CodeNotFound)
+			}
+			if tg.runtime.cleanups != 1 || tg.runtime.keepRunning != (failure == "none") || len(rep.Resources) != 2 ||
+				rep.Resources[0].ID != "database:main" || rep.Resources[1].ID != "storage:uploads" ||
+				(rep.Resources[0].Status == reporting.ItemFailed) != db.fail || (rep.Resources[1].Status == reporting.ItemFailed) != vol.fail {
+				t.Fatalf("cleanups=%d keepRunning=%t imports=%+v", tg.runtime.cleanups, tg.runtime.keepRunning, rep.Resources)
+			}
+		})
+	}
+}
+
 func TestRestoreStart(t *testing.T) {
 	e := newEnv(t)
 	status(t, e.snapshot(false), reporting.StatusPassed)

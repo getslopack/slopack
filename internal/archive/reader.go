@@ -20,8 +20,8 @@ import (
 	"github.com/getslopack/slopack/internal/platform"
 )
 
-// Extracted is an archive that passed integrity checks (L1), unpacked in a
-// private staging directory. Artifact paths are relative to Dir.
+// Extracted is an archive that passed integrity checks (L1). Extract stages
+// artifacts under Dir; Check returns only metadata and leaves Dir empty.
 type Extracted struct {
 	Dir      string
 	Manifest *manifest.Manifest
@@ -45,6 +45,25 @@ const trailingZeros = 10240
 // and checks it against the manifest. Nothing in the result may be trusted
 // unless Extract returns without error; on error the directory is removed.
 func Extract(src io.Reader, identities []age.Identity, stagingParent string, lim Limits) (*Extracted, error) {
+	return readArchive(src, identities, stagingParent, lim, false)
+}
+
+// Check authenticates and hashes all artifacts without writing their contents.
+// Keep empty files during validation to enforce the same filesystem naming
+// rules as Extract. Only the manifest and signature are returned.
+func Check(src io.Reader, identities []age.Identity, stagingParent string, lim Limits) (*Extracted, error) {
+	x, err := readArchive(src, identities, stagingParent, lim, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := x.Remove(); err != nil {
+		return nil, err
+	}
+	x.Dir = ""
+	return x, nil
+}
+
+func readArchive(src io.Reader, identities []age.Identity, stagingParent string, lim Limits, checkOnly bool) (*Extracted, error) {
 	dir, err := os.MkdirTemp(stagingParent, "slopack-extract-")
 	if err != nil {
 		return nil, err
@@ -57,7 +76,7 @@ func Extract(src io.Reader, identities []age.Identity, stagingParent string, lim
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	x := &extractor{lim: lim, dir: dir, files: map[string]manifest.Artifact{}, folded: map[string]bool{}}
+	x := &extractor{lim: lim, dir: dir, checkOnly: checkOnly, files: map[string]manifest.Artifact{}, folded: map[string]bool{}}
 	m, err := x.run(src, identities)
 	if err != nil {
 		x.closeCurrent()
@@ -73,6 +92,7 @@ type extractor struct {
 	lim                     Limits
 	dir                     string
 	root                    *os.Root
+	checkOnly               bool
 
 	compressed countingReader
 	entries    int
@@ -253,10 +273,18 @@ func (x *extractor) part(hdr *tar.Header, r io.Reader) error {
 	if documents[p] && x.curSize+hdr.Size > x.lim.Document {
 		return errorf(CodeLimit, "%s is larger than %d bytes", p, x.lim.Document)
 	}
-	if err := x.checkSpace(hdr.Size); err != nil {
+	next := hdr.Size
+	var dst io.Writer = x.curHash
+	if x.checkOnly {
+		// Account for earlier parts that would already occupy disk on restore.
+		next = x.total
+	} else {
+		dst = io.MultiWriter(x.curFile, x.curHash)
+	}
+	if err := x.checkSpace(next); err != nil {
 		return err
 	}
-	written, err := io.Copy(io.MultiWriter(x.curFile, x.curHash), r)
+	written, err := io.Copy(dst, r)
 	if err != nil {
 		var pe *os.PathError
 		if errors.As(err, &pe) {

@@ -52,7 +52,7 @@ func Extract(ctx context.Context, in ExtractInput) *reporting.Report {
 		rep.Add(err)
 		return rep
 	}
-	x, err := extract(in.Archive, in.Identities, in.StagingParent, in.Limits)
+	x, err := readArchive(in.Archive, in.Identities, in.StagingParent, in.Limits, false)
 	if err != nil {
 		rep.Add(err)
 		rep.Checks = append(rep.Checks, reporting.CheckResult{ID: "integrity", Status: reporting.ItemFailed})

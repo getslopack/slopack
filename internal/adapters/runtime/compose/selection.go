@@ -147,6 +147,8 @@ func (s Selection) fragment() string {
 // selection returns how the project runs, found once it is found. A restore
 // asks before and after it writes the files, so a failure is not kept.
 func (c *Compose) selection() (Selection, error) {
+	c.selectionMu.Lock()
+	defer c.selectionMu.Unlock()
 	if c.resolved {
 		return c.sel, nil
 	}

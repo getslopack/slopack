@@ -117,13 +117,14 @@ func (s *server) Exec(ctx context.Context, cmd contracts.ServiceCommand) error {
 		}
 		sql := string(in)
 		switch {
-		case strings.Contains(sql, "pg_available_extensions"):
+		case strings.Contains(sql, "from pg_database"):
 			var dbs []Database
 			for _, name := range slices.Sorted(maps.Keys(s.dbs)) {
 				dbs = append(dbs, s.dbs[name].Database)
 			}
-			return write(map[string]any{"version": s.version, "roles": s.roleNames(), "extensions": s.available, "databases": dbs})
-		case strings.Contains(sql, "from pg_authid"):
+			if !strings.Contains(sql, "from pg_authid") {
+				return write(map[string]any{"version": s.version, "roles": s.roleNames(), "extensions": s.available, "databases": dbs})
+			}
 			roles := slices.Clone(s.roles)
 			if roles == nil {
 				roles = []Role{}
@@ -132,7 +133,7 @@ func (s *server) Exec(ctx context.Context, cmd contracts.ServiceCommand) error {
 			if ms == nil {
 				ms = []Membership{}
 			}
-			return write(map[string]any{"roles": roles, "memberships": ms})
+			return write(map[string]any{"version": s.version, "databases": dbs, "captured_roles": roles, "memberships": ms})
 		case strings.Contains(sql, "from pg_extension"):
 			exts := s.extensions[db]
 			if exts == nil {
@@ -315,6 +316,21 @@ func codes(errs []error) []domain.Code {
 		}
 	}
 	return out
+}
+
+func TestDumpCompression(t *testing.T) {
+	for _, quiesce := range []bool{false, true} {
+		src := newServer(map[string][]byte{"app": []byte("rows")})
+		_, _, _, err := capture(t, adapter(t, Options{Quiesce: quiesce}), src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmds := strings.Join(src.cmds, "\n")
+		if strings.Contains(cmds, "pg_dump -Fc -Z1 ") != quiesce ||
+			!strings.Contains(cmds, "pg_dump -Fc ") || !strings.Contains(cmds, "pg_restore -f /dev/null") {
+			t.Errorf("quiesce=%t: unexpected dump or missing stream check:\n%s", quiesce, cmds)
+		}
+	}
 }
 
 func TestCaptureInventory(t *testing.T) {

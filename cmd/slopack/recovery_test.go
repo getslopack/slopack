@@ -73,9 +73,17 @@ func TestMigrationRecovery(t *testing.T) {
 	want := fmt.Sprintf("200 Ada:ada.svg:%x", sha256.Sum256([]byte(avatar)))
 	const digest = `select count(*), md5(string_agg(md5(payload), '' order by id)) from events`
 	var eventsDigest string
-	if os.Getenv("SLOPACK_RECOVERY_MEDIUM") == "1" {
+	if profile := os.Getenv("SLOPACK_RECOVERY_MEDIUM"); profile != "" {
+		payload := "gen_random_bytes(1024)"
+		switch profile {
+		case "1":
+		case "repeated":
+			payload = "convert_to(repeat(md5(id::text), 32), 'UTF8')"
+		default:
+			t.Fatal("SLOPACK_RECOVERY_MEDIUM must be 1 or repeated")
+		}
 		sql(src, `create extension pgcrypto;
-			create table events as select id, gen_random_bytes(1024) as payload from generate_series(1,65536) id;
+			create table events as select id, `+payload+` as payload from generate_series(1,65536) id;
 			update users set avatar = 'avatar.bin'`)
 		eventsDigest = sql(src, digest)
 		hash := dockerCompose(t, src, "", "exec", "-T", "app", "sh", "-ec",
@@ -102,6 +110,9 @@ func TestMigrationRecovery(t *testing.T) {
 	}
 	cp := snap.report.Checkpoints[0]
 	t.Logf("quiesced checkpoint: %s, %d bytes", time.Since(start), cp.SizeBytes)
+	for _, res := range snap.report.Resources {
+		t.Logf("capture %s: %d ms", res.ID, res.CaptureMS)
+	}
 	check(src, want)
 	// Docker's event history is bounded. Missing timings are not a test failure.
 	events := dockerOutput(t, "events", "--since", "2m", "--until", time.Now().UTC().Format(time.RFC3339Nano), "--filter", "container="+app,
@@ -136,10 +147,13 @@ func TestMigrationRecovery(t *testing.T) {
 	if dry.exit != 0 || dry.report.PlanID == "" {
 		t.Fatal(dry.raw)
 	}
+	planned := time.Now()
 	if r := slopack(t, append(args, "--approve", dry.report.PlanID)...); r.exit != 0 {
 		t.Fatal(r.raw)
 	}
+	applied := time.Now()
 	check(dst, want)
+	t.Logf("restore plan: %s, apply including startup: %s, API: %s", planned.Sub(start), applied.Sub(planned), time.Since(applied))
 	t.Logf("restore including plan, startup and API check: %s", time.Since(start))
 	if eventsDigest != "" && sql(dst, digest) != eventsDigest {
 		t.Error("restored events differ from the original rows")
