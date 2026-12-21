@@ -83,8 +83,11 @@ Labels appear in output, so don't put secrets in them.
 
 Each checkpoint is a full encrypted `.slopack` archive and encrypted report
 under `$XDG_STATE_HOME/slopack/checkpoints` (default `~/.local/state/slopack/checkpoints`).
-History belongs to the physical directory path: moving the project changes
-which history you see. Keep the state directory and your slopack key outside
+History belongs to the physical directory path. If you moved or deleted the
+project, pass `--project-dir /original/physical/path` to both `history` and
+`restore`. The original directory need not exist. Use `--to` to choose the
+destination and repeat the dry run if you change the checkpoint or destination.
+Keep the state directory and your slopack key outside
 the project. There is no automatic pruning. See the [recovery test](tests/fixtures/compose-recovery/README.md)
 or [try the local pilot](docs/checkpoint-pilot.md).
 

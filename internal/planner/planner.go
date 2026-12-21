@@ -49,8 +49,9 @@ type Step struct {
 // Plan is the execution order of an operation. Discovery and planning run
 // before a plan exists, so their phases are not steps.
 type Plan struct {
-	Operation Operation
-	Steps     []Step
+	Operation    Operation
+	Steps        []Step
+	restoreScope string
 	// Skipped lists optional resources left out of the plan, with the reason.
 	Skipped []*domain.Error
 	// Blockers lists required resources that cannot take part in the operation.

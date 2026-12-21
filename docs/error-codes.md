@@ -82,7 +82,7 @@ These come from discovery and adapters, not from the user: the configuration rej
 | `plan.approval_required` | blocker | 3 | A mutating run without a terminal was started without `--approve <plan_id>`. `--json` alone is not approval. |
 | `plan.stale` | blocker | 3 | The plan computed for the run differs from the plan named by `--approve`. Nothing was changed. |
 
-`plan_id` is a SHA-256 over the operation, the ordered steps, and the codes and resources of skipped resources and blockers. Messages are not part of it, so rewording a message does not invalidate an approval.
+`plan_id` covers the operation, ordered steps, checks, commands, and the codes and resources of skipped resources and blockers. Restore plans also bind the verified manifest (including snapshot ID and artifact hashes) and the physical destination path. If either changes, repeat `--dry-run --json` and review the new plan before approving it. Rewording a planner message does not invalidate an approval.
 
 ### Operations
 

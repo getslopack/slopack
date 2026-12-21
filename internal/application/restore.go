@@ -17,6 +17,7 @@ import (
 	"github.com/getslopack/slopack/internal/domain"
 	"github.com/getslopack/slopack/internal/manifest"
 	"github.com/getslopack/slopack/internal/planner"
+	"github.com/getslopack/slopack/internal/platform"
 	"github.com/getslopack/slopack/internal/registry"
 	"github.com/getslopack/slopack/internal/reporting"
 	"github.com/getslopack/slopack/internal/trust"
@@ -69,6 +70,14 @@ func run(ctx context.Context, in RestoreInput, op planner.Operation, rep *report
 		rep.Add(err)
 		return false
 	}
+	if op == planner.Restore {
+		target, err := platform.PhysicalPath(in.Target)
+		if err != nil {
+			rep.Add(err)
+			return false
+		}
+		in.Target = target
+	}
 	x, err := readArchive(in.Archive, in.Identities, in.StagingParent, in.Limits, in.DryRun)
 	if err != nil {
 		rep.Add(err)
@@ -113,6 +122,9 @@ func run(ctx context.Context, in RestoreInput, op planner.Operation, rep *report
 	if err != nil {
 		rep.Add(err)
 		return true
+	}
+	if op == planner.Restore {
+		plan.BindRestore(x.ManifestData, in.Target)
 	}
 	if plan.Commands, err = planCommands(ctx, reg, g, resources(m), plan, op == planner.Verify || in.Start); err != nil {
 		rep.Add(err)

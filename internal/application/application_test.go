@@ -244,7 +244,8 @@ func TestRestoreApproval(t *testing.T) {
 	e := newEnv(t)
 	status(t, e.snapshot(false), reporting.StatusPassed)
 
-	dry := e.restore(newTarget(), filepath.Join(t.TempDir(), "dry"), func(in *RestoreInput) { in.DryRun = true })
+	approvedDir := filepath.Join(t.TempDir(), "restored")
+	dry := e.restore(newTarget(), approvedDir, func(in *RestoreInput) { in.DryRun = true })
 	status(t, dry, reporting.StatusPassed)
 
 	cases := map[string]struct {
@@ -256,11 +257,15 @@ func TestRestoreApproval(t *testing.T) {
 		"stale":        {func(in *RestoreInput) { in.Approve = strings.Repeat("0", 64) }, reporting.StatusBlocked, []domain.Code{planner.CodeStale}},
 		"declined":     {func(in *RestoreInput) { in.Interactive, in.Confirm = true, func(planner.Plan) bool { return false } }, reporting.StatusBlocked, []domain.Code{planner.CodeApprovalRequired}},
 		"approved":     {func(in *RestoreInput) { in.Approve = dry.PlanID }, reporting.StatusPassed, nil},
+		"other target": {func(in *RestoreInput) { in.Approve = dry.PlanID }, reporting.StatusBlocked, []domain.Code{planner.CodeStale}},
 		"--json alone": {func(in *RestoreInput) { in.Interactive = false }, reporting.StatusBlocked, []domain.Code{planner.CodeApprovalRequired}},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "restored")
+			if name == "approved" {
+				dir = approvedDir
+			}
 			status(t, e.restore(newTarget(), dir, c.mutate), c.want, c.codes...)
 			_, err := os.Lstat(dir)
 			if created := err == nil; created != (c.want == reporting.StatusPassed) {
@@ -434,12 +439,13 @@ func TestRestoreStart(t *testing.T) {
 	}
 
 	t.Run("plan", func(t *testing.T) {
-		dry := e.restore(newTarget(), filepath.Join(t.TempDir(), "r"), func(in *RestoreInput) { in.DryRun = true })
-		dryStart := e.restore(newTarget(), filepath.Join(t.TempDir(), "r"), func(in *RestoreInput) { in.DryRun, in.Start = true, true })
+		dir := filepath.Join(t.TempDir(), "r")
+		dry := e.restore(newTarget(), dir, func(in *RestoreInput) { in.DryRun = true })
+		dryStart := e.restore(newTarget(), dir, func(in *RestoreInput) { in.DryRun, in.Start = true, true })
 		if dry.PlanID == dryStart.PlanID {
 			t.Fatal("starting the application does not change the plan")
 		}
-		rep := e.restore(newTarget(), filepath.Join(t.TempDir(), "r"), func(in *RestoreInput) { in.Start, in.Approve = true, dry.PlanID })
+		rep := e.restore(newTarget(), dir, func(in *RestoreInput) { in.Start, in.Approve = true, dry.PlanID })
 		status(t, rep, reporting.StatusBlocked, planner.CodeStale)
 	})
 

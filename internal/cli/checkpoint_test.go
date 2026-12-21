@@ -55,6 +55,18 @@ func TestCheckpointLifecycle(t *testing.T) {
 	if dry.PlanID == "" {
 		t.Fatal("missing restore plan")
 	}
+	for _, tc := range []struct{ id, target string }{
+		{second.Checkpoints[0].ID, dst},
+		{id, dst + "-other"},
+	} {
+		r := cli(t, "", false, "restore", tc.id, "--to", tc.target, "--approve", dry.PlanID, "--json")
+		if r.code() != "plan.stale" {
+			t.Errorf("reused approval for %s at %s: %s", tc.id, tc.target, r.out)
+		}
+		if _, err := os.Lstat(tc.target); !os.IsNotExist(err) {
+			t.Fatalf("stale approval created %s", tc.target)
+		}
+	}
 	run("restore", id, "--to", dst, "--approve", dry.PlanID)
 	other, err := os.ReadFile(second.Archive)
 	if err != nil {
@@ -74,6 +86,56 @@ func TestCheckpointLifecycle(t *testing.T) {
 	}
 	if r := cli(t, "", false, "show", "../"+id); r.exit == 0 {
 		t.Fatal("accepted a path as a checkpoint ID")
+	}
+}
+
+func TestRestoreRejectsRedirectedTarget(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	run := checkpointRunner(t)
+	id := run("checkpoint", "before change").Checkpoints[0].ID
+	link := filepath.Join(t.TempDir(), "parent")
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	dst := filepath.Join(link, "restored")
+	dry := run("restore", id, "--to", dst, "--dry-run")
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Fatal(err)
+	}
+	if r := cli(t, "", false, "restore", id, "--to", dst, "--approve", dry.PlanID, "--json"); r.code() != "plan.stale" {
+		t.Fatalf("redirected approval: %s", r.out)
+	}
+}
+
+func TestCheckpointAfterProjectDeletion(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	parent := filepath.Join(t.TempDir(), "deleted")
+	src := filepath.Join(parent, "project")
+	if err := os.MkdirAll(src, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	run := checkpointRunner(t)
+	id := run("checkpoint", "before deletion", "--project-dir", src).Checkpoints[0].ID
+	if err := os.RemoveAll(parent); err != nil {
+		t.Fatal(err)
+	}
+	if got := run("history", "--project-dir", src).Checkpoints; len(got) != 1 || got[0].ID != id {
+		t.Fatalf("lost history: %v", got)
+	}
+	dst := filepath.Join(t.TempDir(), "restored")
+	dry := run("restore", id, "--project-dir", src, "--to", dst, "--dry-run")
+	run("restore", id, "--project-dir", src, "--to", dst, "--approve", dry.PlanID)
+	if r := cli(t, "", false, "checkpoint", "missing", "--project-dir", src); r.exit == 0 {
+		t.Fatal("captured missing source")
+	}
+	if _, err := os.Stat(parent); !os.IsNotExist(err) {
+		t.Fatal("recreated missing source")
 	}
 }
 

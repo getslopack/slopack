@@ -16,13 +16,14 @@ const (
 // identity is the encoding hashed into plan_id. Its keys are fixed so that
 // renaming a Go field does not change the ID of an unchanged plan.
 type identity struct {
-	Version   int        `json:"v"`
-	Operation Operation  `json:"operation"`
-	Steps     []stepKey  `json:"steps"`
-	Skipped   []issueKey `json:"skipped"`
-	Blockers  []issueKey `json:"blockers"`
-	Checks    []string   `json:"checks,omitempty"`
-	Commands  []string   `json:"commands,omitempty"`
+	Version      int        `json:"v"`
+	Operation    Operation  `json:"operation"`
+	Steps        []stepKey  `json:"steps"`
+	Skipped      []issueKey `json:"skipped"`
+	Blockers     []issueKey `json:"blockers"`
+	Checks       []string   `json:"checks,omitempty"`
+	Commands     []string   `json:"commands,omitempty"`
+	RestoreScope string     `json:"restore_scope,omitempty"`
 }
 
 type stepKey struct {
@@ -44,6 +45,14 @@ func keys(issues []*domain.Error) []issueKey {
 	return out
 }
 
+// BindRestore ties approval to the verified manifest (including artifact
+// hashes) and the physical destination. Hash path bytes before JSON encoding.
+func (p *Plan) BindRestore(manifest []byte, target string) {
+	sum := sha256.Sum256(manifest)
+	scope := sha256.Sum256(append(sum[:], target...))
+	p.restoreScope = hex.EncodeToString(scope[:])
+}
+
 // ID is the plan_id: a SHA-256 over the plan in a fixed encoding. Two plans
 // have the same ID only if they would run the same steps and report the same
 // skipped resources and blockers.
@@ -53,13 +62,14 @@ func (p Plan) ID() string {
 		steps = append(steps, stepKey(s))
 	}
 	b, err := json.Marshal(identity{
-		Version:   1,
-		Operation: p.Operation,
-		Steps:     steps,
-		Skipped:   keys(p.Skipped),
-		Blockers:  keys(p.Blockers),
-		Checks:    p.Checks,
-		Commands:  p.Commands,
+		Version:      1,
+		Operation:    p.Operation,
+		Steps:        steps,
+		Skipped:      keys(p.Skipped),
+		Blockers:     keys(p.Blockers),
+		Checks:       p.Checks,
+		Commands:     p.Commands,
+		RestoreScope: p.restoreScope,
 	})
 	if err != nil {
 		panic(err) // the identity holds only strings

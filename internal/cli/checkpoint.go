@@ -20,6 +20,7 @@ import (
 
 	"github.com/getslopack/slopack/internal/application"
 	"github.com/getslopack/slopack/internal/manifest"
+	"github.com/getslopack/slopack/internal/platform"
 	"github.com/getslopack/slopack/internal/reporting"
 )
 
@@ -27,11 +28,7 @@ var checkpointID = regexp.MustCompile(`^cp_[0-9a-f]{12}$`)
 
 // Scope history to the physical working directory, not a repository URL.
 func checkpointDir(dir string) (string, error) {
-	root, err := filepath.Abs(dir)
-	if err != nil {
-		return "", err
-	}
-	root, err = filepath.EvalSymlinks(root)
+	root, err := platform.PhysicalPath(dir)
 	if err != nil {
 		return "", err
 	}
@@ -52,20 +49,12 @@ func checkpointDir(dir string) (string, error) {
 		if !filepath.IsAbs(path) {
 			return "", usageError("checkpoint storage and key paths must be absolute")
 		}
-		// Resolve the existing prefix even on first use.
-		for {
-			resolved, err := filepath.EvalSymlinks(path)
-			if errors.Is(err, os.ErrNotExist) && filepath.Dir(path) != path {
-				path = filepath.Dir(path)
-				continue
-			}
-			if err != nil {
-				return "", err
-			}
-			if rel, err := filepath.Rel(root, resolved); err == nil && filepath.IsLocal(rel) {
-				return "", usageError("keep XDG_STATE_HOME and the slopack key outside the project")
-			}
-			break
+		resolved, err := platform.PhysicalPath(path)
+		if err != nil {
+			return "", err
+		}
+		if rel, err := filepath.Rel(root, resolved); err == nil && filepath.IsLocal(rel) {
+			return "", usageError("keep XDG_STATE_HOME and the slopack key outside the project")
 		}
 	}
 	return store, nil
@@ -102,6 +91,9 @@ func checkpoints(ctx context.Context, args []string, streams IO, w Wiring, versi
 	case "checkpoint":
 		if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
 			return nil, *asJSON, usageError("checkpoint takes one non-empty label")
+		}
+		if info, err := os.Stat(*dir); err != nil || !info.IsDir() {
+			return nil, *asJSON, usageError("checkpoint requires an existing project directory: %s", *dir)
 		}
 		rep, err := saveCheckpoint(ctx, streams, w, version, *dir, store, pos[0], mode)
 		return rep, *asJSON, err
