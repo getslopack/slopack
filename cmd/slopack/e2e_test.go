@@ -63,8 +63,9 @@ type result struct {
 			Code string `json:"code"`
 		} `json:"manual_actions"`
 		Warnings []struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
+			Code           string `json:"code"`
+			Message        string `json:"message"`
+			ConfigFragment string `json:"config_fragment"`
 		} `json:"warnings"`
 		FileSignature *struct {
 			Status string `json:"status"`

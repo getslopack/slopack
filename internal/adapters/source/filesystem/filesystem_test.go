@@ -315,8 +315,11 @@ func TestMissingOrReplacedProjectRoot(t *testing.T) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.Capture(t.Context(), contracts.CaptureInput{}, memory{}); err == nil {
-		t.Fatal("accepted a different empty directory in place of the project")
+	store := memory{}
+	_, err := f.Capture(t.Context(), contracts.CaptureInput{}, store)
+	var de *domain.Error
+	if !errors.As(err, &de) || de.Code != CodeInvalidArgument || len(store) != 0 {
+		t.Fatalf("capture after project replacement: error = %v, artifacts = %d", err, len(store))
 	}
 }
 
@@ -325,8 +328,12 @@ func TestUnresolvedProjectSymlink(t *testing.T) {
 	if err := os.Symlink(project(t), link); err != nil {
 		t.Skip(err)
 	}
-	_, err := adapter(t, link).Capture(t.Context(), contracts.CaptureInput{}, memory{})
+	f := adapter(t, link)
 	var de *domain.Error
+	if _, err := f.Discover(t.Context(), contracts.DiscoveryInput{}); !errors.As(err, &de) || de.Code != CodeInvalidArgument {
+		t.Fatal("discovered project through symlink", err)
+	}
+	_, err := f.Capture(t.Context(), contracts.CaptureInput{}, memory{})
 	if !errors.As(err, &de) || de.Code != CodeInvalidArgument {
 		t.Fatal("captured empty tree through symlink", err)
 	}

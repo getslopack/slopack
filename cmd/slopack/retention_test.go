@@ -1,15 +1,16 @@
 package main
 
 import (
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/getslopack/slopack/internal/config"
+	"github.com/getslopack/slopack/internal/reporting"
 )
 
 func checkpointProject(t *testing.T) string {
@@ -178,22 +179,23 @@ func TestSQLiteWarningMatchesSource(t *testing.T) {
 	src := checkpointProject(t)
 	putProjectFile(t, src, "cache/cache.db", "SQLite format 3\x00test")
 	putProjectFile(t, src, config.FileName, "config_version: 1\nproject: demo\nsource: {exclude: [cache]}\n")
-	if cp := slopack(t, "checkpoint", "filtered", "--project-dir", src); cp.exit != 0 || strings.Contains(cp.raw, "sqlite.undeclared") {
+	if cp := slopack(t, "checkpoint", "filtered", "--project-dir", src); cp.exit != 0 || slices.Contains(codesOf(cp), "sqlite.undeclared") {
 		t.Fatal(cp.raw)
 	}
 	dir := t.TempDir()
 	putProjectFile(t, dir, "PROJECT.md", "demo")
 	putProjectFile(t, dir, "blog #1.db", "SQLite format 3\x00test")
 	r := slopack(t, "inspect", "--project-dir", dir)
-	var report struct {
-		Warnings []struct {
-			Fragment string `json:"config_fragment"`
-		} `json:"warnings"`
+	var fragments []string
+	for _, w := range r.report.Warnings {
+		if w.Code == "sqlite.undeclared" {
+			fragments = append(fragments, w.ConfigFragment)
+		}
 	}
-	if err := json.Unmarshal([]byte(r.raw), &report); err != nil || len(report.Warnings) != 1 {
-		t.Fatal(r.raw, err)
+	if r.exit != reporting.ExitPartial || len(fragments) != 1 {
+		t.Fatalf("inspect exit %d: %s", r.exit, r.raw)
 	}
-	cfg, err := config.Parse([]byte(report.Warnings[0].Fragment))
+	cfg, err := config.Parse([]byte(fragments[0]))
 	if err != nil || len(cfg.Resources) != 1 || !*cfg.Resources[0].Required {
 		t.Fatal(r.raw, err)
 	}

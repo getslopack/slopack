@@ -123,7 +123,7 @@ func (f *Filesystem) Discover(ctx context.Context, _ contracts.DiscoveryInput) (
 	}
 	// Check before the journal creates .slopack. Creating the journal
 	// under a missing project must never turn it into an empty snapshot.
-	root, err := os.Lstat(f.opt.ProjectDir)
+	root, err := projectRootInfo(f.opt.ProjectDir)
 	if err != nil {
 		return contracts.DiscoveryResult{}, invalid("cannot inspect project root: %v", err)
 	}
@@ -137,6 +137,22 @@ func (f *Filesystem) Discover(ctx context.Context, _ contracts.DiscoveryInput) (
 	return contracts.DiscoveryResult{Resources: []domain.Resource{
 		{ID: resourceID, Kind: domain.KindSource, AdapterID: ID, Required: true},
 	}}, nil
+}
+
+func projectRootInfo(path string) (fs.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil || !info.IsDir() || runtime.GOOS != "windows" {
+		return info, err
+	}
+	// On Windows, Lstat can defer looking up the file ID until SameFile,
+	// when the path may already name a replacement. Stat the open directory
+	// to record its ID now, then close it so the project can still be moved.
+	dir, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	return dir.Stat()
 }
 
 func missing(p string) error {
