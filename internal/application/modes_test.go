@@ -187,7 +187,7 @@ func TestDiscoveryWarnings(t *testing.T) {
 		Recipients: []age.Recipient{e.identity.Recipient()},
 		Adapters:   register(t, append(source(), git.New(git.Options{ProjectDir: e.project, Runner: noGit{}}))...), Version: "0.0.0-test",
 	})
-	status(t, rep, reporting.StatusPassed)
+	status(t, rep, reporting.StatusPartial)
 	if !hasWarning(rep, git.CodeNotInstalled) {
 		t.Errorf("warnings = %+v", rep.Warnings)
 	}

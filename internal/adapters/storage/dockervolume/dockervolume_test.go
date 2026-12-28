@@ -74,6 +74,11 @@ func list(t *testing.T, b []byte) []string {
 	}
 }
 
+func filter(r io.Reader, w io.Writer, id domain.ResourceID, volume string) ([]error, error) {
+	var index volumeIndex
+	return index.filter(r, w, id, volume)
+}
+
 func TestFilter(t *testing.T) {
 	setuid := file("bin/tool", "x")
 	setuid.hdr.Mode = 0o6755
@@ -179,7 +184,12 @@ func (d *docker) Run(ctx context.Context, c platform.Command) error {
 	case slices.Equal(c.Args[:2], []string{"volume", "create"}):
 		d.volumes[c.Args[len(c.Args)-1]] = nil
 	case c.Args[0] == "run" && c.Args[len(c.Args)-2] == "capture":
-		if _, err := c.Stdout.Write(d.stream); err != nil {
+		b := d.stream
+		if b == nil {
+			name := regexp.MustCompile(`src=([^,]+)`).FindStringSubmatch(strings.Join(c.Args, " "))[1]
+			b = d.volumes[name]
+		}
+		if _, err := c.Stdout.Write(b); err != nil {
 			// As the helper does when slopack stops reading.
 			return errors.New("exit status 1: broken pipe")
 		}
@@ -232,18 +242,18 @@ func TestCapture(t *testing.T) {
 	v := New(Options{Runner: d})
 	r := domain.Resource{ID: res, Kind: domain.KindStorage, AdapterID: ID}
 	// The name filter of docker volume ls matches substrings.
-	_, err := v.Capture(context.Background(), contracts.CaptureInput{Resource: r, Exec: runtime{}}, &memory{})
+	_, err := v.Capture(context.Background(), contracts.CaptureInput{Resource: r, Exec: runtime{}}, volumeArtifacts{})
 	var de *domain.Error
 	if !errors.As(err, &de) || de.Code != CodeMissing {
 		t.Fatalf("missing volume: %v", err)
 	}
 	d.volumes["p_uploads"] = nil
-	out := &memory{}
+	out := volumeArtifacts{}
 	if _, err := v.Capture(context.Background(), contracts.CaptureInput{Resource: r, Exec: runtime{}}, out); err != nil {
 		t.Fatal(err)
 	}
-	if !out.sensitive || out.name != artifact {
-		t.Errorf("artifact %q, sensitive %v", out.name, out.sensitive)
+	if len(out) != 2 || out[artifact] == nil || out[platform.InventoryName] == nil {
+		t.Error("volume capture requires a sensitive tar and inventory")
 	}
 	want := []string{"run", "--rm", "--pull", "missing", "--log-driver", "none", "--network", "none", "--read-only",
 		"--security-opt", "no-new-privileges", "--user", "0:0", "--cap-drop", "ALL", "--cap-add", "DAC_READ_SEARCH",
@@ -254,17 +264,17 @@ func TestCapture(t *testing.T) {
 
 	full := stream(t, dir("."), file("a", strings.Repeat("x", 4096)))
 	d.stream, d.fail = full[:1024], errors.New("helper failed")
-	if _, err := v.Capture(context.Background(), contracts.CaptureInput{Resource: r, Exec: runtime{}}, &memory{}); !errors.Is(err, d.fail) {
+	if _, err := v.Capture(context.Background(), contracts.CaptureInput{Resource: r, Exec: runtime{}}, volumeArtifacts{}); !errors.Is(err, d.fail) {
 		t.Errorf("failed helper: %v", err)
 	}
 	d.fail = nil
 
 	d.stream = stream(t, dir("."), file("../x", ""))
-	if _, err := v.Capture(context.Background(), contracts.CaptureInput{Resource: r, Exec: runtime{}}, &memory{}); !errors.As(err, &de) || de.Code != CodeInvalidStream {
+	if _, err := v.Capture(context.Background(), contracts.CaptureInput{Resource: r, Exec: runtime{}}, volumeArtifacts{}); !errors.As(err, &de) || de.Code != CodeInvalidStream {
 		t.Errorf("bad stream: %v", err)
 	}
 	for _, in := range []contracts.CaptureInput{{Resource: r}, {Resource: domain.Resource{ID: "storage:../x"}, Exec: runtime{}}} {
-		if _, err := v.Capture(context.Background(), in, &memory{}); !errors.As(err, &de) || de.Code != CodeInvalidArgument {
+		if _, err := v.Capture(context.Background(), in, volumeArtifacts{}); !errors.As(err, &de) || de.Code != CodeInvalidArgument {
 			t.Errorf("%+v: %v", in, err)
 		}
 	}
@@ -274,7 +284,7 @@ func TestRestoreRefusesExisting(t *testing.T) {
 	d := &docker{volumes: map[string][]byte{"p_uploads": []byte("kept")}}
 	r := domain.Resource{ID: res, Kind: domain.KindStorage, AdapterID: ID}
 	decode := func(v any) error { v.(*Metadata).Volume = "uploads"; return nil }
-	_, err := New(Options{Runner: d}).Restore(context.Background(), contracts.RestoreInput{Resource: r, Runtime: runtime{}, DecodeMetadata: decode}, &memory{})
+	_, err := New(Options{Runner: d}).Restore(context.Background(), contracts.RestoreInput{Resource: r, Runtime: runtime{}, DecodeMetadata: decode}, volumeArtifacts{})
 	var de *domain.Error
 	if !errors.As(err, &de) || de.Code != CodeExists || string(d.volumes["p_uploads"]) != "kept" || len(d.cmds) != 1 {
 		t.Errorf("%v; volume %q; commands %q", err, d.volumes["p_uploads"], d.cmds)
@@ -293,18 +303,89 @@ func TestCodesAreDocumented(t *testing.T) {
 	}
 }
 
-// memory is one artifact.
-type memory struct {
-	name      string
-	sensitive bool
-	bytes.Buffer
+type volumeArtifacts map[string]*bytes.Buffer
+type volumeWriter struct{ io.Writer }
+
+func (volumeWriter) Close() error { return nil }
+func (a volumeArtifacts) Create(name string, sensitive bool) (io.WriteCloser, error) {
+	if !sensitive {
+		return nil, errors.New("volume data must be sensitive")
+	}
+	b := &bytes.Buffer{}
+	a[name] = b
+	return volumeWriter{b}, nil
+}
+func (a volumeArtifacts) Open(name string) (io.ReadCloser, error) {
+	if b := a[name]; b != nil {
+		return io.NopCloser(bytes.NewReader(b.Bytes())), nil
+	}
+	return nil, os.ErrNotExist
 }
 
-func (m *memory) Create(name string, sensitive bool) (io.WriteCloser, error) {
-	m.name, m.sensitive = name, sensitive
-	return m, nil
+func TestReadbackVolume(t *testing.T) {
+	link := func(target string) entry {
+		return entry{hdr: tar.Header{Name: "link", Typeflag: tar.TypeSymlink, Linkname: target}}
+	}
+	original := stream(t, dir("."), file("upload", "abc"), link("upload"))
+	artifacts := volumeArtifacts{}
+	r := domain.Resource{ID: res, Kind: domain.KindStorage, AdapterID: ID}
+	src := New(Options{Runner: &docker{stream: original, volumes: map[string][]byte{"p_uploads": nil}}})
+	if _, err := src.Capture(t.Context(), contracts.CaptureInput{Resource: r, Exec: runtime{}}, artifacts); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name                    string
+		actual                  []byte
+		missing, changed, extra int
+	}{
+		{"correct", original, 0, 0, 0},
+		{"missing", stream(t, dir("."), link("upload")), 1, 0, 0},
+		{"hash mismatch", stream(t, dir("."), file("upload", "abd"), link("upload")), 0, 1, 0},
+		{"changed link", stream(t, dir("."), file("upload", "abc"), link("/etc/other")), 0, 1, 0},
+		{"extra", stream(t, dir("."), file("upload", "abc"), link("upload"), file("extra", "")), 0, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &docker{stream: tc.actual, volumes: map[string][]byte{}}
+			dst := New(Options{Runner: d})
+			got, err := dst.Restore(t.Context(), contracts.RestoreInput{Resource: r, Runtime: runtime{}, PayloadVersion: 2, DecodeMetadata: func(v any) error { v.(*Metadata).Volume = "uploads"; return nil }}, artifacts)
+			if tc.name == "correct" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				var de *domain.Error
+				if !errors.As(err, &de) || de.Code != platform.CodeInventoryMismatch {
+					t.Fatal(err)
+				}
+			}
+			if c := got.FileCheck; c == nil || c.Missing != tc.missing || c.Changed != tc.changed || c.Extra != tc.extra || c.Expected != 3 {
+				t.Fatalf("%+v", c)
+			}
+			if args := strings.Join(d.cmds[len(d.cmds)-1], " "); !strings.Contains(args, ",readonly") || !strings.HasSuffix(args, "capture /data") {
+				t.Fatal(args)
+			}
+		})
+	}
 }
 
-func (m *memory) Open(string) (io.ReadCloser, error) { return nil, os.ErrNotExist }
-
-func (m *memory) Close() error { return nil }
+func TestCaptureRejectsIncompleteVolumeStream(t *testing.T) {
+	all := stream(t, dir("."), file("upload", "abc"), file("important", "other"))
+	for name, data := range map[string][]byte{
+		"between entries":    all[:512+1024],
+		"after PAX metadata": stream(t, dir("."), file(strings.Repeat("x", 130), "abc"))[:512+1024],
+		"missing terminator": all[:len(all)-1024],
+		"one block":          all[:len(all)-512],
+		"trailing bytes":     append(bytes.Clone(all), 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			artifacts := volumeArtifacts{}
+			resource := domain.Resource{ID: res, Kind: domain.KindStorage, AdapterID: ID}
+			src := New(Options{Runner: &docker{stream: data, volumes: map[string][]byte{"p_uploads": nil}}})
+			_, err := src.Capture(t.Context(), contracts.CaptureInput{Resource: resource, Exec: runtime{}}, artifacts)
+			var de *domain.Error
+			if !errors.As(err, &de) || de.Code != CodeInvalidStream || artifacts[platform.InventoryName] != nil {
+				t.Fatalf("capture error=%v, unexpected inventory=%v", err, artifacts[platform.InventoryName] != nil)
+			}
+		})
+	}
+}

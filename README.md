@@ -73,7 +73,8 @@ slopack restore cp_012345abcdef --to ../auth-recovered --start
 Use the ID printed by `checkpoint`. `quiesced` temporarily stops Compose
 writers; it cannot stop outside writers. Omit it for a live snapshot without
 a cross-resource consistency guarantee. Check the resources and warnings
-before proceeding. A checkpoint verifies archive integrity, not application startup.
+before proceeding. A checkpoint checks archive integrity, including the
+per-file inventory. Use `verify --level boot` to test application startup.
 Restore still requires approval. It never rolls back in place.
 
 These commands accept `--json` and `--project-dir DIR` (default: current
@@ -94,9 +95,38 @@ or [try the local pilot](docs/checkpoint-pilot.md).
 Use `slopack pin ID` to keep a checkpoint and `slopack unpin ID` to release
 it. `slopack prune --dry-run` lists eligible IDs and archive bytes without
 deleting anything. `slopack prune --delete ID` permanently deletes **one**
-eligible checkpoint. Both commands recheck archive integrity without starting
-the app. Only unpinned checkpoints older than the newest complete capture
-that passes this check are eligible. A partial capture cannot replace it.
+eligible checkpoint. Both commands check archive integrity, file inventories,
+the host platform and the restore plan without starting the app. A partial
+capture, a legacy tree without an inventory, or an unsupported resource cannot
+replace the last usable checkpoint. Only older, unpinned checkpoints are eligible.
+
+**Upgrade before pruning shared history.** Older versions can treat an archive
+they cannot restore as grounds to delete your last readable checkpoint.
+Use the current CLI on every machine that prunes this history.
+
+### What gets checked
+
+Slopack includes untracked and Git-ignored files unless a separate capture
+rule excludes them. Use `config_version: 2` in [the project config](docs/config.md)
+and add the following section to block a snapshot if either path is missing
+from the worktree.
+
+```yaml
+source:
+  required: [uploads, assets/logo.svg]
+```
+
+A directory can be empty, so name individual files when
+they matter. If Git is unavailable for an existing repository, or if the
+project contains a nested repository, the checkpoint is `partial`. Back up
+the missing history and index separately.
+
+`verify` checks each file against the encrypted inventory. An actual restore
+also reads back the project files, secret files and Docker volumes before
+starting the application. Look for `file_checks` in the JSON report. Missing,
+changed or extra entries stop startup. The readback costs one additional
+read of the restored data. For the relationship between files and database
+rows, add application checks.
 
 ## A quick tour
 
@@ -128,7 +158,7 @@ Or pass `--passphrase` to `snapshot`, `verify`, `restore`, and `extract`, and sl
 
 </details>
 
-**3. Check it.** `verify` checks that the archive is whole and decrypts:
+**3. Check it.** `verify` decrypts the archive and checks its artifacts and file inventories.
 
 ```bash
 slopack verify ../app-20261216-120000.slopack

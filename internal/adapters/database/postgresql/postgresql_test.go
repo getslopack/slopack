@@ -318,6 +318,28 @@ func codes(errs []error) []domain.Code {
 	return out
 }
 
+func TestMaintenanceDatabaseWithUserData(t *testing.T) {
+	p := adapter(t, Options{})
+	src := newServer(map[string][]byte{"postgres": []byte("notes")})
+	store, meta, warnings, err := capture(t, p, src)
+	if err != nil || len(warnings) > 0 {
+		t.Fatal(err, warnings)
+	}
+	dst := newServer(map[string][]byte{"postgres": nil})
+	if err := restore(p, dst, store, meta); err != nil || string(dst.dbs["postgres"].data) != "notes" {
+		t.Fatal("missing user data", err)
+	}
+	code(t, restore(p, dst, store, meta), CodeTargetNotEmpty)
+}
+
+func TestMaintenanceDatabaseWithoutRelations(t *testing.T) {
+	src := newServer(map[string][]byte{"postgres": nil})
+	store, _, warnings, err := capture(t, adapter(t, Options{}), src)
+	if err != nil || len(warnings) > 0 || store.files["databases/postgres.dump"] == nil {
+		t.Fatal("omitted default database", err, warnings)
+	}
+}
+
 func TestDumpCompression(t *testing.T) {
 	for _, quiesce := range []bool{false, true} {
 		src := newServer(map[string][]byte{"app": []byte("rows")})
@@ -348,17 +370,17 @@ func TestCaptureInventory(t *testing.T) {
 	if err := meta.Decode(&m); err != nil {
 		t.Fatal(err)
 	}
-	if len(m.Databases) != 1 || m.Databases[0].Name != "app" || fmt.Sprint(m.Databases[0].Extensions) != "[{citext 1.6}]" ||
+	if len(m.Databases) != 2 || m.Databases[1].Name != "postgres" || m.Databases[0].Name != "app" || fmt.Sprint(m.Databases[0].Extensions) != "[{citext 1.6}]" ||
 		m.Databases[0].Artifact != "databases/app.dump" || m.LibC != "musl 1.2.6" || m.Database != "postgres" {
 		t.Errorf("metadata = %+v", m)
 	}
 	if len(m.Roles) != 3 || len(m.Memberships) != 2 || !maps.Equal(m.Passwords, map[string]string{"ro": "RO_PASSWORD"}) {
 		t.Errorf("roles %+v, memberships %+v, passwords %v", m.Roles, m.Memberships, m.Passwords)
 	}
-	if got := slices.Sorted(maps.Keys(store.files)); !slices.Equal(got, []string{"databases/app.dump"}) {
+	if got := slices.Sorted(maps.Keys(store.files)); !slices.Equal(got, []string{"databases/app.dump", "databases/postgres.dump"}) {
 		t.Errorf("artifacts = %v", got)
 	}
-	want := []domain.Code{CodePasswordNotCaptured, CodeDatabaseSkipped, CodeDatabaseExcluded}
+	want := []domain.Code{CodePasswordNotCaptured, CodeDatabaseExcluded}
 	if got := codes(warnings); !slices.Equal(got, want) {
 		t.Errorf("warnings = %v, want %v", warnings, want)
 	}
@@ -650,7 +672,7 @@ grant select on items to readers;`)
 		t.Fatal(err, warnings)
 	}
 	var m Metadata
-	if err := meta.Decode(&m); err != nil || m.ServerVersionNum/10000 != 17 || !strings.HasPrefix(m.LibC, "musl ") || len(m.Databases) != 2 {
+	if err := meta.Decode(&m); err != nil || m.ServerVersionNum/10000 != 17 || !strings.HasPrefix(m.LibC, "musl ") || len(m.Databases) != 3 {
 		t.Fatalf("metadata = %+v, %v", m, err)
 	}
 

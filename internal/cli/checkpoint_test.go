@@ -1,14 +1,23 @@
 package cli
 
 import (
+	"archive/tar"
 	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"filippo.io/age"
+
+	"github.com/getslopack/slopack/internal/application"
+	"github.com/getslopack/slopack/internal/archive"
+	"github.com/getslopack/slopack/internal/domain"
 	"github.com/getslopack/slopack/internal/journal"
+	"github.com/getslopack/slopack/internal/manifest"
 	"github.com/getslopack/slopack/internal/reporting"
 )
 
@@ -151,6 +160,97 @@ func checkpointRunner(t *testing.T) func(...string) reporting.Report {
 	}
 }
 
+func TestLegacyCheckpointWithSkippedData(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	run := checkpointRunner(t)
+	first := run("checkpoint", "first")
+	old := run("checkpoint", "legacy")
+	id := old.Checkpoints[0].ID
+	// Model an old report that recorded the warning but still said passed.
+	old.Warnings = []reporting.Issue{{Code: "postgresql.database_skipped", Resource: "database:main", Severity: reporting.SeverityWarning, Message: "skipped postgres"}}
+	recipient, _, err := userRecipient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data bytes.Buffer
+	w, err := age.Encrypt(&data, recipient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewEncoder(w).Encode(old); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(old.Archive), "report.age"), data.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if r := run("history"); r.Checkpoints[0].Status != reporting.StatusPartial {
+		t.Fatal(r)
+	}
+	for _, args := range [][]string{{"show", id}, {"restore", id, "--to", t.TempDir(), "--dry-run"}} {
+		r := cli(t, "", false, append(args, "--json")...)
+		if r.exit != reporting.ExitPartial || !strings.Contains(r.out, "postgresql.database_skipped") {
+			t.Fatal(r.out)
+		}
+	}
+	if r := run("prune", "--dry-run"); r.Prune.KeptID != first.Checkpoints[0].ID || len(r.Checkpoints) > 0 {
+		t.Fatal(r)
+	}
+}
+
+// A legacy archive can pass its outer integrity check even if a symlink
+// at the root caused an empty worktree. It cannot replace a known good one.
+func TestPruneLegacyWorktree(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	run := checkpointRunner(t)
+	first := run("checkpoint", "first")
+	old := run("checkpoint", "legacy")
+	recipient, _, err := userRecipient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(old.Archive); err != nil {
+		t.Fatal(err)
+	}
+	w, err := archive.Create(old.Archive, []age.Recipient{recipient})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Abort()
+	const path = "resources/source-worktree/files.tar"
+	f, err := w.Create(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tar.NewWriter(f).Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	m := &manifest.Manifest{
+		FormatVersion: 2, SnapshotID: old.SnapshotID, CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		Producer:  manifest.Producer{Name: "slopack", Version: "0.1.0"},
+		Project:   manifest.Project{Name: "demo", Platform: manifest.Platform{OS: "linux", Architecture: "arm64"}},
+		Resources: []manifest.Resource{{ID: "source:worktree", Kind: domain.KindSource, AdapterID: "source.filesystem", AdapterVersion: "0.1.0", PayloadVersion: 1, Required: true, Artifacts: []manifest.Artifact{w.Written()[path]}}},
+	}
+	if err := w.Close(m); err != nil {
+		t.Fatal(err)
+	}
+	if r := run("verify", old.Archive); len(r.Warnings) != 1 || r.Warnings[0].Code != application.CodeNoInventory {
+		t.Fatal(r)
+	}
+	if r := run("prune", "--dry-run"); r.Prune.KeptID != first.Checkpoints[0].ID || len(r.Checkpoints) > 0 {
+		t.Fatal(r)
+	}
+}
+
 func TestPrune(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
@@ -229,5 +329,66 @@ func TestCheckpointStorage(t *testing.T) {
 	}
 	if r := cli(t, "", false, "history"); r.exit != 0 || !strings.Contains(r.out, "No checkpoints") {
 		t.Fatal(r.out)
+	}
+}
+
+func TestPruneRequiresRestorableCheckpoint(t *testing.T) {
+	for _, test := range []string{"future payload", "unknown adapter", "unsupported platform"} {
+		t.Run(test, func(t *testing.T) {
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			t.Chdir(t.TempDir())
+			run := checkpointRunner(t)
+			first := run("checkpoint", "first").Checkpoints[0].ID
+			last := run("checkpoint", "last")
+			recipient, _, err := userRecipient()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(last.Archive); err != nil {
+				t.Fatal(err)
+			}
+			w, err := archive.Create(last.Archive, []age.Recipient{recipient})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer w.Abort()
+			const name = "resources/database-main/data"
+			file, err := w.Create(name, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := file.Write([]byte("rows")); err != nil {
+				t.Fatal(err)
+			}
+			if err := file.Close(); err != nil {
+				t.Fatal(err)
+			}
+			m := &manifest.Manifest{FormatVersion: 2, SnapshotID: last.SnapshotID, CreatedAt: time.Now().UTC().Format(time.RFC3339),
+				Producer:  manifest.Producer{Name: "slopack", Version: "0.1.0"},
+				Project:   manifest.Project{Name: "demo", Platform: manifest.Platform{OS: "linux", Architecture: "amd64"}},
+				Resources: []manifest.Resource{{ID: "database:main", Kind: domain.KindDatabase, AdapterID: "db.fake", AdapterVersion: "0.1.0", PayloadVersion: 1, Required: true, Artifacts: []manifest.Artifact{w.Written()[name]}}}}
+			switch test {
+			case "future payload":
+				m.Resources[0].PayloadVersion = 3
+			case "unknown adapter":
+				m.Resources[0].AdapterID = "db.unknown"
+			case "unsupported platform":
+				if runtime.GOOS == "linux" {
+					m.Project.Platform.OS = "darwin"
+				}
+				m.Project.RestorePlatforms = &manifest.RestorePlatforms{OS: []string{m.Project.Platform.OS}, Reasons: []manifest.PlatformReason{{Code: "test.platform", Message: "example"}}}
+			}
+			if err := w.Close(m); err != nil {
+				t.Fatal(err)
+			}
+			run("verify", last.Archive)
+			if r := run("prune", "--dry-run"); r.Prune.KeptID != first || len(r.Checkpoints) > 0 {
+				t.Fatal(r)
+			}
+			if r := cli(t, "", false, "prune", "--delete", first); r.exit != reporting.ExitBlocked {
+				t.Fatal(r.out)
+			}
+		})
 	}
 }

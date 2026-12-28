@@ -50,7 +50,9 @@ slopack versions four formats separately. Each version is a whole number startin
 | `config_version` | `.slopack.yaml`. | `.slopack.yaml` |
 | `schema_version` | JSON reports. | Every JSON report |
 
-The first release, 0.1.0-alpha.1, froze version 1 of each format. Archives are at `format_version` 2 since it added `manual_actions`.
+The first release, 0.1.0-alpha.1, froze version 1 of each format. Archives are at `format_version` 2 since it added `manual_actions`. The strict project configuration is now at `config_version: 2`. Version 1 remains readable with its original keys. To use `source.required`, change the version to 2.
+
+Upgrade every client that prunes shared history before writing checkpoints with version 2 file trees. Older clients may delete the last readable checkpoint after checking the integrity of a newer archive they cannot restore. The current `prune` checks the restore platform, adapter availability, payload versions and inventories before selecting a retained checkpoint. It does not start services or check external runtime prerequisites.
 
 ### Reading
 
@@ -181,7 +183,7 @@ Limits:
 
 ## Docker volumes
 
-Every named volume a service mounts, with the `local` driver and no driver options, is the resource `storage:<volume>` of `storage.docker-volume`, which depends on `runtime:main`. A volume that a declared `db.postgresql` service mounts is left out: the database resource captures its data. If other services mount that volume too, the files they keep in it are not captured (`compose.not_captured`). A volume of a PostgreSQL service with no declared resource is copied, with the warning `compose.database_volume`: in a live snapshot the copy may be inconsistent; in a quiesced one the server is stopped, so the copy is consistent, but it restores only on the same PostgreSQL major version.
+Each local named volume with no driver options becomes a `storage:<volume>` resource of `storage.docker-volume`, depending on `runtime:main`. For a declared PostgreSQL service, Slopack identifies the data directory by its mount target. The logical dump covers that directory. Other volumes on the same service, such as `/imports`, are copied and checked before the service starts. A volume used for both database data and other files is left to the dump. Slopack reports the uncovered files as `compose.not_captured` and marks the snapshot partial. A PostgreSQL service without a declared resource produces `compose.undeclared_database`. A raw copy of its volume (`compose.database_volume`) may be inconsistent during a live snapshot.
 
 ### Helper image
 
@@ -191,10 +193,10 @@ Docker pulls the image the first time a volume is copied; after that, snapshot a
 
 ### Limits
 
-- **Live copy.** A live snapshot does not stop services, so a volume is copied while they may write to it. A file that changes while it is read is reported with `volume.changed_while_read`; files that change one after another are not checked against each other. Take the snapshot with `--consistency quiesced`, or stop the services that write to the volume, for a consistent copy.
+- **Live copy.** The helper lists paths before copying and checks the second traversal against that list. A detected rename, disappearance or incomplete stream stops capture. This cannot guarantee a point-in-time view. Writes after a file was read and changes between separate resources can go undetected. A file that changes while it is read is reported with `volume.changed_while_read` and makes the snapshot partial; files that change one after another are not checked against each other. Take the snapshot with `--consistency quiesced`, or stop the services that write to the volume, for a consistent copy.
 - **Missing volumes.** A volume Docker has not created yet, because the project never started, blocks the snapshot with `volume.missing`.
 - **What is kept.** Directories, regular files, symbolic and hard links, numeric owners, modes and modification times. Pipes, sockets and devices are dropped, setuid and setgid bits are cleared, and extended attributes and ACLs are not kept; see [archive-format.md](archive-format.md#docker-volumes).
-- **Restore.** The restore creates each volume, with the labels Compose expects, before the project starts, so Compose adopts it. It writes only into a volume it created.
+- **Restore.** The restore creates each volume, with the labels Compose expects, before the project starts, so Compose adopts it. It writes only into a volume it created. For payload version 2 it mounts the result read-only and compares the files and links to the encrypted inventory.
 - **Windows.** Copying volumes through Docker Desktop on Windows is not verified yet.
 
 ## Stacks without Docker
@@ -220,7 +222,7 @@ Your own recipes go in `~/.config/slopack/recipes/` (or `$XDG_CONFIG_HOME/slopac
 
 ## SQLite
 
-A `db.sqlite` resource is a database file of the project. The snapshot copies it with the shell's `.backup`, SQLite's online backup, which reads one consistent state even while the application writes, opens it read-only, and checks the copy with `PRAGMA integrity_check` before it enters the archive. The file and its `-wal`, `-shm`, and `-journal` companions are left out of the source. A restore writes the file back; it needs no SQLite. A database file nobody declared, found by its header in a `.db`, `.sqlite`, `.sqlite3`, or `.db3` file outside dependency directories, is reported with `sqlite.undeclared` and the fragment that declares it: until then the source copies it as a file. `sql` checks run with `sqlite3` on a read-only connection.
+A `db.sqlite` resource is a database file of the project. The snapshot copies it with the shell's `.backup`, SQLite's online backup, which reads one consistent state even while the application writes, opens it read-only, and checks the copy with `PRAGMA integrity_check` before it enters the archive. The file and its `-wal`, `-shm`, and `-journal` companions are left out of the source. A restore writes the file back; it needs no SQLite. A database file nobody declared, found by its header in a `.db`, `.sqlite`, `.sqlite3`, or `.db3` file outside dependency directories, is reported as partial with `sqlite.undeclared` and the fragment that declares it: until then the source copies it as a file. `sql` checks run with `sqlite3` on a read-only connection.
 
 ## PostgreSQL
 
@@ -244,13 +246,15 @@ In the spike, a database with one million rows dumped to 26 MB in 1.0 s and rest
 
 ### Servers and databases
 
-One `db.postgresql` resource stands for one server, a Compose service. It captures every database of the server, each as its own dump, except `template0`, `template1`, and `postgres`; a database listed in `exclude` is left out with a warning. The system database `postgres` holding tables is reported with `postgresql.database_skipped`, because it is not captured. Several PostgreSQL services each need a resource of their own.
+Each `db.postgresql` resource describes a single PostgreSQL server running as a Compose service. Slopack dumps each connectable, non-template database, including `postgres`. This also keeps a database containing only functions or extensions. The `exclude` list explicitly omits databases and each omission produces a warning. A restore refuses to import over existing user relations, including in `postgres`.
 
 Each database is dumped on its own, so the snapshot is consistent within each database, not across them.
 
 ### Data directory
 
-The dump is the copy of the data, so the data directory is never copied as files. A named volume of a declared PostgreSQL service is skipped by `runtime.compose`. A bind mount inside the project that holds the data directory, `/var/lib/postgresql/data`, `/var/lib/postgresql` for PostgreSQL 18 images, or the service's `PGDATA`, is left out of the source with the warning `compose.database_bind_mount`. Otherwise the restored server would start on the copied files, and the restore would find its databases not empty.
+Slopack uses `PGDATA` from the Compose service environment, including values supplied by `env_file`. Versioned PostgreSQL images default to `/var/lib/postgresql/data` through 17 and `/var/lib/postgresql/<major>/docker` from 18. Set an absolute `PGDATA` in Compose for custom layouts. Slopack assigns the database to the deepest mount covering that directory. Outer mounts hidden from the database by this mount keep their own files. A database bind mount produces `compose.database_bind_mount`.
+
+A mount that covers a wider directory, including the usual PostgreSQL 18 parent mount, can contain files beside the database. Shared data mounts, mounts inside `PGDATA` and ambiguous standard mounts on unversioned images also need review. Slopack saves the logical dump, reports `compose.not_captured` and marks the result `partial`. Back up unrelated files separately or put them on their own mount.
 
 ### Authentication
 
@@ -260,7 +264,7 @@ The official image trusts local socket connections inside the container, so `pg_
 
 Roles are captured from the catalog, not by replaying `pg_dumpall --globals-only`: name, attributes (`LOGIN`, `CREATEDB`, `CREATEROLE`, `REPLICATION`, `BYPASSRLS`, `INHERIT`, connection limit), whether a password is set, and memberships with their `ADMIN`, `INHERIT`, and `SET` options. The bootstrap superuser, `POSTGRES_USER`, is not captured: every server has one. Another superuser, or a role whose name needs quoting, blocks the snapshot with `postgresql.unsupported_role`.
 
-Password hashes are never stored. Which secret holds which role's password cannot be guessed, so `passwords` in the resource's config maps a role to a variable of the service's environment, which the snapshot checks is set. A role with a password but no mapping is restored without one, with the warning `postgresql.password_not_captured`.
+Password hashes are never stored. Which secret holds which role's password cannot be guessed, so `passwords` in the resource's config maps a role to a variable of the service's environment, which the snapshot checks is set. A role with a password but no mapping is restored without one, and the snapshot is partial (`postgresql.password_not_captured`).
 
 On restore, before it changes anything, slopack reads each mapped variable in the restored service with `printenv`, so the password never appears in process arguments. It computes the SCRAM-SHA-256 verifier itself and sends only that in `ALTER ROLE … PASSWORD`, so the password does not reach the server or its log. A variable that is not set blocks the restore with `postgresql.password_missing`. PostgreSQL normalizes passwords with SASLprep before hashing them, which slopack does not implement, so only passwords of printable ASCII are supported. A role that exists on the server already is left as it is.
 

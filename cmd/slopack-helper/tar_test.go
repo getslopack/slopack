@@ -178,7 +178,7 @@ func TestChangedWhileRead(t *testing.T) {
 	write(t, p, "0123", 0o600)
 	var b bytes.Buffer
 	tw := tar.NewWriter(&b)
-	if _, err := copyFile(tw, &tar.Header{Name: "log", Mode: 0o600, Format: tar.FormatPAX}, p, info); err != nil {
+	if err := copyFile(tw, &tar.Header{Name: "log", Mode: 0o600, Format: tar.FormatPAX}, p, info); err != nil {
 		t.Fatal(err)
 	}
 	if err := tw.Close(); err != nil {
@@ -246,5 +246,30 @@ func TestRestoreRefuses(t *testing.T) {
 				t.Error("restore wrote outside the directory")
 			}
 		})
+	}
+}
+
+type renamingWriter struct {
+	dir   string
+	moved bool
+}
+
+func (w *renamingWriter) Write(b []byte) (int, error) {
+	if !w.moved && bytes.Contains(b, []byte("move-now")) {
+		if err := os.Rename(filepath.Join(w.dir, "z.png"), filepath.Join(w.dir, "a.png")); err != nil {
+			return 0, err
+		}
+		w.moved = true
+	}
+	return len(b), nil
+}
+
+func TestCaptureFailsOnRenameToEarlierPath(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "middle"), "move-now", 0o600)
+	write(t, filepath.Join(dir, "z.png"), "upload", 0o600)
+	w := &renamingWriter{dir: dir}
+	if err := capture(dir, w); err == nil || !w.moved {
+		t.Fatalf("renamed=%v, capture error=%v", w.moved, err)
 	}
 }

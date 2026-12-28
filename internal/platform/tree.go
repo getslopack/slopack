@@ -36,13 +36,13 @@ const (
 // It returns the files whose size or modification time changed while they
 // were read: their content may mix old and new data.
 func WriteTree(ctx context.Context, dir string, paths []string, executable []string, w io.Writer) (changed []string, err error) {
-	return writeTree(ctx, dir, paths, executable, w, false)
+	return WriteIndexedTree(ctx, dir, paths, executable, w, false, nil)
 }
 
 // WritePrivateTree is WriteTree for secrets: where the bits are derived, on
 // Windows, entries are recorded without group and other bits.
 func WritePrivateTree(ctx context.Context, dir string, paths []string, w io.Writer) error {
-	_, err := writeTree(ctx, dir, paths, nil, w, true)
+	_, err := WriteIndexedTree(ctx, dir, paths, nil, w, true, nil)
 	return err
 }
 
@@ -50,7 +50,8 @@ func WritePrivateTree(ctx context.Context, dir string, paths []string, w io.Writ
 // that captureMode derives them; tests change it.
 var derivedModes = runtime.GOOS == "windows"
 
-func writeTree(ctx context.Context, dir string, paths, executable []string, w io.Writer, private bool) ([]string, error) {
+// WriteIndexedTree also builds the per-file inventory while writing.
+func WriteIndexedTree(ctx context.Context, dir string, paths, executable []string, w io.Writer, private bool, inv Inventory) ([]string, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
@@ -66,7 +67,10 @@ func writeTree(ctx context.Context, dir string, paths, executable []string, w io
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		same, err := writeEntry(root, p, tw, private, exec[filepath.ToSlash(p)])
+		if name := filepath.ToSlash(p); !projectPath(name) || !LocalPath(name) {
+			return nil, invalidTree("entry name %q is not a clean relative path", p)
+		}
+		same, err := writeEntry(root, p, tw, private, exec[filepath.ToSlash(p)], inv)
 		if err != nil {
 			return nil, err
 		}
@@ -82,7 +86,7 @@ var afterRead = func(string) {}
 
 // writeEntry writes one entry, and reports whether a file is still as it
 // was when it was opened.
-func writeEntry(root *os.Root, p string, tw *tar.Writer, private, executable bool) (same bool, err error) {
+func writeEntry(root *os.Root, p string, tw *tar.Writer, private, executable bool, inv Inventory) (same bool, err error) {
 	info, err := root.Lstat(p)
 	if err != nil {
 		return false, err
@@ -104,7 +108,10 @@ func writeEntry(root *os.Root, p string, tw *tar.Writer, private, executable boo
 	case info.IsDir():
 		hdr.Typeflag = tar.TypeDir
 		hdr.Name += "/"
-		return true, tw.WriteHeader(hdr)
+		if err := tw.WriteHeader(hdr); err != nil {
+			return false, err
+		}
+		return true, inv.Record(hdr, tw, nil)
 	case !info.Mode().IsRegular():
 		return false, &domain.Error{Code: CodeUnsupportedFile, Message: fmt.Sprintf(
 			"%s is a %s; only regular files and directories are supported", p, kind(info.Mode()))}
@@ -126,7 +133,7 @@ func writeEntry(root *os.Root, p string, tw *tar.Writer, private, executable boo
 	if err := tw.WriteHeader(hdr); err != nil {
 		return false, err
 	}
-	if _, err := io.CopyN(tw, f, hdr.Size); errors.Is(err, io.EOF) {
+	if err := inv.Record(hdr, tw, f); errors.Is(err, io.EOF) {
 		return false, changed(p)
 	} else if err != nil {
 		return false, err
@@ -171,9 +178,9 @@ func ExtractTree(ctx context.Context, dir string, r io.Reader) error {
 // ExtractPaths writes only the entries of the tar stream of WriteTree that
 // are one of paths or inside one, as ExtractTree does, and returns the
 // files it wrote. Directories above them are created private.
-func ExtractPaths(ctx context.Context, dir string, r io.Reader, paths []string) ([]string, error) {
+func ExtractPaths(ctx context.Context, dir string, r io.Reader, paths []string, secrets map[string]bool) ([]string, error) {
 	return extractTree(ctx, dir, r, func(name string) bool {
-		return slices.ContainsFunc(paths, func(p string) bool { return name == p || strings.HasPrefix(name, p+"/") })
+		return !secrets[strings.ToLower(name)] && slices.ContainsFunc(paths, func(p string) bool { return name == p || strings.HasPrefix(name, p+"/") })
 	})
 }
 
@@ -202,7 +209,7 @@ func extractTree(ctx context.Context, dir string, r io.Reader, keep func(string)
 			return nil, invalidTree("%v", err)
 		}
 		name := strings.TrimSuffix(hdr.Name, "/")
-		if !LocalPath(name) {
+		if !projectPath(name) || !LocalPath(name) {
 			return nil, invalidTree("entry name %q is not a clean relative path", hdr.Name)
 		}
 		if keep != nil && !keep(name) {
@@ -284,6 +291,12 @@ func mkdirAll(root *os.Root, dir, entry string) error {
 
 func invalidTree(format string, args ...any) error {
 	return &domain.Error{Code: CodeInvalidTree, Message: "file tree: " + fmt.Sprintf(format, args...)}
+}
+
+// Integrity checks are independent of the reader OS. Writing and
+// extraction additionally check the local filesystem's restrictions.
+func projectPath(name string) bool {
+	return name != "." && fs.ValidPath(name) && !strings.Contains(name, `\`)
 }
 
 // LocalPath reports whether p is a clean relative path with forward

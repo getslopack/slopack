@@ -96,7 +96,7 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("Discover = %+v, %v", found, err)
 	}
 	var de *domain.Error
-	if !errors.As(found.Warnings[0], &de) || de.Code != CodeUndeclared || !strings.Contains(de.ConfigFragment, "path: data/cache.sqlite") ||
+	if !errors.As(found.Warnings[0], &de) || de.Code != CodeUndeclared || !strings.Contains(de.ConfigFragment, `path: "data/cache.sqlite"`) ||
 		!strings.Contains(de.ConfigFragment, "id: database:cache") {
 		t.Errorf("warning = %+v", found.Warnings[0])
 	}

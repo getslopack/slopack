@@ -145,6 +145,9 @@ func (r *Report) WriteText(w io.Writer, red *policy.Redactor) error {
 		}
 		b.WriteString("\n")
 	}
+	for _, c := range out.FileChecks {
+		fmt.Fprintf(&b, "Files %s: %d/%d entries matched, %d missing, %d changed, %d extra\n", c.Resource, c.Matched, c.Expected, c.Missing, c.Changed, c.Extra)
+	}
 	for _, c := range out.Checks {
 		fmt.Fprintf(&b, "Check %s: %s\n", c.ID, c.Status)
 	}

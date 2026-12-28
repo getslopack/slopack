@@ -42,6 +42,9 @@ type DiscoveryResult struct {
 	// the project. Each is a *domain.Error with a stable code; it becomes a
 	// manual action, and the snapshot is partial.
 	NotCaptured []error
+	// BeforeServices names storage that must be imported before a database
+	// starts services of the given runtime, e.g. an extra mounted volume.
+	BeforeServices map[domain.ResourceID][]domain.ResourceID
 }
 
 // Discoverer finds resources in a project. It must not mutate anything.
@@ -90,7 +93,8 @@ type Capturer interface {
 }
 
 type RestoreInput struct {
-	Resource domain.Resource
+	PayloadVersion int
+	Resource       domain.Resource
 	// Runtime reaches the services of the resource's runtime. The adapter
 	// starts the services it needs; the core stops them at cleanup. Nil if
 	// the resource does not run inside one.
@@ -103,6 +107,7 @@ type RestoreInput struct {
 }
 
 type RestoreResult struct {
+	FileCheck *domain.FileCheck
 	// Warnings say what the restore changed beyond the target, or could not
 	// restore as it was. Each is a *domain.Error.
 	Warnings []error
@@ -127,9 +132,9 @@ type PathLister interface {
 }
 
 // FileExtractor writes the captured files that are one of paths or inside
-// one into dir, and nothing else, and returns the files it wrote.
+// one into dir, except names in the lowercased secret set, and returns the files it wrote.
 type FileExtractor interface {
-	ExtractFiles(ctx context.Context, artifacts ArtifactReader, dir string, paths []string) ([]string, error)
+	ExtractFiles(ctx context.Context, artifacts ArtifactReader, dir string, paths []string, secrets map[string]bool) ([]string, error)
 }
 
 type VerifyInput struct {

@@ -32,7 +32,8 @@ const (
 	CodePasswordMissing     domain.Code = "postgresql.password_missing"
 	CodePasswordNotCaptured domain.Code = "postgresql.password_not_captured"
 	CodeDatabaseExcluded    domain.Code = "postgresql.database_excluded"
-	CodeDatabaseSkipped     domain.Code = "postgresql.database_skipped"
+	// CodeDatabaseSkipped is retained for legacy checkpoint reports.
+	CodeDatabaseSkipped domain.Code = "postgresql.database_skipped"
 
 	FeatureLogicalDump domain.Feature = "logical_dump"
 )
@@ -454,19 +455,11 @@ func (p *PostgreSQL) Capture(ctx context.Context, in contracts.CaptureInput, out
 		case slices.Contains(o.Exclude, d.Name):
 			warn(CodeDatabaseExcluded, "database %s is excluded, so it is not in the snapshot", d.Name)
 			continue
-		case d.Name == maintenance:
-			n, err := p.query(ctx, in.Exec, id, o, d.Name, relationsSQL)
-			if err != nil {
-				return contracts.CaptureResult{}, err
-			}
-			if n != "0" {
-				warn(CodeDatabaseSkipped, "the system database postgres holds %s relations, which are not in the snapshot; "+
-					"move them into a database of their own", n)
-			}
-			continue
 		case !identifier.MatchString(d.Name) || !identifier.MatchString(d.Owner):
 			return contracts.CaptureResult{}, invalid(id, "database %q or its owner needs quoting, which is not supported yet", d.Name)
 		}
+		// Include postgres too. A database with no relations can still
+		// contain functions, extensions and other application objects.
 		if err := p.queryJSON(ctx, in.Exec, id, o, d.Name, extensionsSQL, &d.Extensions); err != nil {
 			return contracts.CaptureResult{}, err
 		}

@@ -32,6 +32,10 @@ func checkpointDir(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return checkpointStore(root)
+}
+
+func checkpointStore(root string) (string, error) {
 	state := os.Getenv("XDG_STATE_HOME")
 	if state == "" {
 		home, err := os.UserHomeDir()
@@ -83,7 +87,11 @@ func checkpoints(ctx context.Context, args []string, streams IO, w Wiring, versi
 	if err != nil {
 		return nil, *asJSON, err
 	}
-	store, err := checkpointDir(*dir)
+	root, err := platform.PhysicalPath(*dir)
+	if err != nil {
+		return nil, *asJSON, err
+	}
+	store, err := checkpointStore(root)
 	if err != nil {
 		return nil, *asJSON, err
 	}
@@ -92,16 +100,16 @@ func checkpoints(ctx context.Context, args []string, streams IO, w Wiring, versi
 		if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
 			return nil, *asJSON, usageError("checkpoint takes one non-empty label")
 		}
-		if info, err := os.Stat(*dir); err != nil || !info.IsDir() {
+		if info, err := os.Stat(root); err != nil || !info.IsDir() {
 			return nil, *asJSON, usageError("checkpoint requires an existing project directory: %s", *dir)
 		}
-		rep, err := saveCheckpoint(ctx, streams, w, version, *dir, store, pos[0], mode)
+		rep, err := saveCheckpoint(ctx, streams, w, version, root, store, pos[0], mode)
 		return rep, *asJSON, err
 	case "prune":
 		if len(pos) != 0 || (dry && len(remove) != 0) || (!dry && (len(remove) != 1 || !checkpointID.MatchString(remove[0]))) {
 			return nil, *asJSON, usageError("use prune --dry-run or prune --delete CHECKPOINT")
 		}
-		rep, err := prune(ctx, store, strings.Join(remove, ""))
+		rep, err := prune(ctx, store, strings.Join(remove, ""), w)
 		return rep, *asJSON, err
 	case "show", "pin", "unpin":
 		if len(pos) != 1 || !checkpointID.MatchString(pos[0]) {
@@ -217,6 +225,11 @@ func readCheckpoint(store, id string) (*reporting.Report, error) {
 	var rep reporting.Report
 	if err != nil || json.Unmarshal(plain, &rep) != nil || len(rep.Checkpoints) != 1 || rep.Checkpoints[0].ID != id {
 		return nil, usageError("invalid checkpoint report for %s", id)
+	}
+	// Older reports could label a capture passed despite a warning
+	// that data was skipped. Reclassify it in memory for history and show.
+	if rep.Checkpoints[0].Status == reporting.StatusPassed && rep.Finalize() == reporting.ExitPartial {
+		rep.Checkpoints[0].Status = reporting.StatusPartial
 	}
 	rep.Command, rep.OperationID = "show", application.NewID()
 	rep.Archive = checkpointPath(store, id)

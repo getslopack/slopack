@@ -24,6 +24,7 @@ import (
 
 	"github.com/getslopack/slopack/internal/archive"
 	"github.com/getslopack/slopack/internal/cli"
+	"github.com/getslopack/slopack/internal/domain"
 	"github.com/getslopack/slopack/internal/manifest"
 	"github.com/getslopack/slopack/internal/platform"
 	"github.com/getslopack/slopack/internal/policy"
@@ -39,6 +40,8 @@ type result struct {
 	exit   int
 	report struct {
 		Status        string                 `json:"status"`
+		Archive       string                 `json:"archive"`
+		FileChecks    []domain.FileCheck     `json:"file_checks"`
 		PlanID        string                 `json:"plan_id"`
 		SnapshotID    string                 `json:"snapshot_id"`
 		Checkpoints   []reporting.Checkpoint `json:"checkpoints"`
@@ -199,7 +202,7 @@ func TestInspectFixtures(t *testing.T) {
 	copyFixture(t, fixture, src)
 	for dir, want := range map[string][]string{
 		src: {"runtime:main planned Compose, compose.yaml; 2 services: app, db", "database:main planned PostgreSQL, service db",
-			"secrets:main planned .env", "source:worktree planned "},
+			"secrets:main planned files: 1", "source:worktree planned "},
 		noDB: {"runtime:main planned Compose, compose.yaml; 1 service: web", "source:worktree planned ", "storage:uploads planned mounted by web"},
 	} {
 		r := slopack(t, "inspect", "--project-dir", dir)
@@ -448,12 +451,22 @@ func TestPostgresEndToEnd(t *testing.T) {
 	// The server's files in the bind mount belong to its user, so only a
 	// container can remove them.
 	wipe := func(dir string) {
+		// The cleanup container can recreate the project's default network
+		// after the database has been stopped. Remove that network last.
+		down(t, dir)
 		t.Cleanup(func() {
 			_ = (platform.Exec{Redactor: &policy.Redactor{}}).Run(context.Background(), platform.Command{Path: "docker", Args: []string{
 				"compose", "--project-directory", dir, "run", "--rm", "--no-deps", "-T", "--entrypoint", "rm", "db", "-rf", "/var/lib/postgresql/data"}})
 		})
 	}
 	src := unique(t, "slopack-pg-")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	putProjectFile(t, src, "notes", "original")
+	first := slopack(t, "checkpoint", "full", "--project-dir", src)
+	if first.exit != 0 {
+		t.Fatal(first.raw)
+	}
 	for name, data := range map[string]string{
 		"compose.yaml": "services:\n  db:\n" + server("postgres:17-alpine", "app", "./pgdata:/var/lib/postgresql/data") +
 			"  analytics:\n" + server("postgres:18-alpine", "events", "events:/var/lib/postgresql") + "volumes:\n  events:\n",
@@ -500,16 +513,27 @@ create table hits (n int); insert into hits select generate_series(1, 100);`,
 	}
 	archivePath := filepath.Join(t.TempDir(), "pg.slopack")
 	snap := slopack(t, "snapshot", "--project-dir", src, "--output", archivePath, "--recipients-file", recipients)
-	if snap.exit != reporting.ExitOK || !strings.Contains(snap.raw, `"compose.database_bind_mount"`) {
+	// The PG18 parent volume can hold files beside PGDATA.
+	if snap.exit != reporting.ExitPartial || !strings.Contains(snap.raw, `"compose.not_captured"`) || !strings.Contains(snap.raw, `"compose.database_bind_mount"`) {
 		t.Fatalf("snapshot exit %d: %s", snap.exit, snap.raw)
 	}
 
+	partial := slopack(t, "checkpoint", "mixed volume", "--project-dir", src)
+	if partial.exit != reporting.ExitPartial || !strings.Contains(partial.raw, "compose.not_captured") {
+		t.Fatal(partial.raw)
+	}
+	if preview := slopack(t, "prune", "--dry-run", "--project-dir", src); preview.exit != 0 || len(preview.report.Checkpoints) != 0 {
+		t.Fatal(preview.raw)
+	}
+	if del := slopack(t, "prune", "--delete", first.report.Checkpoints[0].ID, "--project-dir", src); del.exit != reporting.ExitBlocked {
+		t.Fatal(del.raw)
+	}
 	dst := unique(t, "slopack-pg-restored-")
 	wipe(dst)
 	down(t, dst)
 	dry := slopack(t, "restore", archivePath, "--target", dst, "--identity", identity, "--dry-run")
 	r := slopack(t, "restore", archivePath, "--target", dst, "--identity", identity, "--approve", dry.report.PlanID)
-	if r.exit != reporting.ExitOK {
+	if r.exit != reporting.ExitPartial || !strings.Contains(r.raw, `"compose.not_captured"`) {
 		t.Fatalf("restore exit %d: %s", r.exit, r.raw)
 	}
 	dockerCompose(t, dst, "", "up", "--detach", "--wait")
@@ -764,7 +788,7 @@ func TestComposeSelectionEndToEnd(t *testing.T) {
 	}
 	if r.exit != reporting.ExitOK ||
 		summaries["runtime:main"] != "Compose, compose.yaml + compose.prod.yaml, env file .env.prod, profile debug, from the running stack; 2 services: dbg, web" ||
-		summaries["secrets:main"] != ".env.prod" {
+		summaries["secrets:main"] != "files: 1" {
 		t.Fatalf("inspect exit %d: %v\n%s", r.exit, summaries, r.raw)
 	}
 	if r := slopack(t, "inspect", "--project-dir", src, "--compose-file", "compose.yaml", "--compose-file", "compose.dev.yaml"); !slices.Contains(codesOf(r), "compose.stack_mismatch") {

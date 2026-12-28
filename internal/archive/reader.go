@@ -76,7 +76,7 @@ func readArchive(src io.Reader, identities []age.Identity, stagingParent string,
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	x := &extractor{lim: lim, dir: dir, checkOnly: checkOnly, files: map[string]manifest.Artifact{}, folded: map[string]bool{}}
+	x := &extractor{lim: lim, dir: dir, checkOnly: checkOnly, inventories: map[string]string{}, files: map[string]manifest.Artifact{}, folded: map[string]bool{}}
 	m, err := x.run(src, identities)
 	if err != nil {
 		x.closeCurrent()
@@ -93,6 +93,8 @@ type extractor struct {
 	dir                     string
 	root                    *os.Root
 	checkOnly               bool
+	tree                    *treeStream
+	inventories             map[string]string
 
 	compressed countingReader
 	entries    int
@@ -198,7 +200,7 @@ func (x *extractor) run(src io.Reader, identities []age.Identity) (*manifest.Man
 			return nil, errorf(CodeInvalid, "artifact %q does not match the manifest", a.Path)
 		}
 	}
-	return m, nil
+	return m, x.checkInventories(m)
 }
 
 // drain requires a clean end of every layer. age detects truncation and
@@ -284,6 +286,9 @@ func (x *extractor) part(hdr *tar.Header, r io.Reader) error {
 	if err := x.checkSpace(next); err != nil {
 		return err
 	}
+	if x.tree != nil {
+		dst = io.MultiWriter(dst, x.tree)
+	}
 	written, err := io.Copy(dst, r)
 	if err != nil {
 		var pe *os.PathError
@@ -316,6 +321,9 @@ func (x *extractor) start(p string) error {
 	if err != nil {
 		return err
 	}
+	if path.Base(p) == "files.tar" || path.Base(p) == "volume.tar" {
+		x.tree = startTree(path.Base(p) == "volume.tar")
+	}
 	x.cur, x.curFile, x.curHash, x.curSize, x.curParts, x.lastPart = p, f, sha256.New(), 0, 0, 0
 	return nil
 }
@@ -329,6 +337,7 @@ func (x *extractor) finishCurrent() error {
 	if x.curParts > 1 && x.lastPart == 0 {
 		return errorf(CodeInvalid, "artifact %q ends with an empty part", x.cur)
 	}
+	x.finishTree()
 	err := x.curFile.Close()
 	x.curFile = nil
 	if err != nil {
@@ -339,6 +348,7 @@ func (x *extractor) finishCurrent() error {
 }
 
 func (x *extractor) closeCurrent() {
+	x.finishTree()
 	if x.curFile != nil {
 		_ = x.curFile.Close()
 		x.curFile = nil

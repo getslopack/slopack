@@ -50,7 +50,7 @@ func setPin(store, id, cmd string) (*reporting.Report, error) {
 
 // Only offer checkpoints older than a complete, freshly verified capture.
 // Never trust a cached success as evidence that a surviving file is intact.
-func prune(ctx context.Context, store, remove string) (*reporting.Report, error) {
+func prune(ctx context.Context, store, remove string, w Wiring) (*reporting.Report, error) {
 	if remove != "" {
 		lock, err := journal.Acquire(store)
 		if err != nil {
@@ -78,6 +78,9 @@ func prune(ctx context.Context, store, remove string) (*reporting.Report, error)
 			if err != nil {
 				return nil, err
 			}
+			if item.Finalize() != reporting.ExitOK {
+				continue
+			}
 			info, err := os.Lstat(item.Archive)
 			if err != nil || !info.Mode().IsRegular() {
 				continue
@@ -86,10 +89,9 @@ func prune(ctx context.Context, store, remove string) (*reporting.Report, error)
 			if err != nil {
 				return nil, err
 			}
-			check := application.Verify(ctx, application.VerifyInput{
-				Archive: item.Archive, Identities: ids, Level: reporting.LevelIntegrity, Limits: archive.DefaultLimits(),
-			})
-			if check.Finalize() == reporting.ExitOK && check.SnapshotID == item.SnapshotID {
+			if application.CanRetainCheckpoint(application.VerifyInput{
+				Archive: item.Archive, Identities: ids, Limits: archive.DefaultLimits(), Adapters: w.Restore,
+			}, item.SnapshotID) {
 				rep.Prune.KeptID = cp.ID
 			}
 			continue

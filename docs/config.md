@@ -14,7 +14,7 @@ The file must be one YAML document of at most 1 MiB. Unknown fields, duplicate k
 
 | Field | Required | Meaning |
 |---|---|---|
-| `config_version` | yes | Must be `1`. |
+| `config_version` | yes | Use `2`. Existing version `1` files remain valid without `source.required`. |
 | `project` | yes | Project name. |
 | `runtime.adapter` | if `runtime` is set | Runtime adapter ID: `runtime.compose` or `runtime.recipe`. |
 | `runtime.config` | no | Settings of the runtime adapter, validated by the adapter. |
@@ -24,8 +24,9 @@ The file must be one YAML document of at most 1 MiB. Unknown fields, duplicate k
 | `resources[].required` | yes | `true` or `false`, always explicit. A required resource that cannot be captured makes the snapshot incomplete. |
 | `resources[].config` | no | Settings of the adapter, validated by the adapter. |
 | `source.include` | no | Patterns brought back after the default exclusions; see [archive-format.md](archive-format.md#file-trees). |
+| `source.required` | no | Requires `config_version: 2`. Exact worktree paths, for example `[uploads, assets/logo.svg]`. Use clean project-relative paths with forward slashes, without a trailing slash or glob patterns. A required directory may be empty. `inspect` and capture check these paths. Missing or excluded paths block the snapshot. Files owned by another resource, such as a secret or a declared SQLite database, belong in that resource's config. |
 | `source.exclude` | no | Patterns dropped on top of the default exclusions. They win over `source.include`. |
-| `secrets.files` | no | Secret files to capture. |
+| `secrets.files` | no | Project-relative secret files. The default is `.env` when present. Use the spelling on disk. |
 | `checks[]` | no | Application checks, which `verify --level application` runs in its sandbox once the project is up. The snapshot keeps them in the manifest. By `type`: `http` takes `service`, `port` (1–65535), `path` (starts with `/`, printable ASCII without spaces) and `expected_status` (100–599), and sends `GET http://<service>:<port><path>` from inside the service's network, without following redirects; `exec` takes `service` and `command`, an argument list run in the service, which passes if it exits with 0. For a `runtime.recipe` runtime, leave `service` out: `http` goes to the application on this machine, on the port it was started on if `port` is its health port, and `exec` runs in its directory with its toolchains; `sql` takes `resource`, a database resource declared under `resources`, `query`, and an optional `expected`, which the query's output, unaligned and without headers, must equal. Fields of another type are refused. Each check has a minute. |
 | `external_dependencies[]` | no | Services slopack cannot back up: `id` (`external:<name>`), `kind: external`, `required`, `restore: manual`. Validated, but not used. |
 | `platforms` | no | The only systems the project can be restored on: `darwin`, `linux`, `windows`. Leave it out for any system. |
@@ -45,11 +46,18 @@ A project without `runtime` and without a compose file gets a `runtime.recipe` r
 | `start`, `build` | no | Commands that replace the recipe's: `run`, an argument list, and `env`. They may use `${pm}`, `${port}`, and `${toolchain.<name>.version}`. |
 | `port` | no | The port the application listens on, instead of the recipe's default. |
 
+Each file must belong to a single resource. Keep secrets and SQLite files outside
+the root `.slopack/` and `.git/` directories. A SQLite resource also owns its
+`-wal`, `-shm` and `-journal` paths. Duplicate declarations and aliases that
+would also export a secret through the worktree stop capture. If an optional
+resource cannot be captured, the snapshot stays available with a `partial`
+result and an explanation that follows it through verification and restore.
+
 A `db.sqlite` resource is an SQLite database file of the project, copied with SQLite's online backup and left out of the source. Its `config` has one key, `path`, the file relative to the project. A snapshot needs `sqlite3`; a restore does not.
 
 Without `resources`, every PostgreSQL service of the compose files is captured as `database:<service>` with the default settings below; see [compatibility.md](compatibility.md#supported-subset). Declare resources to change the settings, or to leave a service out.
 
-A `db.postgresql` resource captures every database of its server except the system ones, `postgres`, `template0` and `template1`, together with the roles. Its `config`:
+A `db.postgresql` resource captures the server's roles and each connectable, non-template database, including `postgres`. Additional local named volumes such as `/imports` are captured separately. Configure the database with these keys under `config`.
 
 | Key | Required | Meaning |
 |---|---|---|
@@ -57,14 +65,14 @@ A `db.postgresql` resource captures every database of its server except the syst
 | `user` | no | The role slopack connects as; it must be a superuser. By default, `POSTGRES_USER` of the service's environment, or `postgres`, as the image sets the server up. |
 | `database` | no | The database slopack connects to; `postgres` by default. |
 | `exclude` | no | Databases to leave out of the snapshot. Each one is reported. |
-| `passwords` | no | For each role with a password, the variable of the service's environment that holds it, for example `{app_ro: APP_RO_PASSWORD}`. Without it, the role is restored without a password, with the warning `postgresql.password_not_captured`. |
+| `passwords` | no | For each role with a password, the variable of the service's environment that holds it, for example `{app_ro: APP_RO_PASSWORD}`. Without it, the role is restored without a password, and the snapshot is partial (`postgresql.password_not_captured`). |
 
 ## Examples
 
 A Compose project with PostgreSQL:
 
 ```yaml
-config_version: 1
+config_version: 2
 project: my-app
 runtime:
   adapter: runtime.compose
@@ -97,7 +105,7 @@ checks:
 A Python application without Docker, with an SQLite database:
 
 ```yaml
-config_version: 1
+config_version: 2
 project: api
 runtime:
   adapter: runtime.recipe

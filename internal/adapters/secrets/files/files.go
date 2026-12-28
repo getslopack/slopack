@@ -2,6 +2,7 @@ package files
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -40,12 +41,13 @@ type Options struct {
 }
 
 type Files struct {
-	opt Options
+	opt     Options
+	planned []string
 }
 
 func New(opt Options) (*Files, error) {
 	for _, f := range slices.Concat(opt.Files, opt.Extra) {
-		if !platform.LocalPath(f) {
+		if !platform.LocalPath(f) || f == "." {
 			return nil, invalid("secret file %q must be a clean path inside the project", f)
 		}
 	}
@@ -63,7 +65,7 @@ func (s *Files) Descriptor() contracts.AdapterDescriptor {
 	if err != nil {
 		panic(err)
 	}
-	return contracts.AdapterDescriptor{ID: ID, Version: "0.1.0", Kind: domain.KindSecrets, PayloadVersion: 1, Capabilities: caps}
+	return contracts.AdapterDescriptor{ID: ID, Version: "0.1.0", Kind: domain.KindSecrets, PayloadVersion: 2, Capabilities: caps}
 }
 
 // Paths returns the files a capture of ProjectDir takes, so that the source
@@ -75,8 +77,28 @@ func (s *Files) Paths() ([]string, error) { return s.files(s.opt.ProjectDir) }
 func (s *Files) files(dir string) ([]string, error) {
 	files := slices.Clone(s.opt.Files)
 	if len(files) == 0 {
-		if _, err := os.Lstat(filepath.Join(dir, defaultFile)); err == nil {
-			files = []string{defaultFile}
+		// Lookup may succeed for .ENV. Use the actual directory spelling
+		// both for the archive and the worktree exclusion.
+		info, err := os.Lstat(filepath.Join(dir, defaultFile))
+		if err == nil {
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				return nil, err
+			}
+			for _, entry := range entries {
+				if !strings.EqualFold(entry.Name(), defaultFile) {
+					continue
+				}
+				if actual, e := entry.Info(); e == nil && os.SameFile(info, actual) {
+					files = []string{entry.Name()}
+					break
+				}
+			}
+			if len(files) == 0 {
+				return nil, invalid("default secret changed while listing the project")
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
 		}
 	}
 	for _, f := range s.opt.Extra {
@@ -107,8 +129,9 @@ func (s *Files) Discover(ctx context.Context, in contracts.DiscoveryInput) (cont
 	if err != nil || len(files) == 0 {
 		return contracts.DiscoveryResult{}, err
 	}
+	s.planned = files
 	return contracts.DiscoveryResult{Resources: []domain.Resource{
-		{ID: resourceID, Kind: domain.KindSecrets, AdapterID: ID, Required: true, Summary: strings.Join(files, ", ")},
+		{ID: resourceID, Kind: domain.KindSecrets, AdapterID: ID, Required: true, Summary: fmt.Sprintf("files: %d", len(files))},
 	}}, nil
 }
 
@@ -120,19 +143,27 @@ func (s *Files) Capture(ctx context.Context, _ contracts.CaptureInput, out contr
 	if err != nil {
 		return contracts.CaptureResult{}, err
 	}
-	if len(files) == 0 {
+	if len(files) == 0 || s.planned != nil && !slices.Equal(s.planned, files) {
 		return contracts.CaptureResult{}, &domain.Error{Code: CodeMissingFile, Resource: resourceID,
-			Message: fmt.Sprintf("%s is gone since discovery", defaultFile)}
+			Message: "the secret file list changed after discovery"}
 	}
 	w, err := out.Create(treeName, true)
 	if err != nil {
 		return contracts.CaptureResult{}, err
 	}
-	if err := platform.WritePrivateTree(ctx, s.opt.ProjectDir, files, w); err != nil {
+	inv := platform.Inventory{}
+	changed, err := platform.WriteIndexedTree(ctx, s.opt.ProjectDir, files, nil, w, true, inv)
+	if err != nil {
 		_ = w.Close()
 		return contracts.CaptureResult{}, withResource(err)
 	}
-	return contracts.CaptureResult{Platforms: platform.PortabilityLimits(files, runtime.GOOS)}, w.Close()
+	if err := w.Close(); err != nil {
+		return contracts.CaptureResult{}, err
+	}
+	if len(changed) > 0 {
+		return contracts.CaptureResult{}, &domain.Error{Code: platform.CodeFileChanged, Resource: resourceID, Message: "secret files changed during capture"}
+	}
+	return contracts.CaptureResult{Platforms: platform.PortabilityLimits(files, runtime.GOOS)}, inv.Save(out, files, true)
 }
 
 func (s *Files) Restore(ctx context.Context, _ contracts.RestoreInput, artifacts contracts.ArtifactReader) (contracts.RestoreResult, error) {

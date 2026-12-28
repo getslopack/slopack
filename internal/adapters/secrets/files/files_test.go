@@ -97,8 +97,12 @@ type closer struct{ io.Writer }
 func (closer) Close() error { return nil }
 
 func (m *memory) Create(name string, sensitive bool) (io.WriteCloser, error) {
-	m.files = map[string]*bytes.Buffer{name: {}}
-	m.sensitive = sensitive
+	if m.files == nil {
+		m.files = map[string]*bytes.Buffer{}
+		m.sensitive = true
+	}
+	m.files[name] = &bytes.Buffer{}
+	m.sensitive = m.sensitive && sensitive
 	return closer{m.files[name]}, nil
 }
 
@@ -109,8 +113,8 @@ func TestCaptureIsSensitive(t *testing.T) {
 	if _, err := adapter(t, dir).Capture(context.Background(), contracts.CaptureInput{}, m); err != nil {
 		t.Fatal(err)
 	}
-	if !m.sensitive {
-		t.Error("secret files were not marked sensitive")
+	if !m.sensitive || len(m.files) != 2 || m.files[treeName] == nil || m.files[platform.InventoryName] == nil {
+		t.Error("expected a sensitive tar and inventory")
 	}
 }
 
@@ -128,6 +132,33 @@ func TestCaptureFindsNamesNotPortable(t *testing.T) {
 	if len(res.Platforms) != 1 || res.Platforms[0].Code != platform.CodeNameNotPortable {
 		t.Errorf("limits = %+v", res.Platforms)
 	}
+}
+
+func TestDiscoverySummaryOmitsSecretPaths(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "nested/private-key", "synthetic", 0600)
+	res, err := adapter(t, dir, "nested/private-key").Discover(t.Context(), contracts.DiscoveryInput{ProjectDir: dir})
+	if err != nil || len(res.Resources) != 1 || res.Resources[0].Summary != "files: 1" {
+		t.Fatal(res, err)
+	}
+}
+
+func TestDefaultSecretDisappearsWithExtraFile(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, ".env", "first", 0600)
+	write(t, dir, ".env.prod", "second", 0600)
+	s, err := New(Options{ProjectDir: dir, Extra: []string{".env.prod"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Discover(t.Context(), contracts.DiscoveryInput{ProjectDir: dir}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, ".env")); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.Capture(t.Context(), contracts.CaptureInput{}, &memory{})
+	code(t, err, CodeMissingFile)
 }
 
 func TestDiscover(t *testing.T) {

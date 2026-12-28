@@ -98,9 +98,7 @@ func run(ctx context.Context, in RestoreInput, op planner.Operation, rep *report
 		rep.Add(err)
 		return true
 	}
-	for _, a := range m.ManualActions {
-		rep.ManualActions = append(rep.ManualActions, reporting.ManualAction{Resource: a.Resource, Code: a.Code, Message: a.Message})
-	}
+	reportCoverage(m, rep)
 
 	reg, err := in.Adapters(m, in.Target)
 	if err != nil {
@@ -193,6 +191,14 @@ func run(ctx context.Context, in RestoreInput, op planner.Operation, rep *report
 		err    error
 	}
 	var pending chan pendingImport
+	lastProjectStep := -1
+	for i, step := range plan.Steps {
+		if step.Phase == domain.PhaseImportData {
+			if kind := resources[step.Resource].Kind; kind == domain.KindSource || kind == domain.KindSecrets {
+				lastProjectStep = i
+			}
+		}
+	}
 	for i, s := range plan.Steps {
 		if s.Phase == domain.PhaseCleanup {
 			cleanups = append(cleanups, s)
@@ -229,6 +235,14 @@ func run(ctx context.Context, in RestoreInput, op planner.Operation, rep *report
 		default:
 			err = restoreStep(ctx, reg, g, s)
 		}
+		if res.FileCheck != nil {
+			rep.FileChecks = append(rep.FileChecks, *res.FileCheck)
+		}
+		projectMismatch := false
+		if i == lastProjectStep && err == nil {
+			err = checkProject(ctx, in.Target, x.Dir, m, rep)
+			projectMismatch = err != nil && len(rep.FileChecks) > 0
+		}
 		for _, w := range res.Warnings {
 			rep.Warn(w)
 		}
@@ -250,6 +264,11 @@ func run(ctx context.Context, in RestoreInput, op planner.Operation, rep *report
 					status = reporting.ItemBlocked
 				}
 				rep.Resources = append(rep.Resources, reporting.ResourceResult{ID: s.Resource, Status: status})
+				if projectMismatch {
+					// The check covers all project files, including those
+					// written by earlier steps into the same directory.
+					markFileResults(rep)
+				}
 			}
 			if op == planner.Restore && !failed {
 				rep.ManualActions = append(rep.ManualActions, reporting.ManualAction{Message: fmt.Sprintf(
@@ -497,7 +516,7 @@ func importData(ctx context.Context, reg *registry.Registry, g *domain.Graph, st
 		return contracts.RestoreResult{}, err
 	}
 	return a.(contracts.Restorer).Restore(ctx, contracts.RestoreInput{
-		Resource: r, Runtime: runtimeFor(r, g, reg), DecodeMetadata: mr.AdapterMetadata.Decode, OnImportReady: ready,
+		Resource: r, Runtime: runtimeFor(r, g, reg), DecodeMetadata: mr.AdapterMetadata.Decode, OnImportReady: ready, PayloadVersion: mr.PayloadVersion,
 	}, stagedArtifacts(staging, mr))
 }
 

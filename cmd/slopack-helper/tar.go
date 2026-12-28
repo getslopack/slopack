@@ -19,26 +19,38 @@ const (
 	typeChanged = 'C'
 )
 
-// capture writes the tree at dir to w. Files removed while it runs are left
-// out, because the volume may be in use.
+// Compare two independent walks in directory order. A rename to an already
+// visited name must not turn a missing file into a successful empty copy.
 func capture(dir string, w io.Writer) error {
+	var expected []string
+	if err := filepath.WalkDir(dir, func(p string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if len(expected) >= 1_000_000 {
+			return fmt.Errorf("volume exceeds the file inventory limit")
+		}
+		expected = append(expected, p)
+		return nil
+	}); err != nil {
+		return err
+	}
+
 	tw := tar.NewWriter(w)
 	links := map[fileID]string{}
 	err := filepath.WalkDir(dir, func(p string, _ fs.DirEntry, err error) error {
 		if err != nil {
-			if p != dir && errors.Is(err, fs.ErrNotExist) {
-				return nil
-			}
 			return err
 		}
+		if len(expected) == 0 || p != expected[0] {
+			return fmt.Errorf("volume paths changed during capture at %q", p)
+		}
+		expected = expected[1:]
 		rel, err := filepath.Rel(dir, p)
 		if err != nil {
 			return err
 		}
 		info, err := os.Lstat(p)
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
 		if err != nil {
 			return err
 		}
@@ -53,8 +65,8 @@ func capture(dir string, w io.Writer) error {
 				hdr.Typeflag, hdr.Linkname = tar.TypeLink, first
 				return tw.WriteHeader(hdr)
 			}
-			copied, err := copyFile(tw, hdr, p, info)
-			if copied && st.nlink > 1 {
+			err := copyFile(tw, hdr, p, info)
+			if err == nil && st.nlink > 1 {
 				links[st.id] = hdr.Name
 			}
 			return err
@@ -79,42 +91,45 @@ func capture(dir string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if len(expected) != 0 {
+		return fmt.Errorf("volume path %q disappeared during capture", expected[0])
+	}
 	return tw.Close()
 }
 
-// copyFile writes the regular file p, and reports whether it did: a file
-// removed since it was found is left out.
-func copyFile(tw *tar.Writer, hdr *tar.Header, p string, info fs.FileInfo) (bool, error) {
+func copyFile(tw *tar.Writer, hdr *tar.Header, p string, info fs.FileInfo) error {
 	f, err := os.Open(p)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer func() { _ = f.Close() }()
+	if got, err := f.Stat(); err != nil {
+		return err
+	} else if !os.SameFile(info, got) {
+		return fmt.Errorf("volume file %q was replaced during capture", p)
+	}
 	hdr.Typeflag, hdr.Size = tar.TypeReg, info.Size()
 	if err := tw.WriteHeader(hdr); err != nil {
-		return true, err
+		return err
 	}
 	n, err := io.CopyN(tw, f, hdr.Size)
 	changed := errors.Is(err, io.EOF)
 	if err != nil && !changed {
-		return true, err
+		return err
 	}
 	if changed {
 		if _, err := io.CopyN(tw, zeros{}, hdr.Size-n); err != nil {
-			return true, err
+			return err
 		}
 	} else if after, err := f.Stat(); err != nil {
-		return true, err
+		return err
 	} else {
 		changed = after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime())
 	}
 	if changed {
-		return true, tw.WriteHeader(&tar.Header{Name: hdr.Name, Typeflag: typeChanged, Format: tar.FormatPAX})
+		return tw.WriteHeader(&tar.Header{Name: hdr.Name, Typeflag: typeChanged, Format: tar.FormatPAX})
 	}
-	return true, nil
+	return nil
 }
 
 type zeros struct{}

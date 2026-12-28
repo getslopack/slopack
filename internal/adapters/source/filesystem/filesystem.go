@@ -23,6 +23,8 @@ const (
 	CodeInvalidArgument   domain.Code = "source.invalid_argument"
 	CodeExcludedByDefault domain.Code = "source.excluded_by_default"
 	CodeChangedWhileRead  domain.Code = "source.changed_while_read"
+	CodeNestedGit         domain.Code = "source.nested_git"
+	CodeRequiredMissing   domain.Code = "source.required_missing"
 	CodeRequiredExcluded  domain.Code = "source.required_excluded"
 )
 
@@ -70,7 +72,8 @@ type Options struct {
 }
 
 type Filesystem struct {
-	opt Options
+	opt  Options
+	root fs.FileInfo // identity of the directory inspected before capture
 }
 
 func New(opt Options) (*Filesystem, error) {
@@ -80,7 +83,7 @@ func New(opt Options) (*Filesystem, error) {
 		}
 	}
 	for _, p := range slices.Concat(opt.Skip, opt.Required) {
-		if !platform.LocalPath(p) {
+		if !platform.LocalPath(p) || p == "." {
 			return nil, invalid("path %q must be a clean path inside the project", p)
 		}
 	}
@@ -110,7 +113,7 @@ func (f *Filesystem) Descriptor() contracts.AdapterDescriptor {
 	if err != nil {
 		panic(err)
 	}
-	return contracts.AdapterDescriptor{ID: ID, Version: "0.1.0", Kind: domain.KindSource, PayloadVersion: 1, Capabilities: caps}
+	return contracts.AdapterDescriptor{ID: ID, Version: "0.1.0", Kind: domain.KindSource, PayloadVersion: 2, Capabilities: caps}
 }
 
 // Discover finds the worktree, which every project has.
@@ -118,9 +121,64 @@ func (f *Filesystem) Discover(ctx context.Context, _ contracts.DiscoveryInput) (
 	if err := ctx.Err(); err != nil {
 		return contracts.DiscoveryResult{}, err
 	}
+	// Check before the journal creates .slopack. Creating the journal
+	// under a missing project must never turn it into an empty snapshot.
+	root, err := os.Lstat(f.opt.ProjectDir)
+	if err != nil {
+		return contracts.DiscoveryResult{}, invalid("cannot inspect project root: %v", err)
+	}
+	if !root.IsDir() {
+		return contracts.DiscoveryResult{}, invalid("project root must be a directory")
+	}
+	f.root = root
+	if err := f.checkRequired(ctx); err != nil {
+		return contracts.DiscoveryResult{}, err
+	}
 	return contracts.DiscoveryResult{Resources: []domain.Resource{
 		{ID: resourceID, Kind: domain.KindSource, AdapterID: ID, Required: true},
 	}}, nil
+}
+
+func missing(p string) error {
+	return &domain.Error{Code: CodeRequiredMissing, Resource: resourceID, Message: fmt.Sprintf("required worktree path %q is missing or not captured", p)}
+}
+
+func (f *Filesystem) withCaptured(ctx context.Context) (*Filesystem, error) {
+	if f.opt.Captured == nil {
+		return f, nil
+	}
+	captured, err := f.opt.Captured(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range captured {
+		if !platform.LocalPath(p) || p == "." {
+			return nil, invalid("path %q must be a clean path inside the project", p)
+		}
+	}
+	g := *f
+	g.opt.Skip = slices.Concat(f.opt.Skip, captured)
+	return &g, nil
+}
+
+func (f *Filesystem) checkRequired(ctx context.Context) error {
+	if len(f.opt.Required) == 0 {
+		return nil
+	}
+	g, err := f.withCaptured(ctx)
+	if err != nil {
+		return err
+	}
+	paths, err := g.CapturedPaths(f.opt.Required)
+	if err != nil {
+		return err
+	}
+	for _, p := range f.opt.Required {
+		if !slices.Contains(paths, p) {
+			return missing(p)
+		}
+	}
+	return nil
 }
 
 // excluded reports whether the entry at rel is left out, and whether only
@@ -149,16 +207,59 @@ func match(patterns []string, slashed string) bool {
 	return false
 }
 
+// CaptureFilter lets other adapters follow the same exclusions while
+// walking the project. Call it for directories before descending.
+func (f *Filesystem) CaptureFilter(ctx context.Context) (func(string) bool, error) {
+	g, err := f.withCaptured(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return func(p string) bool {
+		drop, _ := g.excluded(p)
+		return !drop
+	}, nil
+}
+
 // paths lists the worktree in lexical order, without excluded entries, and
 // the entries only DefaultExclude leaves out.
-func (f *Filesystem) paths() (out, byDefault []string, err error) {
+func (f *Filesystem) paths() (out, byDefault, nested []string, err error) {
+	// A hard link or an alias of a file owned by a different resource
+	// must never make that file available to ordinary extraction.
+	var owned []fs.FileInfo
+	for _, name := range f.opt.Skip {
+		info, e := os.Lstat(filepath.Join(f.opt.ProjectDir, filepath.FromSlash(name)))
+		if e != nil && !errors.Is(e, fs.ErrNotExist) {
+			return nil, nil, nil, e
+		}
+		if e == nil {
+			owned = append(owned, info)
+		}
+	}
 	err = filepath.WalkDir(f.opt.ProjectDir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		rel, err := filepath.Rel(f.opt.ProjectDir, p)
-		if err != nil || rel == "." {
+		if rel == "." && !d.IsDir() {
+			return invalid("project root must be a directory, resolve any symlink before capture")
+		}
+		if err != nil {
 			return err
+		}
+		if rel == "." {
+			if f.root != nil {
+				current, err := d.Info()
+				if err != nil {
+					return err
+				}
+				if !os.SameFile(current, f.root) {
+					return invalid("project directory changed after discovery")
+				}
+			}
+			return nil
+		}
+		if d.Name() == ".git" && rel != ".git" {
+			nested = append(nested, filepath.ToSlash(filepath.Dir(rel)))
 		}
 		if drop, def := f.excluded(rel); drop {
 			if def {
@@ -169,32 +270,39 @@ func (f *Filesystem) paths() (out, byDefault []string, err error) {
 			}
 			return nil
 		}
+		if len(owned) > 0 {
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			for _, other := range owned {
+				if os.SameFile(info, other) {
+					return invalid("a worktree entry aliases a file or directory owned by another resource")
+				}
+			}
+		}
 		out = append(out, rel)
 		return nil
 	})
-	return out, byDefault, err
+	return out, byDefault, nested, err
 }
 
 func (f *Filesystem) Capture(ctx context.Context, _ contracts.CaptureInput, out contracts.ArtifactWriter) (contracts.CaptureResult, error) {
 	if err := ctx.Err(); err != nil {
 		return contracts.CaptureResult{}, err
 	}
-	g := *f
-	if f.opt.Captured != nil {
-		captured, err := f.opt.Captured(ctx)
-		if err != nil {
-			return contracts.CaptureResult{}, err
-		}
-		for _, p := range captured {
-			if !platform.LocalPath(p) {
-				return contracts.CaptureResult{}, invalid("path %q must be a clean path inside the project", p)
-			}
-		}
-		g.opt.Skip = slices.Concat(f.opt.Skip, captured)
-	}
-	paths, byDefault, err := g.paths()
+	g, err := f.withCaptured(ctx)
 	if err != nil {
 		return contracts.CaptureResult{}, err
+	}
+	paths, byDefault, nested, err := g.paths()
+	if err != nil {
+		return contracts.CaptureResult{}, err
+	}
+	for _, p := range f.opt.Required {
+		if !slices.Contains(paths, filepath.FromSlash(p)) {
+			return contracts.CaptureResult{}, missing(p)
+		}
 	}
 	var executable []string
 	if f.opt.Executable != nil && runtime.GOOS == "windows" {
@@ -206,12 +314,24 @@ func (f *Filesystem) Capture(ctx context.Context, _ contracts.CaptureInput, out 
 	if err != nil {
 		return contracts.CaptureResult{}, err
 	}
-	changed, err := platform.WriteTree(ctx, f.opt.ProjectDir, paths, executable, w)
+	inv := platform.Inventory{}
+	changed, err := platform.WriteIndexedTree(ctx, f.opt.ProjectDir, paths, executable, w, false, inv)
 	if err != nil {
 		_ = w.Close()
 		return contracts.CaptureResult{}, withResource(err)
 	}
-	res := contracts.CaptureResult{Platforms: platform.PortabilityLimits(paths, runtime.GOOS)}
+	// Case conflicts can span the worktree and a different resource.
+	// Compare their names together before declaring the archive portable.
+	names := make([]string, 0, len(paths)+len(f.opt.Skip))
+	for _, p := range paths {
+		names = append(names, filepath.ToSlash(p))
+	}
+	names = append(names, f.opt.Skip...)
+	res := contracts.CaptureResult{Platforms: platform.PortabilityLimits(names, runtime.GOOS)}
+	if len(nested) > 0 {
+		res.Warnings = append(res.Warnings, &domain.Error{Code: CodeNestedGit, Resource: resourceID, Message: fmt.Sprintf(
+			"nested Git repositories have no history or index in the snapshot: %s", listed(nested))})
+	}
 	if len(changed) > 0 {
 		res.Warnings = append(res.Warnings, &domain.Error{Code: CodeChangedWhileRead, Resource: resourceID, Message: fmt.Sprintf(
 			"changed while they were read, so their copies may mix old and new content: %s; stop what writes them for a consistent copy",
@@ -222,7 +342,10 @@ func (f *Filesystem) Capture(ctx context.Context, _ contracts.CaptureInput, out 
 			"left out as dependencies or caches: %s; install them again after restore, or list them in source.include",
 			listed(byDefault))})
 	}
-	return res, w.Close()
+	if err := w.Close(); err != nil {
+		return res, err
+	}
+	return res, inv.Save(out, paths, false)
 }
 
 // listed quotes the first entries of names and counts the rest.
@@ -284,13 +407,13 @@ func (f *Filesystem) CapturedPaths(paths []string) ([]string, error) {
 	return out, nil
 }
 
-func (f *Filesystem) ExtractFiles(ctx context.Context, artifacts contracts.ArtifactReader, dir string, paths []string) ([]string, error) {
+func (f *Filesystem) ExtractFiles(ctx context.Context, artifacts contracts.ArtifactReader, dir string, paths []string, secrets map[string]bool) ([]string, error) {
 	r, err := artifacts.Open(treeName)
 	if err != nil {
 		return nil, invalid("the worktree is missing: %v", err)
 	}
 	defer func() { _ = r.Close() }()
-	files, err := platform.ExtractPaths(ctx, dir, r, paths)
+	files, err := platform.ExtractPaths(ctx, dir, r, paths, secrets)
 	return files, withResource(err)
 }
 

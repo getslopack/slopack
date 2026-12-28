@@ -108,7 +108,7 @@ func TestParseRejects(t *testing.T) {
 		"duplicate key":    head + "project: b\n",
 		"two documents":    head + "---\n" + head,
 		"anchor and alias": head + "source:\n  include: &x [a]\n  exclude: *x\n",
-		"wrong version":    "config_version: 2\nproject: a\n",
+		"wrong version":    "config_version: 3\nproject: a\n",
 		"no project":       "config_version: 1\n",
 		"runtime adapter":  head + "runtime:\n  config: {}\n",
 		"bad resource id":  head + "resources:\n  - {id: main, kind: database, adapter: db.postgresql, required: true}\n",
@@ -153,5 +153,17 @@ func TestLoad(t *testing.T) {
 	c, err = Load(dir)
 	if err != nil || c.Project != "my-app" {
 		t.Fatalf("load: %+v, %v", c, err)
+	}
+}
+
+func TestRequiredPathsVersion(t *testing.T) {
+	for _, value := range []string{"[assets]", "[]", "null"} {
+		body := "\nproject: app\nsource:\n  required: " + value + "\n"
+		if _, err := Parse([]byte("config_version: 1" + body)); err == nil {
+			t.Errorf("v1 accepted %s", value)
+		}
+		if _, err := Parse([]byte("config_version: 2" + body)); err != nil {
+			t.Errorf("v2: %v", err)
+		}
 	}
 }

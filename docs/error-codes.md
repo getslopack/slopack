@@ -88,6 +88,7 @@ These come from discovery and adapters, not from the user: the configuration rej
 
 | Code | Severity | Exit | Meaning |
 |---|---|---|---|
+| `restore.files_mismatch` | error | 1 | Restored files or volume contents differ from the per-file inventory. Application startup is stopped. |
 | `restore.platform_unsupported` | blocker | 3 | The archive can be restored only on other systems, as its `restore_platforms` say; restore stops before it writes anything. Verify reports it as a warning: integrity does not depend on the system. |
 | `restore.target_not_empty` | blocker | 3 | The target of a restore or an extract exists and is not an empty directory. slopack only writes to a missing or empty directory. |
 | `extract.not_found` | warning | 0 | The archive holds no file of the project under the paths `extract` was given, or, without `--path`, none of the files that say what the project is for. Nothing was written, except the empty target directory. |
@@ -103,6 +104,7 @@ These come from discovery and adapters, not from the user: the configuration rej
 | `snapshot.platform_excluded` | error | 2 | The snapshot is limited to systems that do not include the one it is taken on, so it could not be restored where it was made. |
 | `verify.check_failed` | error | 1 | An application check failed in the sandbox of `verify --level application`. The message names the check and why; the boot level can still be reached. |
 | `verify.check_unsupported` | blocker | 3 | An application check has nothing to run it: an `http` or `exec` check needs the project's one runtime, and an `sql` check its database, to run checks. Nothing was started. |
+| `verify.no_file_inventory` | warning | 0 | This older tree has no per-file inventory. Its artifact hash is checked. |
 | `verify.network_allowed` | warning | 0 | `verify --level boot` or `application` ran with `--allow-network`, so the sandbox could reach outside. |
 | `verify.no_checks` | blocker | 3 | `verify --level application` was asked of an archive without application checks. Add `checks` to `.slopack.yaml` and take a new snapshot, or verify at the `boot` level. |
 | `verify.unsupported_level` | blocker | 3 | The requested verification level is not available. `verify` checks `integrity`, `boot`, and `application`. |
@@ -159,7 +161,7 @@ An archive signed with `snapshot --sign` holds a signature of its manifest; `ver
 | `platform.unsupported_file` | blocker | 3 | A file to capture is a symbolic link, pipe, socket, or device. Only regular files and directories are supported. Exclude it or replace it with a regular file. |
 | `platform.file_changed` | error | 1 | A file changed while it was captured. Capture again when nothing writes to it. |
 | `platform.file_exists` | blocker | 3 | A restored file already exists in the target. Restore never replaces files; use an empty target. |
-| `platform.invalid_tree` | error | 1 | A file tree in the archive is malformed or holds an entry that is not a clean relative path, a regular file, or a directory. Nothing outside the target was written. |
+| `platform.invalid_tree` | error | 1 | A file tree is malformed or contains an unsupported project path, such as a name with a literal backslash. |
 
 ### Compose runtime
 
@@ -176,7 +178,7 @@ An archive signed with `snapshot --sign` holds a signature of its manifest; `ver
 | `compose.image_unpinned` | warning | 0 | A snapshot without images cannot pin a service's image: it is not on the machine, or it was built or loaded there and is in no registry. A restore elsewhere will miss it; take the snapshot with `--offline`. |
 | `compose.invalid_argument` | error | 2 | A project name, compose file, service, or variable name is not valid, or a variable would change how `docker` itself runs. |
 | `compose.not_isolated` | error | 1 | `verify --level boot` found a running sandbox container that publishes a port, runs privileged or in the host's network, or, without `--allow-network`, sits on a network that can reach outside. The sandbox is removed, and the boot level is not reached. |
-| `compose.not_captured` | warning | 4 | Part of the project lives outside it: a bind mount, `env_file`, build context, secret or config file outside the project, a file that `include` or `extends` names outside it, an external volume or network, or a volume with a non-local driver or driver options. It is reported as a manual action, and the snapshot is partial. |
+| `compose.not_captured` | warning | 4 | Part of the project lives outside it: a bind mount, `env_file`, build context, secret or config file outside the project, a file that `include` or `extends` names outside it, an external volume or network, or a volume with a non-local driver or driver options. Sharing a PostgreSQL data volume with other files also leaves those files out. The snapshot is partial and records a manual action. |
 | `compose.outside_project` | blocker | 3 | Compose reads a compose or env file outside the project, which the snapshot cannot keep. Move it into the project. |
 | `compose.stack_mismatch` | warning | 0 | The compose files chosen with `--compose-file` or in `.slopack.yaml` are not those the running stack of the project was started with. The snapshot takes the configuration of the chosen files, which may not match the data of the running services. |
 | `compose.start_command` | warning | 0 | The restored project was captured with compose files, profiles, or env files that a plain `docker compose up` does not use. The message gives the command that starts it as it was captured. |
@@ -193,15 +195,17 @@ An archive signed with `snapshot --sign` holds a signature of its manifest; `ver
 |---|---|---|---|
 | `source.excluded_by_default` | warning | 0 | The default exclusions left out dependencies or caches, such as `node_modules`. Install them again after restore, or list them in `source.include`. |
 | `source.invalid_argument` | error | 2 | An include or exclude pattern, or a skipped or required path, is not valid, or the worktree is missing from the archive. |
-| `source.changed_while_read` | warning | 0 | Project files changed while they were read, so their copy may mix old and new content. The message names the first ones. Stop what writes them and snapshot again. |
-| `source.required_excluded` | blocker | 3 | `source.exclude` or a default exclusion drops a compose file, or a directory above it. |
+| `source.nested_git` | warning | 4 | A nested Git repository has only its worktree files captured. Back up its history and index separately. |
+| `source.changed_while_read` | warning | 4 | Project files changed while they were read, so their copy may mix old and new content. The message names the first ones. Stop what writes them and snapshot again. |
+| `source.required_missing` | blocker | 3 | A required worktree path is missing or belongs to another resource. |
+| `source.required_excluded` | blocker | 3 | `source.exclude` or a default exclusion drops a required path, or a directory above it. |
 
 ### Git source
 
 | Code | Severity | Exit | Meaning |
 |---|---|---|---|
 | `git.invalid_argument` | error | 2 | The repository's metadata or artifacts in the archive are missing or not valid. |
-| `git.not_installed` | warning | 0 | The project has `.git`, but git is not installed. The snapshot keeps the files without the history, branches and index. |
+| `git.not_installed` | warning | 4 | The project has `.git`, but git is not installed. The snapshot keeps the files without the history, branches and index. |
 | `git.not_root` | warning | 0 | The project is a subdirectory of a Git repository. The snapshot keeps the files without the history. |
 | `git.remote_dropped` | warning | 0 | A remote is not kept, because its URL is not http, https, ssh or git, for example a local path. |
 | `git.unsupported_state` | blocker | 3 | The repository is in a state a restore cannot reproduce: an unfinished merge, rebase, cherry-pick, revert or bisect; merge conflicts; submodules, LFS, a sparse checkout, assume-unchanged entries, a shallow or partial clone, or a linked worktree. |
@@ -225,7 +229,7 @@ An archive signed with `snapshot --sign` holds a signature of its manifest; `ver
 | `postgresql.password_missing` | blocker | 3 | `passwords` maps a role to a variable that the database service does not set, at the snapshot or at the restore. Set it in the service's environment. |
 | `postgresql.password_not_captured` | warning | 4 | A role has a password, and `passwords` maps it to no variable. The role is restored without a password: set it after restoring, or map it. |
 | `postgresql.database_excluded` | warning | 0 | A database is left out of the snapshot because `exclude` lists it. |
-| `postgresql.database_skipped` | warning | 4 | The system database `postgres` holds tables. slopack does not capture system databases; move the tables into a database of their own. |
+| `postgresql.database_skipped` | warning | 4 | A legacy capture skipped user relations in `postgres`. Take a new snapshot from the original server. Current versions dump `postgres` by default. |
 
 ### Recipes
 
@@ -257,16 +261,16 @@ An archive signed with `snapshot --sign` holds a signature of its manifest; `ver
 | `sqlite.invalid_argument` | error | 2 | A `db.sqlite` path is not a file inside the project, or the database's metadata in the archive is not valid. |
 | `sqlite.missing` | error | 2 | A declared database is not an SQLite file: it is missing, not a regular file, or does not start with SQLite's header. |
 | `sqlite.corrupt` | error | 1 | The copy of a database fails SQLite's integrity check. The snapshot was not written. |
-| `sqlite.undeclared` | warning | 0 | The project holds an SQLite database no resource declares, so the source copies it as a file, which is inconsistent if it is written meanwhile. The report carries the fragment that declares it. |
+| `sqlite.undeclared` | warning | 4 | The project holds an SQLite database no resource declares, so the source copies it as a file, which is inconsistent if it is written meanwhile. The report carries the fragment that declares it. |
 
 ### Docker volumes
 
 | Code | Severity | Exit | Meaning |
 |---|---|---|---|
-| `volume.changed_while_read` | warning | 0 | Files in a volume changed while they were copied, so their copy may mix old and new data, and that of a file that shrank ends in zero bytes. The message counts them and names the first. Stop the services that write them and snapshot again. |
+| `volume.changed_while_read` | warning | 4 | Files in a volume changed while they were copied, so their copy may mix old and new data, and that of a file that shrank ends in zero bytes. The message counts them and names the first. Stop the services that write them and snapshot again. |
 | `volume.exists` | blocker | 3 | The volume a restore would create already exists. Restore never writes into an existing volume. |
 | `volume.invalid_argument` | error | 2 | A volume resource ID is not `storage:<volume>`, it has no runtime that names its volume, or its metadata in the archive does not match it. |
-| `volume.invalid_stream` | error | 1 | The helper's copy of a volume breaks its format, for example an entry outside the volume or a hard link to nothing. The snapshot was not written. |
+| `volume.invalid_stream` | error | 1 | The volume stream has a missing terminator, trailing data, an invalid path or a broken hard link. The snapshot was not written. |
 | `volume.missing` | blocker | 3 | A volume the compose file declares does not exist yet. Start the project once, so that Docker creates it, and snapshot again. |
 | `volume.setid_removed` | warning | 0 | Files in a volume had the setuid or setgid bit. The snapshot keeps them without it. |
 | `volume.special_files` | warning | 0 | A volume holds pipes, sockets, or devices. They are left out of the snapshot; the services that use them create them again. |

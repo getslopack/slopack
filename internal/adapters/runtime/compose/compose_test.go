@@ -32,6 +32,7 @@ type recorder struct {
 	cmds     []platform.Command
 	name     string
 	config   string
+	resolved string
 	existing map[string]string
 }
 
@@ -43,7 +44,9 @@ func (r *recorder) Run(ctx context.Context, c platform.Command) error {
 	if c.Stdout == nil {
 		return nil
 	}
-	if slices.Contains(c.Args, "config") && r.config != "" {
+	if slices.Contains(c.Args, "config") && r.resolved != "" && !slices.Contains(c.Args, "--no-env-resolution") {
+		_, _ = io.WriteString(c.Stdout, r.resolved)
+	} else if slices.Contains(c.Args, "config") && r.config != "" {
 		_, _ = io.WriteString(c.Stdout, r.config)
 	} else if slices.Contains(c.Args, "config") {
 		name := r.name

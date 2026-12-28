@@ -473,6 +473,13 @@ func (p project) complete(fragment string) string {
 
 func load(dir string, w Wiring, mode SnapshotMode) (project, error) {
 	abs, err := filepath.Abs(dir)
+	if err == nil {
+		// WalkDir does not descend into a symlink at the root. Preserve
+		// conventional parent aliases such as /var for displayed paths.
+		if info, e := os.Lstat(abs); e == nil && info.Mode()&os.ModeSymlink != 0 {
+			abs, err = filepath.EvalSymlinks(abs)
+		}
+	}
 	if err != nil {
 		return project{}, usageError("%v", err)
 	}
@@ -524,6 +531,7 @@ func restore(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Re
 		*target = *to
 	}
 	adapters := w.Restore
+	var savedWarnings []reporting.Issue
 	if checkpointID.MatchString(positional[0]) {
 		if *target == "" {
 			return nil, *json, usageError("restore a checkpoint with --to DIR")
@@ -541,6 +549,7 @@ func restore(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Re
 			if m.SnapshotID != saved.SnapshotID {
 				return nil, usageError("the archive does not match the selected checkpoint")
 			}
+			savedWarnings = saved.Warnings
 			return w.Restore(m, target)
 		}
 	} else if *target == "" {
@@ -564,6 +573,14 @@ func restore(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Re
 		Confirm: func(p planner.Plan) bool { return confirm(io, p) },
 		Limits:  archive.DefaultLimits(), Trust: trusted,
 	})
+	// Legacy checkpoints kept some omissions only in the saved report.
+	for _, warning := range savedWarnings {
+		if reporting.PartialWarning(warning) && !slices.ContainsFunc(rep.ManualActions, func(a reporting.ManualAction) bool {
+			return a.Resource == warning.Resource && a.Code == warning.Code
+		}) {
+			rep.Warnings = append(rep.Warnings, warning)
+		}
+	}
 	return rep, *json, nil
 }
 

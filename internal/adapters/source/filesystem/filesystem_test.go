@@ -161,7 +161,7 @@ func TestExtractFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	dst := t.TempDir()
-	got, err := adapter(t, dst).ExtractFiles(context.Background(), store, dst, []string{"docs", "compose.yaml", "src/doc"})
+	got, err := adapter(t, dst).ExtractFiles(context.Background(), store, dst, []string{"docs", "compose.yaml", "src/doc"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,6 +274,64 @@ func TestRequired(t *testing.T) {
 	}
 }
 
+func TestRequiredAtCapture(t *testing.T) {
+	for _, byOwner := range []bool{false, true} {
+		dir := project(t)
+		var owned []string
+		f, err := New(Options{ProjectDir: dir, Required: []string{"src/main.go"}, Captured: func(context.Context) ([]string, error) { return owned, nil }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Discover(t.Context(), contracts.DiscoveryInput{}); err != nil {
+			t.Fatal(err)
+		}
+		if byOwner {
+			owned = []string{"src"}
+		} else if err := os.Remove(filepath.Join(dir, "src/main.go")); err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.Capture(t.Context(), contracts.CaptureInput{}, memory{})
+		var de *domain.Error
+		if !errors.As(err, &de) || de.Code != CodeRequiredMissing {
+			t.Fatal("lost required path after discovery", err)
+		}
+	}
+}
+
+func TestMissingOrReplacedProjectRoot(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "project")
+	f := adapter(t, dir)
+	if _, err := f.Discover(t.Context(), contracts.DiscoveryInput{}); err == nil {
+		t.Fatal("accepted a missing root")
+	}
+	write(t, dir, "asset", "data")
+	if _, err := f.Discover(t.Context(), contracts.DiscoveryInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(dir, filepath.Join(parent, "old")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Capture(t.Context(), contracts.CaptureInput{}, memory{}); err == nil {
+		t.Fatal("accepted a different empty directory in place of the project")
+	}
+}
+
+func TestUnresolvedProjectSymlink(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(project(t), link); err != nil {
+		t.Skip(err)
+	}
+	_, err := adapter(t, link).Capture(t.Context(), contracts.CaptureInput{}, memory{})
+	var de *domain.Error
+	if !errors.As(err, &de) || de.Code != CodeInvalidArgument {
+		t.Fatal("captured empty tree through symlink", err)
+	}
+}
+
 func TestSkipIsExact(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, ".env", "secret")
@@ -383,7 +441,7 @@ func TestCodesAreDocumented(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []domain.Code{CodeInvalidArgument, CodeExcludedByDefault, CodeRequiredExcluded, CodeChangedWhileRead} {
+	for _, c := range []domain.Code{CodeInvalidArgument, CodeExcludedByDefault, CodeRequiredExcluded, CodeRequiredMissing, CodeChangedWhileRead} {
 		if !regexp.MustCompile("(?m)^\\| `" + regexp.QuoteMeta(string(c)) + "` \\|").Match(b) {
 			t.Errorf("%s is not in docs/error-codes.md", c)
 		}
@@ -420,5 +478,22 @@ func TestExecutable(t *testing.T) {
 	}
 	if h.Mode&0o100 != 0 != (runtime.GOOS == "windows") {
 		t.Errorf("run.sh mode %o", h.Mode)
+	}
+}
+
+func TestPortabilityAcrossResourceOwners(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "Notes/db.sqlite", "data")
+	if _, err := os.Stat(filepath.Join(dir, "notes")); err == nil {
+		t.Skip("case-insensitive filesystem")
+	}
+	write(t, dir, "notes/content", "file")
+	src, err := New(Options{ProjectDir: dir, Skip: []string{"Notes/db.sqlite"}, Exclude: []string{"Notes"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := src.Capture(t.Context(), contracts.CaptureInput{}, memory{})
+	if err != nil || !slices.ContainsFunc(res.Platforms, func(l domain.PlatformLimit) bool { return l.Code == platform.CodeCaseConflict }) {
+		t.Fatal(res, err)
 	}
 }

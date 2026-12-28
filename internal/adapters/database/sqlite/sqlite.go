@@ -47,6 +47,8 @@ type Options struct {
 	// Databases are the declared databases: each a file of the project,
 	// slash-separated.
 	Databases map[domain.ResourceID]string
+	// Worktree returns the capture filter for a top-down walk of the project.
+	Worktree func(context.Context) (func(string) bool, error)
 }
 
 type SQLite struct {
@@ -106,6 +108,14 @@ func (s *SQLite) Discover(ctx context.Context, in contracts.DiscoveryInput) (con
 		declared[p] = true
 	}
 	var res contracts.DiscoveryResult
+	var included func(string) bool
+	if s.opt.Worktree != nil {
+		var err error
+		included, err = s.opt.Worktree(ctx)
+		if err != nil {
+			return res, err
+		}
+	}
 	err := filepath.WalkDir(in.ProjectDir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -113,13 +123,7 @@ func (s *SQLite) Discover(ctx context.Context, in contracts.DiscoveryInput) (con
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if d.IsDir() {
-			if p != in.ProjectDir && slices.Contains(skipped, d.Name()) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !d.Type().IsRegular() || !slices.Contains(extensions, strings.ToLower(filepath.Ext(p))) {
+		if p == in.ProjectDir {
 			return nil
 		}
 		rel, err := filepath.Rel(in.ProjectDir, p)
@@ -127,14 +131,23 @@ func (s *SQLite) Discover(ctx context.Context, in contracts.DiscoveryInput) (con
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if declared[rel] || !isDatabase(p) {
+		if d.IsDir() {
+			if included != nil && !included(rel) || included == nil && slices.Contains(skipped, d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() || !slices.Contains(extensions, strings.ToLower(filepath.Ext(p))) {
+			return nil
+		}
+		if declared[rel] || included != nil && !included(rel) || !isDatabase(p) {
 			return nil
 		}
 		name := strings.TrimSuffix(filepath.Base(rel), filepath.Ext(rel))
 		res.Warnings = append(res.Warnings, &domain.Error{Code: CodeUndeclared, Message: fmt.Sprintf(
 			"%s is an SQLite database, and the source copies it as a file, which is inconsistent if it is written meanwhile; "+
 				"declare it to copy it with SQLite's backup", rel),
-			ConfigFragment: fmt.Sprintf("resources:\n  - id: database:%s\n    kind: database\n    adapter: %s\n    config:\n      path: %s\n",
+			ConfigFragment: fmt.Sprintf("resources:\n  - id: database:%s\n    kind: database\n    adapter: %s\n    required: true\n    config:\n      path: %q\n",
 				resourceName(name), ID, rel)})
 		return nil
 	})

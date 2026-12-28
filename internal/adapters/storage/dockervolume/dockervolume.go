@@ -22,7 +22,7 @@ const ID = "storage.docker-volume"
 
 // Image is the helper image, pinned by the digest that tools/helperimage
 // reproduces from cmd/slopack-helper.
-const Image = "ghcr.io/getslopack/helper@sha256:b6d673d64ede8827d95fa0e58176c08027d3c89aeb98d5094a795ace5a4969d5"
+const Image = "ghcr.io/getslopack/helper@sha256:5abe6a8de5bb13e6f7ddc8bffc0563e32709561b3bfc11c83cb88c561d1b407f"
 
 const (
 	CodeInvalidArgument domain.Code = "volume.invalid_argument"
@@ -62,7 +62,7 @@ func (v *Volume) Descriptor() contracts.AdapterDescriptor {
 	if err != nil {
 		panic(err)
 	}
-	return contracts.AdapterDescriptor{ID: ID, Version: "0.1.0", Kind: domain.KindStorage, PayloadVersion: 1, Capabilities: caps}
+	return contracts.AdapterDescriptor{ID: ID, Version: "0.1.0", Kind: domain.KindStorage, PayloadVersion: 2, Capabilities: caps}
 }
 
 func invalid(id domain.ResourceID, format string, args ...any) error {
@@ -114,6 +114,21 @@ func (v *Volume) Capture(ctx context.Context, in contracts.CaptureInput, out con
 	if err != nil {
 		return contracts.CaptureResult{}, err
 	}
+	var index volumeIndex
+	warnings, err := v.readVolume(ctx, name, k, id, w, &index)
+	cerr := w.Close()
+	if err != nil {
+		return contracts.CaptureResult{}, err
+	}
+	if cerr != nil {
+		return contracts.CaptureResult{}, cerr
+	}
+	return contracts.CaptureResult{Metadata: Metadata{Volume: k}, Warnings: warnings}, index.entries.Save(out, index.order, true)
+}
+
+// readVolume always mounts the volume read-only, including the independent
+// readback of a newly restored volume.
+func (v *Volume) readVolume(ctx context.Context, name, k string, id domain.ResourceID, w io.Writer, index *volumeIndex) ([]error, error) {
 	pr, pw := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
@@ -122,17 +137,14 @@ func (v *Volume) Capture(ctx context.Context, in contracts.CaptureInput, out con
 		done <- err
 	}()
 	// If the helper fails, the filter returns its error.
-	warnings, ferr := filter(pr, w, id, k)
+	warnings, ferr := index.filter(pr, w, id, k)
 	// Stops the helper if the filter gave up early.
 	_ = pr.CloseWithError(ferr)
 	runErr := <-done
-	cerr := w.Close()
-	for _, err := range []error{ferr, runErr, cerr} {
-		if err != nil {
-			return contracts.CaptureResult{}, err
-		}
+	if ferr != nil {
+		return nil, ferr
 	}
-	return contracts.CaptureResult{Metadata: Metadata{Volume: k}, Warnings: warnings}, nil
+	return warnings, runErr
 }
 
 func (v *Volume) Restore(ctx context.Context, in contracts.RestoreInput, artifacts contracts.ArtifactReader) (contracts.RestoreResult, error) {
@@ -175,7 +187,26 @@ func (v *Volume) Restore(ctx context.Context, in contracts.RestoreInput, artifac
 	if err := v.opt.Runner.Run(ctx, platform.Command{Path: "docker", Args: append(args, "--", name), Stdout: io.Discard}); err != nil {
 		return contracts.RestoreResult{}, err
 	}
-	return contracts.RestoreResult{}, v.opt.Runner.Run(ctx, platform.Command{Path: "docker", Args: v.helper(name, false), Stdin: f})
+	if err := v.opt.Runner.Run(ctx, platform.Command{Path: "docker", Args: v.helper(name, false), Stdin: f}); err != nil {
+		return contracts.RestoreResult{}, err
+	}
+	if in.PayloadVersion == 1 {
+		return contracts.RestoreResult{}, nil
+	}
+	want, err := platform.ReadInventory(artifacts)
+	if err != nil {
+		return contracts.RestoreResult{}, err
+	}
+	var actual volumeIndex
+	warnings, err := v.readVolume(ctx, name, k, id, io.Discard, &actual)
+	if err != nil {
+		return contracts.RestoreResult{}, err
+	}
+	check, err := want.Compare(id, actual.entries)
+	if err == nil && len(warnings) > 0 {
+		err = &domain.Error{Code: platform.CodeInventoryMismatch, Resource: id, Message: "restored volume changed during verification or contains unsupported entries"}
+	}
+	return contracts.RestoreResult{FileCheck: &check}, err
 }
 
 func (v *Volume) exists(ctx context.Context, name string) (bool, error) {

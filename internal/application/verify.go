@@ -71,7 +71,9 @@ func Verify(ctx context.Context, in VerifyInput) *reporting.Report {
 		return rep
 	}
 	if in.Level == reporting.LevelIntegrity {
-		manifestData = verifyIntegrity(in, rep)
+		if x := verifyIntegrity(in, rep); x != nil {
+			manifestData = x.ManifestData
+		}
 	} else {
 		manifestData = verifyBoot(ctx, in, rep)
 	}
@@ -82,7 +84,7 @@ func Verify(ctx context.Context, in VerifyInput) *reporting.Report {
 }
 
 // verifyIntegrity returns the manifest of an archive that passed.
-func verifyIntegrity(in VerifyInput, rep *reporting.Report) []byte {
+func verifyIntegrity(in VerifyInput, rep *reporting.Report) *archive.Extracted {
 	x, err := readArchive(in.Archive, in.Identities, in.StagingParent, in.Limits, true)
 	if err != nil {
 		rep.Add(err)
@@ -94,12 +96,46 @@ func verifyIntegrity(in VerifyInput, rep *reporting.Report) []byte {
 		rep.Checks = append(rep.Checks, reporting.CheckResult{ID: "integrity", Status: reporting.ItemBlocked})
 		return nil
 	}
+	reportCoverage(x.Manifest, rep)
 	if err := platformCheck(x.Manifest); err != nil {
 		rep.Warn(err)
 	}
 	rep.AchievedLevel = reporting.LevelIntegrity
 	rep.Checks = append(rep.Checks, reporting.CheckResult{ID: "integrity", Status: reporting.ItemPassed})
-	return x.ManifestData
+	return x
+}
+
+// CanRetainCheckpoint checks whether this build can plan a complete restore
+// of the authenticated checkpoint. Do not execute adapters, run preflight,
+// create a destination or consult the live project during retention.
+func CanRetainCheckpoint(in VerifyInput, snapshotID string) bool {
+	rep := reporting.New(NewID(), "verify")
+	if !checkFileSignature(in.Archive, in.Trust, rep) {
+		return false
+	}
+	x := verifyIntegrity(in, rep)
+	if x == nil || rep.Finalize() != reporting.ExitOK || rep.SnapshotID != snapshotID || in.Adapters == nil {
+		return false
+	}
+	m := x.Manifest
+	if platformCheck(m) != nil || len(m.Resources) == 0 {
+		return false
+	}
+	for _, r := range m.Resources {
+		if r.TreeName() != "" && r.PayloadVersion != 2 {
+			return false
+		}
+	}
+	reg, err := in.Adapters(m, filepath.Join(filepath.Dir(in.Archive), "restore"))
+	if err != nil {
+		return false
+	}
+	g, err := graphOf(m)
+	if err != nil {
+		return false
+	}
+	plan, err := planner.Build(planner.Input{Operation: planner.Restore, Graph: g, Adapters: payloadCheck{reg, m}})
+	return err == nil && plan.Executable() && len(plan.Skipped) == 0
 }
 
 // verifyBoot returns the manifest of an archive that passed its integrity

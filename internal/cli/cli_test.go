@@ -207,7 +207,7 @@ func TestFragmentsOfANewConfig(t *testing.T) {
 	rep := reporting.New("op", "inspect")
 	rep.ManualActions = []reporting.ManualAction{{Message: "m", ConfigFragment: "resources: []\n"}, {Message: "n"}}
 	p.completeFragments(rep)
-	if rep.ManualActions[0].ConfigFragment != "config_version: 1\nproject: \"app\"\nresources: []\n" || rep.ManualActions[1].ConfigFragment != "" {
+	if rep.ManualActions[0].ConfigFragment != "config_version: 2\nproject: \"app\"\nresources: []\n" || rep.ManualActions[1].ConfigFragment != "" {
 		t.Errorf("manual actions %+v", rep.ManualActions)
 	}
 }
