@@ -2,6 +2,7 @@ package reporting
 
 import (
 	"errors"
+	"slices"
 
 	"github.com/getslopack/slopack/internal/domain"
 )
@@ -67,11 +68,12 @@ type Issue struct {
 }
 
 type ResourceResult struct {
-	ID      domain.ResourceID `json:"id"`
-	Status  ItemStatus        `json:"status"`
-	Kind    domain.Kind       `json:"kind,omitempty"`
-	Adapter string            `json:"adapter,omitempty"`
-	Summary string            `json:"summary,omitempty"`
+	ID        domain.ResourceID `json:"id"`
+	Status    ItemStatus        `json:"status"`
+	Kind      domain.Kind       `json:"kind,omitempty"`
+	Adapter   string            `json:"adapter,omitempty"`
+	Summary   string            `json:"summary,omitempty"`
+	CaptureMS int64             `json:"capture_ms,omitempty"`
 }
 
 type CheckResult struct {
@@ -87,23 +89,36 @@ type ManualAction struct {
 	ConfigFragment string `json:"config_fragment,omitempty"`
 }
 
+type Checkpoint struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	CreatedAt   string `json:"created_at"`
+	SizeBytes   int64  `json:"size_bytes"`
+	Consistency string `json:"consistency"`
+	Status      Status `json:"status"`
+	Pinned      bool   `json:"pinned"`
+}
+
 // Report is the result of one command. Fields are added compatibly; text
 // output is for people and is not an API.
 type Report struct {
-	SchemaVersion  int              `json:"schema_version"`
-	OperationID    string           `json:"operation_id"`
-	Command        string           `json:"command"`
-	Status         Status           `json:"status"`
-	Project        string           `json:"project,omitempty"`
-	PlanID         string           `json:"plan_id,omitempty"`
-	SnapshotID     string           `json:"snapshot_id,omitempty"`
-	RequestedLevel Level            `json:"requested_level,omitempty"`
-	AchievedLevel  Level            `json:"achieved_level,omitempty"`
-	Signature      *Signature       `json:"signature,omitempty"`
-	FileSignature  *Signature       `json:"file_signature,omitempty"`
-	Attestations   []Attestation    `json:"attestations,omitempty"`
-	Resources      []ResourceResult `json:"resources"`
-	Checks         []CheckResult    `json:"checks"`
+	SchemaVersion  int                `json:"schema_version"`
+	OperationID    string             `json:"operation_id"`
+	Command        string             `json:"command"`
+	Status         Status             `json:"status"`
+	Project        string             `json:"project,omitempty"`
+	PlanID         string             `json:"plan_id,omitempty"`
+	SnapshotID     string             `json:"snapshot_id,omitempty"`
+	Checkpoints    []Checkpoint       `json:"checkpoints,omitempty"`
+	Prune          *PruneResult       `json:"prune,omitempty"`
+	RequestedLevel Level              `json:"requested_level,omitempty"`
+	AchievedLevel  Level              `json:"achieved_level,omitempty"`
+	Signature      *Signature         `json:"signature,omitempty"`
+	FileSignature  *Signature         `json:"file_signature,omitempty"`
+	Attestations   []Attestation      `json:"attestations,omitempty"`
+	Resources      []ResourceResult   `json:"resources"`
+	FileChecks     []domain.FileCheck `json:"file_checks,omitempty"`
+	Checks         []CheckResult      `json:"checks"`
 	// Commands are what the plan runs from the archive on this machine.
 	Commands []string `json:"commands,omitempty"`
 	// ContextFiles are the files and directories a snapshot keeps that say
@@ -124,6 +139,12 @@ type Report struct {
 	ManualActions []ManualAction `json:"manual_actions"`
 	Cleanup       ItemStatus     `json:"cleanup"`
 	DurationMS    int64          `json:"duration_ms"`
+}
+
+type PruneResult struct {
+	DryRun bool   `json:"dry_run"`
+	Bytes  int64  `json:"archive_bytes"`
+	KeptID string `json:"kept_id,omitempty"`
 }
 
 // Signature is who signed the archive: status is signed, unknown_signer,
@@ -158,10 +179,17 @@ func (r *Report) Merge(o *Report) {
 		r.Signature = o.Signature
 	}
 	r.Checks = append(r.Checks, o.Checks...)
+	r.FileChecks = append(r.FileChecks, o.FileChecks...)
 	r.Errors = append(r.Errors, o.Errors...)
 	r.Warnings = append(r.Warnings, o.Warnings...)
 	r.Blockers = append(r.Blockers, o.Blockers...)
-	r.ManualActions = append(r.ManualActions, o.ManualActions...)
+	for _, a := range o.ManualActions {
+		if !slices.ContainsFunc(r.ManualActions, func(b ManualAction) bool {
+			return a.Code == b.Code && a.Resource == b.Resource && a.Message == b.Message
+		}) {
+			r.ManualActions = append(r.ManualActions, a)
+		}
+	}
 	if o.Cleanup == ItemFailed {
 		r.Cleanup = ItemFailed
 	}
@@ -189,7 +217,7 @@ func (r *Report) Add(err error) {
 // an optional resource that was skipped.
 func (r *Report) Warn(err error) {
 	is := issue(err)
-	is.Severity, is.exit = SeverityWarning, ExitOK
+	is.Severity = SeverityWarning
 	r.Warnings = append(r.Warnings, is)
 }
 
@@ -201,6 +229,11 @@ func issue(err error) Issue {
 	info := lookup(de.Code)
 	return Issue{Code: de.Code, Severity: info.severity, Resource: de.Resource, Message: de.Message,
 		ConfigFragment: de.ConfigFragment, exit: info.exit}
+}
+
+// PartialWarning also works for saved JSON reports, where exit is private.
+func PartialWarning(is Issue) bool {
+	return lookup(is.Code).exit == ExitPartial
 }
 
 // Finalize sets Status from the issues and results and returns the exit code.
@@ -220,7 +253,7 @@ func (r *Report) Finalize() int {
 		exit = ExitFailed
 	case len(r.Blockers) > 0:
 		exit = ExitBlocked
-	case r.anyItem(ItemNotVerified, ItemBlocked) || len(r.ManualActions) > 0 ||
+	case slices.ContainsFunc(r.Warnings, PartialWarning) || r.anyItem(ItemNotVerified, ItemBlocked) || len(r.ManualActions) > 0 ||
 		(r.RequestedLevel != "" && r.AchievedLevel.rank() < r.RequestedLevel.rank()):
 		exit = ExitPartial
 	}

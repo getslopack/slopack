@@ -58,6 +58,76 @@ gh attestation verify slopack_0.1.0-alpha.4_linux_amd64.tar.gz --repo getslopack
 
 You will also need Docker with Compose v2 for a Compose project, or mise to restore one without Docker (and Docker to verify it, unless `--on-host`). slopack makes its own key, so you need no key tools. The first time slopack copies a volume, Docker pulls its small helper image; see [docs/compatibility.md](docs/compatibility.md#docker-volumes).
 
+## Before a risky migration (experimental, build from this branch)
+
+Git can put the code back, but not a dropped column or a deleted upload.
+In a running Compose project, save a local checkpoint before an agent changes data:
+
+```bash
+slopack checkpoint "before auth migration" --consistency quiesced
+slopack history
+slopack show cp_012345abcdef
+slopack restore cp_012345abcdef --to ../auth-recovered --start
+```
+
+Use the ID printed by `checkpoint`. `quiesced` temporarily stops Compose
+writers; it cannot stop outside writers. Omit it for a live snapshot without
+a cross-resource consistency guarantee. Check the resources and warnings
+before proceeding. A checkpoint checks archive integrity, including the
+per-file inventory. Use `verify --level boot` to test application startup.
+Restore still requires approval. It never rolls back in place.
+
+These commands accept `--json` and `--project-dir DIR` (default: current
+directory). `checkpoints` lists IDs, labels, timestamps, sizes, consistency
+modes and capture statuses; `show` reads the saved report, not a fresh check.
+Labels appear in output, so don't put secrets in them.
+
+Each checkpoint is a full encrypted `.slopack` archive and encrypted report
+under `$XDG_STATE_HOME/slopack/checkpoints` (default `~/.local/state/slopack/checkpoints`).
+History belongs to the physical directory path. If you moved or deleted the
+project, pass `--project-dir /original/physical/path` to both `history` and
+`restore`. The original directory need not exist. Use `--to` to choose the
+destination and repeat the dry run if you change the checkpoint or destination.
+Keep the state directory and your slopack key outside
+the project. There is no automatic pruning. See the [recovery test](tests/fixtures/compose-recovery/README.md)
+or [try the local pilot](docs/checkpoint-pilot.md).
+
+Use `slopack pin ID` to keep a checkpoint and `slopack unpin ID` to release
+it. `slopack prune --dry-run` lists eligible IDs and archive bytes without
+deleting anything. `slopack prune --delete ID` permanently deletes **one**
+eligible checkpoint. Both commands check archive integrity, file inventories,
+the host platform and the restore plan without starting the app. A partial
+capture, a legacy tree without an inventory, or an unsupported resource cannot
+replace the last usable checkpoint. Only older, unpinned checkpoints are eligible.
+
+**Upgrade before pruning shared history.** Older versions can treat an archive
+they cannot restore as grounds to delete your last readable checkpoint.
+Use the current CLI on every machine that prunes this history.
+
+### What gets checked
+
+Slopack includes untracked and Git-ignored files unless a separate capture
+rule excludes them. Use `config_version: 2` in [the project config](docs/config.md)
+and add the following section to block a snapshot if either path is missing
+from the worktree.
+
+```yaml
+source:
+  required: [uploads, assets/logo.svg]
+```
+
+A directory can be empty, so name individual files when
+they matter. If Git is unavailable for an existing repository, or if the
+project contains a nested repository, the checkpoint is `partial`. Back up
+the missing history and index separately.
+
+`verify` checks each file against the encrypted inventory. An actual restore
+also reads back the project files, secret files and Docker volumes before
+starting the application. Look for `file_checks` in the JSON report. Missing,
+changed or extra entries stop startup. The readback costs one additional
+read of the restored data. For the relationship between files and database
+rows, add application checks.
+
 ## A quick tour
 
 **1. Look before you leap.** In the project's directory, `inspect` tells you whether the project can be packed, what the archive would hold, and what it would leave out, with the `.slopack.yaml` lines that fix a problem. It changes nothing, needs no key, and does not even need Docker running:
@@ -88,7 +158,7 @@ Or pass `--passphrase` to `snapshot`, `verify`, `restore`, and `extract`, and sl
 
 </details>
 
-**3. Check it.** `verify` checks that the archive is whole and decrypts:
+**3. Check it.** `verify` decrypts the archive and checks its artifacts and file inventories.
 
 ```bash
 slopack verify ../app-20261216-120000.slopack
@@ -140,7 +210,7 @@ slopack extract ../app.slopack --target ../app-notes
 ## Good to know
 
 - The restored Compose project is named after the target directory, unless the compose file sets `name:`. slopack will not reuse a name Docker already knows, so give the copy a different directory name than the original.
-- A restore starts the database services to load their dumps, and with `--start` the whole project, with the ports and `container_name` of the compose file. If the original project is running on the same machine and publishes the same ports, stop it first.
+- Restore checks [Compose conflicts](docs/compatibility.md) after writing files and before starting services. Stopping the original may free ports, but stopped containers still own their names. Prefer project-scoped volumes and networks, relative bind mounts and dynamic ports.
 - An archive that can be restored only on some systems, because of `platforms` in the config or file names another system cannot hold, says so in the snapshot report and in `RESTORE.md`. Add `--require-portable` to make that an error instead.
 - slopack keeps a lock and a small journal in `.slopack/` inside the project and never packs it. Add `.slopack/` to your `.gitignore`.
 - To let a coding agent (Cursor, Claude Code, Codex) drive slopack, install the [Agent Skill](docs/agent-skill/README.md). It runs the CLI with `--json` and asks you before every step the CLI would ask about.

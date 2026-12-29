@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/getslopack/slopack/internal/adapters/database/postgresql"
 	"github.com/getslopack/slopack/internal/adapters/database/sqlite"
@@ -116,7 +118,7 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 		}
 		declared[len(declared)-1].Summary = "PostgreSQL, service " + opt.Service
 		servers[r.ID] = postgresql.Options{Service: opt.Service, Database: opt.Database, User: opt.User,
-			Exclude: opt.Exclude, Passwords: opt.Passwords}
+			Exclude: opt.Exclude, Passwords: opt.Passwords, Quiesce: mode.Quiesce}
 		databases = append(databases, opt.Service)
 	}
 	opt := compose.Options{ProjectDir: dir, Files: cleanPaths(runtimeOpt.Files), Profiles: runtimeOpt.Profiles, EnvFiles: cleanPaths(runtimeOpt.EnvFiles),
@@ -152,7 +154,7 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 			id := domain.ResourceID("database:" + svc)
 			declared = append(declared, domain.Resource{ID: id, Kind: domain.KindDatabase, AdapterID: postgresql.ID, Required: true,
 				Summary: "PostgreSQL, service " + svc + ", from the compose file"})
-			servers[id] = postgresql.Options{Service: svc}
+			servers[id] = postgresql.Options{Service: svc, Quiesce: mode.Quiesce}
 		}
 		c.Declare(services...)
 	}
@@ -178,11 +180,6 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 	if err != nil {
 		return nil, nil, err
 	}
-	db, err := sqlite.New(sqlite.Options{ProjectDir: dir, Runner: w.runner, Databases: sqlites})
-	if err != nil {
-		return nil, nil, err
-	}
-	adapters = append(adapters, rec, db)
 	var sqlitePaths []string
 	for _, p := range sqlites {
 		sqlitePaths = append(sqlitePaths, p)
@@ -200,19 +197,103 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 	if err != nil {
 		return nil, nil, err
 	}
+	slices.Sort(sqlitePaths)
+	owned := slices.Concat(secretPaths, sqlite.Paths(sqlitePaths))
+	if err := validateOwners(dir, owned); err != nil {
+		return nil, nil, err
+	}
 	repo := git.New(git.Options{ProjectDir: dir, Runner: w.runner})
 	source, err := filesystem.New(filesystem.Options{
-		ProjectDir: dir, Exclude: cfg.Source.Exclude, Include: cfg.Source.Include, Required: composeFiles,
-		Skip: slices.Concat([]string{application.StateDir}, secretPaths, sqlite.Paths(sqlitePaths)), Executable: repo.Executables, Captured: c.DataMounts,
+		ProjectDir: dir, Exclude: cfg.Source.Exclude, Include: cfg.Source.Include, Required: slices.Concat(composeFiles, cfg.Source.Required),
+		Skip: slices.Concat([]string{application.StateDir}, owned), Executable: repo.Executables,
+		Captured: func(ctx context.Context) ([]string, error) {
+			now, err := secrets.Paths()
+			if err != nil {
+				return nil, err
+			}
+			if !slices.Equal(now, secretPaths) {
+				return nil, configError("secret files changed after planning the worktree")
+			}
+			return c.DataMounts(ctx)
+		},
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	adapters = append(adapters, secrets, source, repo,
+	db, err := sqlite.New(sqlite.Options{ProjectDir: dir, Runner: w.runner, Databases: sqlites, Worktree: source.CaptureFilter})
+	if err != nil {
+		return nil, nil, err
+	}
+	adapters = append(adapters, rec, db, secrets, source, repo,
 		dockervolume.New(dockervolume.Options{Runner: w.runner, Image: w.helper}))
 
 	reg, err := register(adapters)
 	return reg, declared, err
+}
+
+// Exact slash paths are used for worktree exclusions and restoration. Check
+// the spelling of every existing component, including on case-insensitive
+// and normalization-insensitive filesystems. Missing SQLite journals are OK.
+func validateOwners(dir string, paths []string) error {
+	seen := map[string]bool{}
+	var owners []os.FileInfo
+	listed := map[string]map[string]bool{}
+	for _, p := range paths {
+		if !platform.LocalPath(p) || p == "." {
+			return configError("resource file must be a clean project-relative path")
+		}
+		first, _, _ := strings.Cut(p, "/")
+		if strings.EqualFold(first, application.StateDir) || strings.EqualFold(first, ".git") {
+			return configError("resource files cannot use the reserved directory %q", first)
+		}
+		if seen[p] {
+			return configError("multiple resources claim the same file %q", p)
+		}
+		seen[p] = true
+		parent := dir
+		var info os.FileInfo
+		for _, part := range strings.Split(p, "/") {
+			next := filepath.Join(parent, part)
+			var err error
+			info, err = os.Lstat(next)
+			if errors.Is(err, os.ErrNotExist) {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				return configError("a resource file path contains a symlink")
+			}
+			if listed[parent] == nil {
+				entries, err := os.ReadDir(parent)
+				if err != nil {
+					return err
+				}
+				listed[parent] = map[string]bool{}
+				for _, entry := range entries {
+					listed[parent][entry.Name()] = true
+				}
+			}
+			if !listed[parent][part] {
+				return configError("resource path %q must match the name on disk exactly", p)
+			}
+			parent = next
+		}
+		if info == nil {
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			return configError("resource path %q must be a regular file", p)
+		}
+		for _, other := range owners {
+			if os.SameFile(info, other) {
+				return configError("multiple resource paths refer to the same file")
+			}
+		}
+		owners = append(owners, info)
+	}
+	return nil
 }
 
 // projectPaths makes absolute paths from the command line relative to the

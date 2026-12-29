@@ -92,6 +92,7 @@ var codes = map[domain.Code]codeInfo{
 	// Codes of packages that import reporting are literals; their tests
 	// check that they are documented.
 	"input.usage":                  {SeverityError, ExitInput},
+	"checkpoint.protected":         {SeverityBlocker, ExitBlocked},
 	"key.created":                  {SeverityWarning, ExitOK},
 	"input.unreadable":             {SeverityError, ExitInput},
 	"restore.target_not_empty":     {SeverityBlocker, ExitBlocked},
@@ -129,6 +130,7 @@ var codes = map[domain.Code]codeInfo{
 	"compose.image_unpinned":      {SeverityWarning, ExitOK},
 	"compose.invalid_argument":    {SeverityError, ExitInput},
 	"compose.project_exists":      {SeverityBlocker, ExitBlocked},
+	"compose.resource_conflict":   {SeverityBlocker, ExitBlocked},
 	"compose.sandbox_refused":     {SeverityBlocker, ExitBlocked},
 	"compose.not_isolated":        {SeverityError, ExitFailed},
 	"compose.not_captured":        {SeverityWarning, ExitPartial},
@@ -141,11 +143,15 @@ var codes = map[domain.Code]codeInfo{
 
 	"source.invalid_argument":    {SeverityError, ExitInput},
 	"source.excluded_by_default": {SeverityWarning, ExitOK},
+	"restore.files_mismatch":     {SeverityError, ExitFailed},
+	"verify.no_file_inventory":   {SeverityWarning, ExitOK},
+	"source.required_missing":    {SeverityBlocker, ExitBlocked},
 	"source.required_excluded":   {SeverityBlocker, ExitBlocked},
-	"source.changed_while_read":  {SeverityWarning, ExitOK},
+	"source.nested_git":          {SeverityWarning, ExitPartial},
+	"source.changed_while_read":  {SeverityWarning, ExitPartial},
 
 	"git.invalid_argument":  {SeverityError, ExitInput},
-	"git.not_installed":     {SeverityWarning, ExitOK},
+	"git.not_installed":     {SeverityWarning, ExitPartial},
 	"git.not_root":          {SeverityWarning, ExitOK},
 	"git.remote_dropped":    {SeverityWarning, ExitOK},
 	"git.unsupported_state": {SeverityBlocker, ExitBlocked},
@@ -185,9 +191,9 @@ var codes = map[domain.Code]codeInfo{
 	"sqlite.invalid_argument": {SeverityError, ExitInput},
 	"sqlite.missing":          {SeverityError, ExitInput},
 	"sqlite.corrupt":          {SeverityError, ExitFailed},
-	"sqlite.undeclared":       {SeverityWarning, ExitOK},
+	"sqlite.undeclared":       {SeverityWarning, ExitPartial},
 
-	"volume.changed_while_read": {SeverityWarning, ExitOK},
+	"volume.changed_while_read": {SeverityWarning, ExitPartial},
 	"volume.exists":             {SeverityBlocker, ExitBlocked},
 	"volume.invalid_argument":   {SeverityError, ExitInput},
 	"volume.invalid_stream":     {SeverityError, ExitFailed},

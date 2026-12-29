@@ -74,7 +74,12 @@ const usage = `usage:
   slopack inspect [--project-dir DIR] [COMPOSE] [--json]
   slopack snapshot [--output FILE.slopack] [(--recipient R | --recipients-file FILE)... | --passphrase] [--project-dir DIR] [COMPOSE] [--consistency live|quiesced] [--offline] [--require-portable] [--sign] [--sign-key FILE] [--detached-signature] [--verify integrity|boot|application [--identity FILE]] [--dry-run] [--json]
   slopack archive ...    same as snapshot
-  slopack restore ARCHIVE [--target DIR] [--identity FILE | --passphrase] [--start] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
+  slopack checkpoint LABEL [--project-dir DIR] [--consistency live|quiesced] [--json]
+  slopack history [--project-dir DIR] [--json]
+  slopack show CHECKPOINT [--project-dir DIR] [--json]
+  slopack pin|unpin CHECKPOINT [--project-dir DIR] [--json]
+  slopack prune (--dry-run | --delete CHECKPOINT) [--project-dir DIR] [--json]
+  slopack restore ARCHIVE|CHECKPOINT [--target DIR | --to DIR] [--project-dir DIR] [--identity FILE | --passphrase] [--start] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
   slopack verify ARCHIVE [--identity FILE | --passphrase] [--level integrity|boot|application] [--allow-network] [--on-host] [--attest [--sign-key FILE]] [SIGNERS] [--dry-run] [--approve PLAN_ID] [--json]
   slopack key [--json]
   slopack extract ARCHIVE --target DIR [--identity FILE | --passphrase] [--path PATH]... [SIGNERS] [--json]
@@ -106,6 +111,8 @@ func Run(ctx context.Context, args []string, io IO, w Wiring, version string) in
 		rep, json, err = inspect(ctx, args[1:], w)
 	case "snapshot", "archive":
 		rep, json, err = snapshot(ctx, args[1:], io, w, version)
+	case "checkpoint", "history", "show", "pin", "unpin", "prune":
+		rep, json, err = checkpoints(ctx, args, io, w, version)
 	case "restore":
 		rep, json, err = restore(ctx, args[1:], io, w)
 	case "verify":
@@ -466,6 +473,13 @@ func (p project) complete(fragment string) string {
 
 func load(dir string, w Wiring, mode SnapshotMode) (project, error) {
 	abs, err := filepath.Abs(dir)
+	if err == nil {
+		// WalkDir does not descend into a symlink at the root. Preserve
+		// conventional parent aliases such as /var for displayed paths.
+		if info, e := os.Lstat(abs); e == nil && info.Mode()&os.ModeSymlink != 0 {
+			abs, err = filepath.EvalSymlinks(abs)
+		}
+	}
 	if err != nil {
 		return project{}, usageError("%v", err)
 	}
@@ -496,6 +510,8 @@ func load(dir string, w Wiring, mode SnapshotMode) (project, error) {
 func restore(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Report, bool, error) {
 	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
 	target := fs.String("target", "", "")
+	to := fs.String("to", "", "")
+	dir := fs.String("project-dir", ".", "")
 	identity := fs.String("identity", "", "")
 	passphrase := fs.Bool("passphrase", false, "")
 	dryRun := fs.Bool("dry-run", false, "")
@@ -508,8 +524,35 @@ func restore(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Re
 	case err != nil:
 		return nil, *json, err
 	case len(positional) != 1:
-		return nil, *json, usageError("restore takes one archive")
-	case *target == "":
+		return nil, *json, usageError("restore takes one archive or checkpoint ID")
+	case *to != "" && *target != "":
+		return nil, *json, usageError("pass either --to or --target")
+	case *to != "":
+		*target = *to
+	}
+	adapters := w.Restore
+	var savedWarnings []reporting.Issue
+	if checkpointID.MatchString(positional[0]) {
+		if *target == "" {
+			return nil, *json, usageError("restore a checkpoint with --to DIR")
+		}
+		store, err := checkpointDir(*dir)
+		if err != nil {
+			return nil, *json, err
+		}
+		saved, err := readCheckpoint(store, positional[0])
+		if err != nil {
+			return nil, *json, err
+		}
+		positional[0] = saved.Archive
+		adapters = func(m *manifest.Manifest, target string) (*registry.Registry, error) {
+			if m.SnapshotID != saved.SnapshotID {
+				return nil, usageError("the archive does not match the selected checkpoint")
+			}
+			savedWarnings = saved.Warnings
+			return w.Restore(m, target)
+		}
+	} else if *target == "" {
 		*target = defaultTarget(positional[0])
 	}
 	ids, err := identities(io, *identity, *passphrase)
@@ -525,11 +568,19 @@ func restore(ctx context.Context, args []string, io IO, w Wiring) (*reporting.Re
 		return nil, *json, err
 	}
 	rep := application.Restore(ctx, application.RestoreInput{
-		Archive: positional[0], Identities: ids, Target: abs, Adapters: w.Restore,
+		Archive: positional[0], Identities: ids, Target: abs, Adapters: adapters,
 		DryRun: *dryRun, Start: *start, Approve: *approve, Interactive: io.Interactive,
 		Confirm: func(p planner.Plan) bool { return confirm(io, p) },
 		Limits:  archive.DefaultLimits(), Trust: trusted,
 	})
+	// Legacy checkpoints kept some omissions only in the saved report.
+	for _, warning := range savedWarnings {
+		if reporting.PartialWarning(warning) && !slices.ContainsFunc(rep.ManualActions, func(a reporting.ManualAction) bool {
+			return a.Resource == warning.Resource && a.Code == warning.Code
+		}) {
+			rep.Warnings = append(rep.Warnings, warning)
+		}
+	}
 	return rep, *json, nil
 }
 

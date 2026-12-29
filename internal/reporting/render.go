@@ -15,6 +15,10 @@ import (
 // non-nil, so JSON clients always see the same keys.
 func (r *Report) redacted(red *policy.Redactor) Report {
 	out := *r
+	out.Checkpoints = slices.Clone(r.Checkpoints)
+	for i := range out.Checkpoints {
+		out.Checkpoints[i].Label = red.Redact(out.Checkpoints[i].Label)
+	}
 	issues := func(in []Issue) []Issue {
 		res := make([]Issue, len(in))
 		for i, is := range in {
@@ -60,6 +64,25 @@ func (r *Report) WriteText(w io.Writer, red *policy.Redactor) error {
 		return err
 	}
 	fmt.Fprintf(&b, "%s: %s\n", out.Command, strings.ToUpper(string(out.Status)))
+	if out.Command == "history" && out.Status == StatusPassed && len(out.Checkpoints) == 0 {
+		b.WriteString("No checkpoints for this project.\n")
+	}
+	if p := out.Prune; p != nil {
+		action := "Deleted"
+		if p.DryRun {
+			action = "Would delete"
+		}
+		fmt.Fprintf(&b, "%s %d checkpoint(s), %d archive bytes\n", action, len(out.Checkpoints), p.Bytes)
+		if p.KeptID != "" {
+			fmt.Fprintf(&b, "Protected (integrity checked): %s\n", p.KeptID)
+		}
+	}
+	for _, cp := range out.Checkpoints {
+		if cp.Pinned {
+			b.WriteString("[pinned] ")
+		}
+		fmt.Fprintf(&b, "%s  %s  %s  %s  %d bytes  %q\n", cp.ID, cp.CreatedAt, cp.Status, cp.Consistency, cp.SizeBytes, cp.Label)
+	}
 	if out.Project != "" {
 		fmt.Fprintf(&b, "Project: %s\n", out.Project)
 	}
@@ -121,6 +144,9 @@ func (r *Report) WriteText(w io.Writer, red *policy.Redactor) error {
 			fmt.Fprintf(&b, "; %s", res.Summary)
 		}
 		b.WriteString("\n")
+	}
+	for _, c := range out.FileChecks {
+		fmt.Fprintf(&b, "Files %s: %d/%d entries matched, %d missing, %d changed, %d extra\n", c.Resource, c.Matched, c.Expected, c.Missing, c.Changed, c.Extra)
 	}
 	for _, c := range out.Checks {
 		fmt.Fprintf(&b, "Check %s: %s\n", c.ID, c.Status)

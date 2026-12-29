@@ -244,7 +244,8 @@ func TestRestoreApproval(t *testing.T) {
 	e := newEnv(t)
 	status(t, e.snapshot(false), reporting.StatusPassed)
 
-	dry := e.restore(newTarget(), filepath.Join(t.TempDir(), "dry"), func(in *RestoreInput) { in.DryRun = true })
+	approvedDir := filepath.Join(t.TempDir(), "restored")
+	dry := e.restore(newTarget(), approvedDir, func(in *RestoreInput) { in.DryRun = true })
 	status(t, dry, reporting.StatusPassed)
 
 	cases := map[string]struct {
@@ -256,11 +257,15 @@ func TestRestoreApproval(t *testing.T) {
 		"stale":        {func(in *RestoreInput) { in.Approve = strings.Repeat("0", 64) }, reporting.StatusBlocked, []domain.Code{planner.CodeStale}},
 		"declined":     {func(in *RestoreInput) { in.Interactive, in.Confirm = true, func(planner.Plan) bool { return false } }, reporting.StatusBlocked, []domain.Code{planner.CodeApprovalRequired}},
 		"approved":     {func(in *RestoreInput) { in.Approve = dry.PlanID }, reporting.StatusPassed, nil},
+		"other target": {func(in *RestoreInput) { in.Approve = dry.PlanID }, reporting.StatusBlocked, []domain.Code{planner.CodeStale}},
 		"--json alone": {func(in *RestoreInput) { in.Interactive = false }, reporting.StatusBlocked, []domain.Code{planner.CodeApprovalRequired}},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "restored")
+			if name == "approved" {
+				dir = approvedDir
+			}
 			status(t, e.restore(newTarget(), dir, c.mutate), c.want, c.codes...)
 			_, err := os.Lstat(dir)
 			if created := err == nil; created != (c.want == reporting.StatusPassed) {
@@ -332,6 +337,93 @@ func TestRestoreFailureStillCleansUp(t *testing.T) {
 	}
 }
 
+type importProbe struct {
+	*fake.Database
+	storage bool
+	started chan struct{}
+	fail    bool
+}
+
+func (p importProbe) Descriptor() contracts.AdapterDescriptor {
+	d := p.Database.Descriptor()
+	if p.storage {
+		d.Kind = domain.KindStorage
+		d.Capabilities, _ = domain.NewCapabilities([]domain.Phase{
+			domain.PhaseDiscover, domain.PhasePlan, domain.PhaseCapture, domain.PhaseImportData, domain.PhaseCheck,
+		}, []domain.Feature{contracts.FeatureConcurrentImport})
+	}
+	return d
+}
+
+func (p importProbe) Discover(ctx context.Context, in contracts.DiscoveryInput) (contracts.DiscoveryResult, error) {
+	res, err := p.Database.Discover(ctx, in)
+	if p.storage {
+		for i := range res.Resources {
+			res.Resources[i].Kind = domain.KindStorage
+			res.Resources[i].DependsOn = []domain.ResourceID{"runtime:app"}
+		}
+	}
+	return res, err
+}
+
+func (p importProbe) Restore(ctx context.Context, in contracts.RestoreInput, artifacts contracts.ArtifactReader) (contracts.RestoreResult, error) {
+	if p.storage {
+		close(p.started)
+	} else {
+		if in.OnImportReady == nil {
+			return contracts.RestoreResult{}, errors.New("missing import callback")
+		}
+		in.OnImportReady()
+		select {
+		case <-p.started:
+		case <-time.After(5 * time.Second):
+			return contracts.RestoreResult{}, errors.New("storage did not start during database import")
+		}
+	}
+	if p.fail {
+		return contracts.RestoreResult{}, &domain.Error{Code: fake.CodeNotFound, Resource: in.Resource.ID, Message: "import failed"}
+	}
+	return p.Database.Restore(ctx, in, artifacts)
+}
+
+func TestOverlappingImports(t *testing.T) {
+	e := newEnv(t)
+	db := importProbe{Database: fake.NewDatabase("db.fake", map[domain.ResourceID][]byte{"database:main": []byte("rows")})}
+	vol := importProbe{Database: fake.NewDatabase("storage.fake", map[domain.ResourceID][]byte{"storage:uploads": []byte("files")}), storage: true}
+	status(t, Snapshot(t.Context(), SnapshotInput{
+		ProjectDir: t.TempDir(), ProjectName: "app", Output: e.output, Version: "0.0.0-test",
+		Recipients: []age.Recipient{e.identity.Recipient()}, Adapters: register(t, fake.NewRuntime([]byte("{}")), db, vol),
+	}), reporting.StatusPassed)
+	for _, failure := range []string{"none", "database", "storage", "both"} {
+		t.Run(failure, func(t *testing.T) {
+			tg := newTarget()
+			db.started = make(chan struct{})
+			vol.started = db.started
+			db.fail = failure == "database" || failure == "both"
+			vol.fail = failure == "storage" || failure == "both"
+			rep := e.restore(tg, t.TempDir(), func(in *RestoreInput) {
+				in.Interactive, in.Start, in.Confirm = true, true, func(planner.Plan) bool { return true }
+				in.Adapters = func(*manifest.Manifest, string) (*registry.Registry, error) {
+					return register(t, tg.runtime, db, vol), nil
+				}
+			})
+			switch failure {
+			case "none":
+				status(t, rep, reporting.StatusPassed)
+			case "both":
+				status(t, rep, reporting.StatusFailed, fake.CodeNotFound, fake.CodeNotFound)
+			default:
+				status(t, rep, reporting.StatusFailed, fake.CodeNotFound)
+			}
+			if tg.runtime.cleanups != 1 || tg.runtime.keepRunning != (failure == "none") || len(rep.Resources) != 2 ||
+				rep.Resources[0].ID != "database:main" || rep.Resources[1].ID != "storage:uploads" ||
+				(rep.Resources[0].Status == reporting.ItemFailed) != db.fail || (rep.Resources[1].Status == reporting.ItemFailed) != vol.fail {
+				t.Fatalf("cleanups=%d keepRunning=%t imports=%+v", tg.runtime.cleanups, tg.runtime.keepRunning, rep.Resources)
+			}
+		})
+	}
+}
+
 func TestRestoreStart(t *testing.T) {
 	e := newEnv(t)
 	status(t, e.snapshot(false), reporting.StatusPassed)
@@ -347,12 +439,13 @@ func TestRestoreStart(t *testing.T) {
 	}
 
 	t.Run("plan", func(t *testing.T) {
-		dry := e.restore(newTarget(), filepath.Join(t.TempDir(), "r"), func(in *RestoreInput) { in.DryRun = true })
-		dryStart := e.restore(newTarget(), filepath.Join(t.TempDir(), "r"), func(in *RestoreInput) { in.DryRun, in.Start = true, true })
+		dir := filepath.Join(t.TempDir(), "r")
+		dry := e.restore(newTarget(), dir, func(in *RestoreInput) { in.DryRun = true })
+		dryStart := e.restore(newTarget(), dir, func(in *RestoreInput) { in.DryRun, in.Start = true, true })
 		if dry.PlanID == dryStart.PlanID {
 			t.Fatal("starting the application does not change the plan")
 		}
-		rep := e.restore(newTarget(), filepath.Join(t.TempDir(), "r"), func(in *RestoreInput) { in.Start, in.Approve = true, dry.PlanID })
+		rep := e.restore(newTarget(), dir, func(in *RestoreInput) { in.Start, in.Approve = true, dry.PlanID })
 		status(t, rep, reporting.StatusBlocked, planner.CodeStale)
 	})
 

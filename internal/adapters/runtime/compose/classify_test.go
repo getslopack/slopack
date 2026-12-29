@@ -266,15 +266,15 @@ func TestVolumes(t *testing.T) {
 	c, rec := newCompose(t, Options{ProjectDir: dir, Databases: []string{"db"}})
 	mount := func(v string) string { return `{"type":"volume","source":"` + v + `","target":"/` + v + `"}` }
 	rec.config = `{"name":"p","services":{` +
-		`"db":{"image":"postgres:17","volumes":[` + mount("pgdata") + `,` + mount("shared") + `]},` +
+		`"db":{"image":"postgres:17","volumes":[{"type":"volume","source":"pgdata","target":"/var/lib/postgresql/data"},` + mount("shared") + `, ` + mount("imports") + `]},` +
 		`"web":{"image":"nginx","volumes":[` + mount("shared") + `,` + mount("uploads") + `,` + mount("ext") + `,` + mount("anon") + `]},` +
 		`"worker":{"image":"nginx","volumes":[` + mount("uploads") + `]}},` +
-		`"volumes":{"pgdata":{"name":"p_pgdata"},"shared":{"name":"p_shared"},"uploads":{"name":"custom"},"ext":{"external":true},"unused":{}}}`
+		`"volumes":{"imports":{},"pgdata":{"name":"p_pgdata"},"shared":{"name":"p_shared"},"uploads":{"name":"custom"},"ext":{"external":true},"unused":{}}}`
 	res, err := c.Discover(context.Background(), contracts.DiscoveryInput{ProjectDir: dir})
-	if err != nil || len(res.Resources) != 2 {
+	if err != nil || len(res.Resources) != 4 || len(res.Warnings) != 0 || !slices.Equal(res.BeforeServices[resourceID], []domain.ResourceID{"storage:imports", "storage:shared"}) {
 		t.Fatalf("%+v, %v", res, err)
 	}
-	if r := res.Resources[1]; r.ID != "storage:uploads" || r.Kind != domain.KindStorage || r.AdapterID != volumeAdapter || !r.Required ||
+	if r := res.Resources[3]; r.ID != "storage:uploads" || r.Kind != domain.KindStorage || r.AdapterID != volumeAdapter || !r.Required ||
 		!slices.Equal(r.DependsOn, []domain.ResourceID{resourceID}) || r.Summary != "mounted by web, worker" {
 		t.Errorf("resource %+v", r)
 	}
@@ -282,7 +282,7 @@ func TestVolumes(t *testing.T) {
 	for _, e := range res.NotCaptured {
 		msgs = append(msgs, e.Error())
 	}
-	if len(msgs) != 2 || !strings.Contains(msgs[0], `volume "ext" is external`) || !strings.Contains(msgs[1], `volume "shared" is mounted by the database service "db"`) {
+	if len(msgs) != 1 || !strings.Contains(msgs[0], `volume "ext" is external`) {
 		t.Errorf("not captured %q", msgs)
 	}
 
@@ -292,6 +292,41 @@ func TestVolumes(t *testing.T) {
 	}
 	if _, _, err := c.Volume(context.Background(), "missing"); err == nil {
 		t.Error("found a volume the configuration does not have")
+	}
+}
+
+func TestSharedDatabaseVolumeAndEnvFile(t *testing.T) {
+	dir := project(t, "compose.yaml", "db.env")
+	c, rec := newCompose(t, Options{ProjectDir: dir, Databases: []string{"db"}})
+	const config = `{"services":{"db":{"image":"postgres:17",ENV,"volumes":[
+		{"type":"volume","source":"raw","target":"/srv/pg"},
+		{"type":"volume","source":"extra","target":"/imports"}]},
+		"app":{"volumes":[{"type":"volume","source":"raw","target":"/shared"}]}},
+		"volumes":{"raw":{},"extra":{}}}`
+	rec.config = strings.Replace(config, "ENV", `"env_file":[{"path":"`+filepath.ToSlash(filepath.Join(dir, "db.env"))+`"}]`, 1)
+	rec.resolved = strings.Replace(config, "ENV", `"environment":{"PGDATA":"/srv/pg/data"}`, 1)
+	res, err := c.Discover(t.Context(), contracts.DiscoveryInput{ProjectDir: dir})
+	if err != nil || len(res.Resources) != 2 || res.Resources[1].ID != "storage:extra" ||
+		!slices.Equal(res.BeforeServices[resourceID], []domain.ResourceID{"storage:extra"}) ||
+		len(res.NotCaptured) != 1 || !strings.Contains(res.NotCaptured[0].Error(), `volume "raw"`) {
+		t.Fatalf("%+v, %v", res, err)
+	}
+}
+
+func TestPostgresVolumeTargets(t *testing.T) {
+	for target, want := range map[string]bool{
+		"/var/lib/postgresql": true, "/var/lib/postgresql/data": true, "/var/lib/postgresql/data/pg_wal": true,
+		"/var/lib/postgresql/18/docker": true, "/var/lib/postgresql/18": true,
+		"/var/lib/postgresql/data-old": false, "/var/lib/postgresql/18/imports": false, "/imports": false,
+	} {
+		svc := "db"
+		if strings.Contains(target, "/18") {
+			svc = "next"
+		}
+		f := findings{images: map[string]string{"db": "postgres:17", "next": "registry:5000/postgres:18.1-alpine@sha256:example"}}
+		if data, _ := f.dataTarget(svc, target); data != want {
+			t.Errorf("%s: want %v", target, want)
+		}
 	}
 }
 
@@ -377,5 +412,52 @@ func TestDatabaseVolume(t *testing.T) {
 		if err != nil || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0].Error(), tc.want) {
 			t.Errorf("%s: warnings %v, %v", name, res.Warnings, err)
 		}
+	}
+}
+
+func TestMountOwnershipAcrossNestedTargets(t *testing.T) {
+	dir := project(t, "compose.yaml")
+	for _, source := range []string{"pgdata", ""} {
+		c, rec := newCompose(t, Options{ProjectDir: dir, Databases: []string{"db"}})
+		rec.config = `{"services":{"db":{"image":"postgres:17","volumes":[
+			{"type":"bind","source":"` + filepath.ToSlash(filepath.Join(dir, "assets")) + `","target":"/var/lib"},
+			{"type":"volume","source":"imports","target":"/var/lib/postgresql"},
+			{"type":"volume","source":"` + source + `","target":"/var/lib/postgresql/data"}]}},
+			"volumes":{"imports":{},"pgdata":{}}}`
+		res, err := c.Discover(t.Context(), contracts.DiscoveryInput{ProjectDir: dir})
+		if err != nil || len(res.Resources) != 2 || res.Resources[1].ID != "storage:imports" || len(res.NotCaptured)+len(res.Warnings) != 0 {
+			t.Fatalf("nested mounts: %+v, %v", res, err)
+		}
+	}
+}
+
+func TestAmbiguousPGDataReported(t *testing.T) {
+	dir := project(t, "compose.yaml")
+	c, rec := newCompose(t, Options{ProjectDir: dir, Databases: []string{"db"}})
+	rec.config = `{"services":{"db":{"image":"postgres:17","environment":{"PGDATA":"/srv/pg/data"},"volumes":[
+		{"type":"volume","source":"mixed","target":"/srv/pg"},
+		{"type":"bind","source":"` + filepath.ToSlash(filepath.Join(dir, "wal")) + `","target":"/srv/pg/data/pg_wal"}]}},
+		"volumes":{"mixed":{}}}`
+	res, err := c.Discover(t.Context(), contracts.DiscoveryInput{ProjectDir: dir})
+	if err != nil || len(res.Resources) != 1 || len(res.NotCaptured) != 2 {
+		t.Fatalf("%+v, %v", res, err)
+	}
+}
+
+func TestUnknownPostgresLayoutAndSharedBind(t *testing.T) {
+	dir := project(t, "compose.yaml")
+	for _, target := range []string{"/var/lib/postgresql/data", "/var/lib/postgresql/18/docker"} {
+		f := findings{images: map[string]string{"db": "postgres:latest"}}
+		if data, mixed := f.dataTarget("db", target); !data || !mixed {
+			t.Fatal(target)
+		}
+	}
+	c, rec := newCompose(t, Options{ProjectDir: dir, Databases: []string{"db"}})
+	source := filepath.ToSlash(filepath.Join(dir, "pg"))
+	rec.config = `{"services":{"db":{"image":"postgres:17","volumes":[{"type":"bind","source":"` + source + `","target":"/var/lib/postgresql/data"}]},
+		"app":{"volumes":[{"type":"bind","source":"` + source + `/assets","target":"/assets"}]}}}`
+	res, err := c.Discover(t.Context(), contracts.DiscoveryInput{ProjectDir: dir})
+	if err != nil || len(res.NotCaptured) != 1 {
+		t.Fatalf("%+v, %v", res, err)
 	}
 }

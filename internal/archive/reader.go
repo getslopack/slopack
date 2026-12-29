@@ -20,8 +20,8 @@ import (
 	"github.com/getslopack/slopack/internal/platform"
 )
 
-// Extracted is an archive that passed integrity checks (L1), unpacked in a
-// private staging directory. Artifact paths are relative to Dir.
+// Extracted is an archive that passed integrity checks (L1). Extract stages
+// artifacts under Dir; Check returns only metadata and leaves Dir empty.
 type Extracted struct {
 	Dir      string
 	Manifest *manifest.Manifest
@@ -45,6 +45,25 @@ const trailingZeros = 10240
 // and checks it against the manifest. Nothing in the result may be trusted
 // unless Extract returns without error; on error the directory is removed.
 func Extract(src io.Reader, identities []age.Identity, stagingParent string, lim Limits) (*Extracted, error) {
+	return readArchive(src, identities, stagingParent, lim, false)
+}
+
+// Check authenticates and hashes all artifacts without writing their contents.
+// Keep empty files during validation to enforce the same filesystem naming
+// rules as Extract. Only the manifest and signature are returned.
+func Check(src io.Reader, identities []age.Identity, stagingParent string, lim Limits) (*Extracted, error) {
+	x, err := readArchive(src, identities, stagingParent, lim, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := x.Remove(); err != nil {
+		return nil, err
+	}
+	x.Dir = ""
+	return x, nil
+}
+
+func readArchive(src io.Reader, identities []age.Identity, stagingParent string, lim Limits, checkOnly bool) (*Extracted, error) {
 	dir, err := os.MkdirTemp(stagingParent, "slopack-extract-")
 	if err != nil {
 		return nil, err
@@ -57,7 +76,7 @@ func Extract(src io.Reader, identities []age.Identity, stagingParent string, lim
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	x := &extractor{lim: lim, dir: dir, files: map[string]manifest.Artifact{}, folded: map[string]bool{}}
+	x := &extractor{lim: lim, dir: dir, checkOnly: checkOnly, inventories: map[string]string{}, files: map[string]manifest.Artifact{}, folded: map[string]bool{}}
 	m, err := x.run(src, identities)
 	if err != nil {
 		x.closeCurrent()
@@ -73,6 +92,9 @@ type extractor struct {
 	lim                     Limits
 	dir                     string
 	root                    *os.Root
+	checkOnly               bool
+	tree                    *treeStream
+	inventories             map[string]string
 
 	compressed countingReader
 	entries    int
@@ -178,7 +200,7 @@ func (x *extractor) run(src io.Reader, identities []age.Identity) (*manifest.Man
 			return nil, errorf(CodeInvalid, "artifact %q does not match the manifest", a.Path)
 		}
 	}
-	return m, nil
+	return m, x.checkInventories(m)
 }
 
 // drain requires a clean end of every layer. age detects truncation and
@@ -253,10 +275,21 @@ func (x *extractor) part(hdr *tar.Header, r io.Reader) error {
 	if documents[p] && x.curSize+hdr.Size > x.lim.Document {
 		return errorf(CodeLimit, "%s is larger than %d bytes", p, x.lim.Document)
 	}
-	if err := x.checkSpace(hdr.Size); err != nil {
+	next := hdr.Size
+	var dst io.Writer = x.curHash
+	if x.checkOnly {
+		// Account for earlier parts that would already occupy disk on restore.
+		next = x.total
+	} else {
+		dst = io.MultiWriter(x.curFile, x.curHash)
+	}
+	if err := x.checkSpace(next); err != nil {
 		return err
 	}
-	written, err := io.Copy(io.MultiWriter(x.curFile, x.curHash), r)
+	if x.tree != nil {
+		dst = io.MultiWriter(dst, x.tree)
+	}
+	written, err := io.Copy(dst, r)
 	if err != nil {
 		var pe *os.PathError
 		if errors.As(err, &pe) {
@@ -288,6 +321,9 @@ func (x *extractor) start(p string) error {
 	if err != nil {
 		return err
 	}
+	if path.Base(p) == "files.tar" || path.Base(p) == "volume.tar" {
+		x.tree = startTree(path.Base(p) == "volume.tar")
+	}
 	x.cur, x.curFile, x.curHash, x.curSize, x.curParts, x.lastPart = p, f, sha256.New(), 0, 0, 0
 	return nil
 }
@@ -301,6 +337,7 @@ func (x *extractor) finishCurrent() error {
 	if x.curParts > 1 && x.lastPart == 0 {
 		return errorf(CodeInvalid, "artifact %q ends with an empty part", x.cur)
 	}
+	x.finishTree()
 	err := x.curFile.Close()
 	x.curFile = nil
 	if err != nil {
@@ -311,6 +348,7 @@ func (x *extractor) finishCurrent() error {
 }
 
 func (x *extractor) closeCurrent() {
+	x.finishTree()
 	if x.curFile != nil {
 		_ = x.curFile.Close()
 		x.curFile = nil

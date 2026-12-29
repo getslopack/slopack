@@ -23,8 +23,8 @@ const (
 	FileName = ".slopack.yaml"
 	// MaxSize bounds the config file. A real config is a few kilobytes.
 	MaxSize = 1 << 20
-	// Version is the only config_version this build reads.
-	Version = 1
+	// Version is the current config_version. Readers also accept version 1.
+	Version = 2
 )
 
 type Config struct {
@@ -57,8 +57,9 @@ type Resource struct {
 // Source adjusts the captured worktree. The whole worktree is the base;
 // include brings back files the default exclusions drop, exclude drops more.
 type Source struct {
-	Include []string `yaml:"include"`
-	Exclude []string `yaml:"exclude"`
+	Include  []string `yaml:"include"`
+	Required []string `yaml:"required"`
+	Exclude  []string `yaml:"exclude"`
 }
 
 type Secrets struct {
@@ -120,6 +121,18 @@ func Parse(data []byte) (*Config, error) {
 	if err := yamlstrict.Decode(data, MaxSize, &c); err != nil {
 		return nil, invalid("%v", err)
 	}
+	// Even a null or empty required key was unknown to strict v1 readers.
+	if c.ConfigVersion == 1 {
+		var fields struct {
+			Source map[string]yaml.Node `yaml:"source"`
+		}
+		if err := yaml.Unmarshal(data, &fields); err != nil {
+			return nil, invalid("%v", err)
+		}
+		if _, ok := fields.Source["required"]; ok {
+			return nil, invalid("source.required needs config_version 2")
+		}
+	}
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
@@ -133,8 +146,8 @@ func decodeStrict(data []byte, v any) error {
 }
 
 func (c *Config) validate() error {
-	if c.ConfigVersion != Version {
-		return invalid("config_version %d is not supported; this slopack reads version %d", c.ConfigVersion, Version)
+	if c.ConfigVersion < 1 || c.ConfigVersion > Version {
+		return invalid("config_version %d is not supported; this slopack reads versions 1 to %d", c.ConfigVersion, Version)
 	}
 	if c.Project == "" {
 		return invalid("project is required")
@@ -182,6 +195,7 @@ func (c *Config) validate() error {
 		paths []string
 	}{
 		{"source.include", c.Source.Include},
+		{"source.required", c.Source.Required},
 		{"source.exclude", c.Source.Exclude},
 		{"secrets.files", c.Secrets.Files},
 	} {

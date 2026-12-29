@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/getslopack/slopack/internal/contracts"
 	"github.com/getslopack/slopack/internal/domain"
@@ -81,10 +82,12 @@ type Compose struct {
 	opt Options
 	// prepared is set once PrepareRuntime has found the project name unused,
 	// so the project Cleanup stops is the restored one.
-	prepared bool
+	prepared       bool
+	healthServices map[string]bool
 	// sandbox is set for a project run by verify and then removed.
 	sandbox *Sandbox
 	// sel is how the project runs, found once by selection.
+	selectionMu sync.Mutex
 	resolved    bool
 	sel         Selection
 	selWarnings []error
@@ -226,6 +229,10 @@ func (c *Compose) Discover(ctx context.Context, in contracts.DiscoveryInput) (co
 	}
 	res.Resources = append(res.Resources, c.volumes(f, &res)...)
 	for _, m := range c.dataMounts(f) {
+		if m.mixed {
+			res.NotCaptured = append(res.NotCaptured, &domain.Error{Code: CodeNotCaptured, Resource: resourceID, Message: fmt.Sprintf(
+				"bind mount %q overlaps PGDATA of %q. Only the logical database is captured. Back up other files in this directory separately", m.path, m.service)})
+		}
 		res.Warnings = append(res.Warnings, &domain.Error{Code: CodeDataBindMount, Resource: resourceID, Message: fmt.Sprintf(
 			"service %q keeps its data directory in %s, a bind mount in the project; its database resource captures the data, "+
 				"so the source leaves the directory out", m.service, m.path)})
@@ -233,7 +240,75 @@ func (c *Compose) Discover(ctx context.Context, in contracts.DiscoveryInput) (co
 	return res, nil
 }
 
-type dataMount struct{ service, path string }
+type dataMount struct {
+	service, path string
+	mixed         bool
+}
+
+// Explicit PGDATA (including env_file) wins. Official images changed the
+// default from data to <major>/docker in PostgreSQL 18.
+func (f findings) dataDir(svc string) string {
+	if dir := f.pgdata[svc]; dir != "" {
+		if !path.IsAbs(dir) {
+			return ""
+		}
+		return path.Clean(dir)
+	}
+	ref, _, _ := strings.Cut(f.images[svc], "@")
+	_, tag, _ := strings.Cut(path.Base(ref), ":")
+	major, _, _ := strings.Cut(tag, "-")
+	major, _, _ = strings.Cut(major, ".")
+	n, err := strconv.Atoi(major)
+	if err != nil || !postgresImage(ref) {
+		return ""
+	}
+	if n >= 18 {
+		return "/var/lib/postgresql/" + major + "/docker"
+	}
+	return "/var/lib/postgresql/data"
+}
+
+func containsDir(parent, child string) bool {
+	return parent == child || strings.HasPrefix(child, strings.TrimSuffix(parent, "/")+"/")
+}
+
+// A deeper mount hides the entire PGDATA subtree from its ancestors.
+// Descendants (e.g. pg_wal) still belong to the database. Only an exact
+// mount can be treated as dedicated without assuming what else it holds.
+func (f findings) dataTarget(svc, target string) (data, mixed bool) {
+	target, dir := path.Clean(target), f.dataDir(svc)
+	if dir == "" {
+		// An unversioned tag or a custom image is not evidence that a
+		// particular mount contains only PostgreSQL data.
+		const base = "/var/lib/postgresql"
+		if containsDir(target, base) || containsDir(base+"/data", target) {
+			return true, true
+		}
+		if rel, ok := strings.CutPrefix(target, base+"/"); ok {
+			major, _, _ := strings.Cut(rel, "/")
+			if n, err := strconv.Atoi(major); err == nil && n >= 18 {
+				d := base + "/" + major + "/docker"
+				if containsDir(target, d) || containsDir(d, target) {
+					return true, true
+				}
+			}
+		}
+		return false, false
+	}
+	if containsDir(dir, target) {
+		return true, target != dir
+	}
+	if !containsDir(target, dir) {
+		return false, false
+	}
+	for _, other := range f.mounts[svc] {
+		other = path.Clean(other)
+		if other != target && containsDir(target, other) && containsDir(other, dir) {
+			return false, false
+		}
+	}
+	return true, true
+}
 
 // dataMounts are the bind mounts in the project that hold the data directory
 // of a declared database service, with paths relative to the project.
@@ -244,13 +319,20 @@ func (c *Compose) dataMounts(f findings) []dataMount {
 	}
 	var out []dataMount
 	for _, svc := range c.opt.Databases {
-		pgdata := f.pgdata[svc]
 		for _, m := range f.binds[svc] {
-			data := m.Target == "/var/lib/postgresql/data" || m.Target == "/var/lib/postgresql" ||
-				pgdata != "" && (m.Target == pgdata || strings.HasPrefix(pgdata, m.Target+"/"))
+			data, mixed := f.dataTarget(svc, m.Target)
 			rel, err := filepath.Rel(root, m.Source)
 			if data && err == nil && filepath.IsLocal(rel) {
-				out = append(out, dataMount{svc, filepath.ToSlash(rel)})
+				// Unlike a named volume, the same bind source may appear
+				// under different paths, including a subdirectory.
+				for service, mounts := range f.binds {
+					for _, other := range mounts {
+						if (service != svc || other.Target != m.Target) && inside(m.Source, other.Source) {
+							mixed = true
+						}
+					}
+				}
+				out = append(out, dataMount{svc, filepath.ToSlash(rel), mixed})
 			}
 		}
 	}
@@ -293,23 +375,47 @@ func (c *Compose) DataMounts(ctx context.Context) ([]string, error) {
 }
 
 // volumes are the storage resources of the named volumes. A volume of a
-// declared database is left to it: its resource captures the data, and
-// restoring the volume would race the database starting.
+// database data directory belongs to its logical dump. Other volumes
+// mounted by the service must be restored before that service starts.
 func (c *Compose) volumes(f findings, res *contracts.DiscoveryResult) []domain.Resource {
 	var out []domain.Resource
 	for _, v := range slices.Sorted(maps.Keys(f.volumes)) {
 		services := f.volumes[v]
-		if db := slices.IndexFunc(services, func(s string) bool { return slices.Contains(c.opt.Databases, s) }); db >= 0 {
-			if len(services) > 1 {
+		dataService := ""
+		extra, mixed := false, false
+		for _, svc := range services {
+			if !slices.Contains(c.opt.Databases, svc) {
+				continue
+			}
+			for _, m := range f.targets[svc] {
+				if m.Source != v {
+					continue
+				}
+				if data, overlap := f.dataTarget(svc, m.Target); data {
+					mixed = mixed || overlap
+					dataService = svc
+				} else {
+					extra = true
+				}
+			}
+		}
+		if dataService != "" {
+			if len(services) > 1 || extra || mixed {
 				res.NotCaptured = append(res.NotCaptured, &domain.Error{Code: CodeNotCaptured, Resource: resourceID, Message: fmt.Sprintf(
 					"volume %q is mounted by the database service %q, so slopack captures only its database; "+
-						"other files the services %s keep in it are not in the snapshot", v, services[db], strings.Join(services, ", "))})
+						"other files the services %s keep in it are not in the snapshot", v, dataService, strings.Join(services, ", "))})
 			}
 			continue
 		}
 		id := domain.ResourceID(string(domain.KindStorage) + ":" + v)
+		if extra {
+			if res.BeforeServices == nil {
+				res.BeforeServices = map[domain.ResourceID][]domain.ResourceID{}
+			}
+			res.BeforeServices[resourceID] = append(res.BeforeServices[resourceID], id)
+		}
 		for _, s := range services {
-			if !slices.Contains(f.postgres, s) {
+			if !slices.Contains(f.postgres, s) || slices.Contains(c.opt.Databases, s) {
 				continue
 			}
 			msg := "volume %q may hold the files of the PostgreSQL service %q; they are copied live, so the copy may be inconsistent; " +
@@ -379,6 +485,21 @@ func (c *Compose) classify(ctx context.Context) (findings, error) {
 	f, err := classify(cfg.Bytes(), root)
 	if err != nil {
 		return f, err
+	}
+	// The first pass preserves env_file paths for the coverage report.
+	// Resolve them only when they could change which mounts hold PGDATA.
+	if slices.ContainsFunc(f.envFiles, func(svc string) bool {
+		return slices.Contains(c.opt.Databases, svc) && f.pgdata[svc] == "" && (len(f.targets[svc]) > 0 || len(f.binds[svc]) > 0)
+	}) {
+		cfg.Reset()
+		if err := c.run(ctx, platform.Command{Stdout: &cfg}, "config", "--format", "json"); err != nil {
+			return f, err
+		}
+		resolved, err := classify(cfg.Bytes(), root)
+		if err != nil {
+			return f, err
+		}
+		f.pgdata = resolved.pgdata
 	}
 	files, err := c.files()
 	if err != nil {
@@ -472,9 +593,7 @@ func (c *Compose) PrepareRuntime(ctx context.Context) error {
 	if err := c.run(ctx, platform.Command{Stdout: &cfg}, "config", "--format", "json"); err != nil {
 		return err
 	}
-	var parsed struct {
-		Name string `json:"name"`
-	}
+	var parsed restoreConfig
 	if err := json.Unmarshal(cfg.Bytes(), &parsed); err != nil || !projectName.MatchString(parsed.Name) {
 		return invalid("cannot read the project name from the compose configuration")
 	}
@@ -496,6 +615,12 @@ func (c *Compose) PrepareRuntime(ctx context.Context) error {
 				"Docker already has %s of Compose project %q; restore into a directory with another name",
 				check.what, parsed.Name)}
 		}
+	}
+	if err := c.checkConflicts(ctx, parsed); err != nil {
+		return err
+	}
+	if c.sandbox == nil {
+		c.healthServices = healthServices(cfg.Bytes())
 	}
 	c.prepared = true
 	return nil
@@ -555,12 +680,22 @@ func (c *Compose) StartServices(ctx context.Context, services ...string) error {
 	if err := checkServices(services...); err != nil {
 		return err
 	}
-	args := []string{"up", "--detach", "--wait", "--no-build", "--pull", "never"}
+	poll := len(c.healthServices) > 0 && (len(services) == 0 || len(services) == 1 && c.healthServices[services[0]])
+	args := []string{"up", "--detach"}
+	if !poll {
+		args = append(args, "--wait")
+	}
+	args = append(args, "--no-build", "--pull", "never")
 	if c.sandbox != nil {
 		args = append(args, "--wait-timeout", strconv.Itoa(sandboxWait))
 	}
-	args = append(args, services...)
-	return c.run(ctx, platform.Command{}, args...)
+	if err := c.run(ctx, platform.Command{}, append(args, services...)...); err != nil || !poll {
+		return err
+	}
+	if len(services) == 0 {
+		services = slices.Sorted(maps.Keys(c.healthServices))
+	}
+	return c.waitHealthy(ctx, services)
 }
 
 func (c *Compose) StopServices(ctx context.Context, services ...string) error {

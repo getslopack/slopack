@@ -145,6 +145,18 @@ type Resource struct {
 	Engine      *domain.Engine      `yaml:"engine,omitempty"`
 }
 
+// TreeName identifies the inner tar by its payload contract, even if an
+// incomplete archive has omitted the artifact altogether.
+func (r Resource) TreeName() string {
+	switch r.AdapterID {
+	case "source.filesystem", "secrets.files":
+		return "files.tar"
+	case "storage.docker-volume":
+		return "volume.tar"
+	}
+	return ""
+}
+
 // Artifact is one file in the archive. It is stored as consecutive tar
 // entries named Path plus ".part-NNNNNN"; see docs/archive-format.md.
 type Artifact struct {

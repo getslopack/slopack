@@ -62,10 +62,15 @@ type findings struct {
 	// volumes are the named volumes whose data slopack can copy, with the
 	// services that mount them.
 	volumes map[string][]string
+	// targets records each named volume mount, including repeated mounts.
+	targets map[string][]mount
 	// binds are the bind mounts inside the project, by service, and pgdata
 	// the PGDATA a service sets.
-	binds  map[string][]mount
-	pgdata map[string]string
+	binds    map[string][]mount
+	pgdata   map[string]string
+	images   map[string]string
+	mounts   map[string][]string // every target, even mounts we cannot capture
+	envFiles []string            // services whose env_file can supply PGDATA
 	// published are the services that publish ports on the host.
 	published []string
 }
@@ -78,6 +83,7 @@ func (f *findings) add(list *[]string, format string, args ...any) {
 
 // external is a top-level volume, network, secret or config.
 type external struct {
+	Name       string            `json:"name"`
 	External   bool              `json:"external"`
 	Driver     string            `json:"driver"`
 	DriverOpts map[string]string `json:"driver_opts"`
@@ -93,7 +99,7 @@ type mount struct {
 // classify checks the output of docker compose config --no-env-resolution
 // --format json for a project in root.
 func classify(cfg []byte, root string) (findings, error) {
-	var f findings
+	f := findings{images: map[string]string{}, mounts: map[string][]string{}}
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(cfg, &top); err != nil {
 		return f, invalid("cannot read the compose configuration: %v", err)
@@ -141,6 +147,7 @@ func classify(cfg []byte, root string) (findings, error) {
 		if err := json.Unmarshal(b, &s); err != nil {
 			return f, invalid("service %q: %v", svc, err)
 		}
+		f.images[svc] = s.Image
 		if postgresImage(s.Image) && postgresServer(s.Command, s.Entrypoint) {
 			f.postgres = append(f.postgres, svc)
 		}
@@ -270,6 +277,9 @@ func checkKey(f *findings, root, svc, key string, raw json.RawMessage, volumes, 
 		if err := json.Unmarshal(raw, &files); err != nil {
 			return err
 		}
+		if len(files) > 0 {
+			f.envFiles = append(f.envFiles, svc)
+		}
 		for _, e := range files {
 			if !inside(root, e.Path) {
 				f.add(&f.notCaptured, "service %q reads env_file %s, outside the project; put it back after restore", svc, e.Path)
@@ -290,6 +300,7 @@ func checkKey(f *findings, root, svc, key string, raw json.RawMessage, volumes, 
 }
 
 func checkMount(f *findings, root, svc string, m mount, volumes map[string]external) {
+	f.mounts[svc] = append(f.mounts[svc], m.Target)
 	switch m.Type {
 	case "bind":
 		switch {
@@ -317,7 +328,9 @@ func checkMount(f *findings, root, svc string, m mount, volumes map[string]exter
 		default:
 			if f.volumes == nil {
 				f.volumes = map[string][]string{}
+				f.targets = map[string][]mount{}
 			}
+			f.targets[svc] = append(f.targets[svc], m)
 			if !slices.Contains(f.volumes[m.Source], svc) {
 				f.volumes[m.Source] = append(f.volumes[m.Source], svc)
 			}

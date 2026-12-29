@@ -55,6 +55,10 @@ func TestFinalize(t *testing.T) {
 		status Status
 	}{
 		{"empty", func(*Report) {}, ExitOK, StatusPassed},
+		{"skipped database", func(r *Report) { r.Warn(coded("postgresql.database_skipped")) }, ExitPartial, StatusPartial},
+		{"changed source", func(r *Report) { r.Warn(coded("source.changed_while_read")) }, ExitPartial, StatusPartial},
+		{"changed volume", func(r *Report) { r.Warn(coded("volume.changed_while_read")) }, ExitPartial, StatusPartial},
+		{"missing password", func(r *Report) { r.Warn(coded("postgresql.password_not_captured")) }, ExitPartial, StatusPartial},
 		{"warning only", func(r *Report) { r.Warn(coded("plan.missing_feature")) }, ExitOK, StatusPassed},
 		{"input wins over everything", func(r *Report) {
 			r.Add(coded("journal.corrupt"))

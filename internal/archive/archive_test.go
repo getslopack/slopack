@@ -158,7 +158,18 @@ func TestRoundTrip(t *testing.T) {
 	defer func() { _ = x.Remove() }()
 
 	private(t, x.Dir)
+	checked, err := readArchive(bytes.NewReader(data), []age.Identity{id}, t.TempDir(), DefaultLimits(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(checked.ManifestData, x.ManifestData) {
+		t.Fatal("check and extraction returned different manifests")
+	}
 	for p, want := range files {
+		info, err := os.Stat(filepath.Join(checked.Dir, filepath.FromSlash(p)))
+		if err != nil || info.Size() != 0 {
+			t.Fatalf("check should stage only an empty placeholder for %s: %v, %v", p, info, err)
+		}
 		full := filepath.Join(x.Dir, filepath.FromSlash(p))
 		got, err := os.ReadFile(full)
 		if err != nil {
@@ -515,6 +526,8 @@ func TestMaliciousArchives(t *testing.T) {
 			data := craft(t, id, window, tt.build)
 			_, staging, err := extract(t, data, []age.Identity{id}, lim)
 			code(t, err, tt.want)
+			_, err = Check(bytes.NewReader(data), []age.Identity{id}, staging, lim)
+			code(t, err, tt.want)
 			if entries, _ := os.ReadDir(staging); len(entries) != 0 {
 				t.Error("staging was not removed")
 			}
@@ -546,6 +559,14 @@ func TestSignedArchive(t *testing.T) {
 	if !bytes.Equal(x.ManifestData, signed) || string(x.Signature) != "signature" {
 		t.Errorf("manifest %q, signature %q", x.ManifestData, x.Signature)
 	}
+	staging := t.TempDir()
+	checked, err := Check(bytes.NewReader(data), []age.Identity{id}, staging, DefaultLimits())
+	if err != nil || checked.Dir != "" || !bytes.Equal(checked.ManifestData, signed) || !bytes.Equal(checked.Signature, x.Signature) {
+		t.Fatalf("check signed archive: %+v, %v", checked, err)
+	}
+	if entries, err := os.ReadDir(staging); err != nil || len(entries) != 0 {
+		t.Fatalf("check left staging files: %v, %v", entries, err)
+	}
 
 	w, err = Create(filepath.Join(t.TempDir(), "failed.slopack"), []age.Recipient{id.Recipient()})
 	if err != nil {
@@ -575,5 +596,85 @@ func private(t *testing.T, path string) {
 	t.Helper()
 	if ok, err := platform.IsPrivate(path); !ok || err != nil {
 		t.Errorf("%s is not private: %v", path, err)
+	}
+}
+
+// Both outer artifact hashes match the manifest even in the negative
+// cases. The inner tree must independently agree with its inventory.
+func TestInventoriesCheckedWithoutStaging(t *testing.T) {
+	id := newIdentity(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "asset"), []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var tree bytes.Buffer
+	if _, err := platform.WriteTree(t.Context(), dir, []string{"asset"}, nil, &tree); err != nil {
+		t.Fatal(err)
+	}
+	good := []byte(fmt.Sprintf("{\"path\":\"asset\",\"type\":\"file\",\"size\":4,\"sha256\":\"%x\"}\n", sha256.Sum256([]byte("data"))))
+	for _, tc := range []struct {
+		name  string
+		index []byte
+		ok    bool
+	}{
+		{"valid", good, true},
+		{"absent", nil, false},
+		{"missing tree", good, false},
+		{"truncated tree", good, false},
+		{"empty", []byte{}, false},
+		{"wrong path", bytes.Replace(good, []byte("asset"), []byte("other"), 1), false},
+		{"wrong hash", bytes.Replace(good, []byte(fmt.Sprintf("%x", sha256.Sum256([]byte("data")))), []byte(strings.Repeat("0", 64)), 1), false},
+		{"duplicate", bytes.Repeat(good, 2), false},
+		{"malformed", []byte("not json"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := craft(t, id, WindowSize, func(tw *tar.Writer, _ io.Writer) {
+				m := baseManifest()
+				r := manifest.Resource{ID: "source:worktree", Kind: domain.KindSource, AdapterID: "source.filesystem", AdapterVersion: "0.1.0", PayloadVersion: 2, Required: true}
+				put := func(name string, b []byte) {
+					p := "resources/source-worktree/" + name
+					add(t, tw, &tar.Header{Name: p + ".part-000000"}, b)
+					r.Artifacts = append(r.Artifacts, artifact(p, b))
+				}
+				switch tc.name {
+				case "missing tree":
+				case "truncated tree":
+					put("files.tar", tree.Bytes()[:tree.Len()-512])
+				default:
+					put("files.tar", tree.Bytes())
+				}
+				if tc.index != nil {
+					put(platform.InventoryName, tc.index)
+				}
+				m.Resources = []manifest.Resource{r}
+				b, err := m.Encode()
+				if err != nil {
+					t.Fatal(err)
+				}
+				add(t, tw, &tar.Header{Name: manifest.FileName}, b)
+				if err := tw.Close(); err != nil {
+					t.Fatal(err)
+				}
+			})
+			for _, read := range []func(io.Reader, []age.Identity, string, Limits) (*Extracted, error){Check, Extract} {
+				parent := t.TempDir()
+				x, err := read(bytes.NewReader(data), []age.Identity{id}, parent, DefaultLimits())
+				if tc.ok {
+					if err != nil {
+						t.Fatal(err)
+					}
+					if x.Dir != "" {
+						if err := x.Remove(); err != nil {
+							t.Fatal(err)
+						}
+					}
+				} else {
+					code(t, err, CodeInvalid)
+				}
+				if entries, err := os.ReadDir(parent); err != nil || len(entries) > 0 {
+					t.Fatal("staging leaked", err, entries)
+				}
+			}
+		})
 	}
 }

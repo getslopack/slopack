@@ -106,9 +106,6 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 		Project: manifest.Project{Name: in.ProjectName, Platform: manifest.Platform{
 			OS: hostOS, Architecture: runtime.GOARCH}},
 	}
-	for _, a := range rep.ManualActions {
-		m.ManualActions = append(m.ManualActions, manifest.ManualAction{Resource: a.Resource, Code: a.Code, Message: a.Message})
-	}
 	for _, ch := range in.Checks {
 		if ch.Type == domain.CheckSQL && !slices.ContainsFunc(plan.Steps, func(s planner.Step) bool { return s.Resource == ch.Resource }) {
 			rep.Warn(&domain.Error{Code: CodeCheckDropped, Resource: ch.Resource, Message: fmt.Sprintf(
@@ -120,12 +117,23 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 	c := captured{limits: slices.Clone(in.Platforms), context: p.context}
 	var qs quiescence
 	for _, s := range plan.Steps {
+		stepStart := time.Now()
 		var err error
 		var data json.RawMessage
 		if s.Phase == domain.PhasePack {
 			m.Consistency = qs.consistency(in.Quiesce)
 			for _, w := range c.warnings {
 				rep.Warn(w)
+			}
+			for _, a := range rep.ManualActions {
+				m.ManualActions = append(m.ManualActions, manifest.ManualAction{Resource: a.Resource, Code: a.Code, Message: a.Message})
+			}
+			for _, issue := range rep.Warnings {
+				if reporting.PartialWarning(issue) && !slices.ContainsFunc(m.ManualActions, func(a manifest.ManualAction) bool {
+					return a.Code == issue.Code && a.Resource == issue.Resource && (a.Message == issue.Message || a.Code == CodeResumeFailed)
+				}) {
+					m.ManualActions = append(m.ManualActions, manifest.ManualAction{Resource: issue.Resource, Code: issue.Code, Message: issue.Message})
+				}
 			}
 			m.Project.RestorePlatforms, err = restorePlatforms(c.limits)
 			if rp := m.Project.RestorePlatforms; err == nil && in.RequirePortable && rp != nil {
@@ -144,6 +152,7 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 				err = snapshotStep(ctx, in.Adapters, g, w, m, s, &c)
 			}
 		}
+		elapsed := time.Since(stepStart)
 		if rerr := record(j, s, err, data); err == nil {
 			err = rerr
 		}
@@ -157,7 +166,7 @@ func Snapshot(ctx context.Context, in SnapshotInput) *reporting.Report {
 			return rep
 		}
 		if s.Phase == domain.PhaseCapture {
-			rep.Resources = append(rep.Resources, reporting.ResourceResult{ID: s.Resource, Status: reporting.ItemPassed})
+			rep.Resources = append(rep.Resources, reporting.ResourceResult{ID: s.Resource, Status: reporting.ItemPassed, CaptureMS: elapsed.Milliseconds()})
 		}
 	}
 	rep.SnapshotID = m.SnapshotID
@@ -233,6 +242,9 @@ func prepare(ctx context.Context, in SnapshotInput, rep *reporting.Report) (prep
 		return prepared{}, false
 	}
 	addPlan(rep, plan)
+	for _, e := range plan.Skipped {
+		rep.ManualActions = append(rep.ManualActions, reporting.ManualAction{Resource: e.Resource, Code: e.Code, Message: e.Message})
+	}
 	if in.Quiesce && !slices.ContainsFunc(plan.Steps, func(s planner.Step) bool { return s.Phase == domain.PhaseQuiesce }) {
 		rep.Add(&domain.Error{Code: CodeQuiesceUnavailable, Message: "no runtime of the project can stop its services, so the snapshot cannot be quiesced; take a live one"})
 		return prepared{}, false
@@ -346,6 +358,7 @@ func pack(w *archive.Writer, m *manifest.Manifest, contextKept []string) error {
 func discover(ctx context.Context, reg *registry.Registry, dir string, declared []domain.Resource) ([]domain.Resource, contracts.DiscoveryResult, error) {
 	out := slices.Clone(declared)
 	var found contracts.DiscoveryResult
+	beforeServices := map[domain.ResourceID][]domain.ResourceID{}
 	for _, a := range reg.Adapters() {
 		d, ok := a.(contracts.Discoverer)
 		if !ok {
@@ -358,6 +371,9 @@ func discover(ctx context.Context, reg *registry.Registry, dir string, declared 
 		out = append(out, res.Resources...)
 		found.Warnings = append(found.Warnings, res.Warnings...)
 		found.NotCaptured = append(found.NotCaptured, res.NotCaptured...)
+		for rt, ids := range res.BeforeServices {
+			beforeServices[rt] = append(beforeServices[rt], ids...)
+		}
 	}
 	var runtimes []domain.ResourceID
 	for _, r := range out {
@@ -377,6 +393,20 @@ func discover(ctx context.Context, reg *registry.Registry, dir string, declared 
 			// A runtime that depends on the database is not where it runs.
 			if _, err := domain.NewGraph(out); err != nil {
 				out[i].DependsOn = nil
+			}
+		}
+	}
+	// Persist the ordering in the graph so restore and sandbox verification
+	// both populate these volumes before Compose can create them empty.
+	for i, r := range out {
+		if r.Kind != domain.KindDatabase {
+			continue
+		}
+		for _, dep := range r.DependsOn {
+			for _, id := range beforeServices[dep] {
+				if !slices.Contains(out[i].DependsOn, id) {
+					out[i].DependsOn = append(out[i].DependsOn, id)
+				}
 			}
 		}
 	}

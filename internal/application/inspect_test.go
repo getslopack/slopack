@@ -54,7 +54,7 @@ func TestInspect(t *testing.T) {
 			t.Errorf("resources %+v, want %+v", rep.Resources, w)
 		}
 	}
-	if len(rep.ManualActions) != 1 || rep.ManualActions[0].Code != compose.CodeUndeclaredDatabase ||
+	if len(rep.ManualActions) != 2 || rep.ManualActions[1].Resource != "external:mail" || rep.ManualActions[0].Code != compose.CodeUndeclaredDatabase ||
 		!strings.Contains(rep.ManualActions[0].ConfigFragment, "service: db") {
 		t.Errorf("manual actions %+v", rep.ManualActions)
 	}

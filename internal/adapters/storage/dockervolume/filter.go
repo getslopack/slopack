@@ -9,6 +9,7 @@ import (
 	"path"
 
 	"github.com/getslopack/slopack/internal/domain"
+	"github.com/getslopack/slopack/internal/platform"
 )
 
 const (
@@ -37,11 +38,17 @@ func (s *skipped) add(name string) {
 	s.n++
 }
 
+type volumeIndex struct {
+	entries platform.Inventory
+	order   []string
+}
+
 // filter copies the helper's stream to w as a plain tar, holding only what
 // the helper can restore: directories, regular files, and links. It trusts
 // nothing in the stream, which a process in the volume could shape. What it
 // drops or changes becomes a warning.
-func filter(r io.Reader, w io.Writer, id domain.ResourceID, volume string) ([]error, error) {
+func (index *volumeIndex) filter(r io.Reader, w io.Writer, id domain.ResourceID, volume string) ([]error, error) {
+	index.entries = platform.Inventory{}
 	broken := func(format string, args ...any) error {
 		return &domain.Error{Code: CodeInvalidStream, Resource: id, Message: fmt.Sprintf(
 			"the helper's copy of volume %q is not valid: "+format, append([]any{volume}, args...)...)}
@@ -53,7 +60,7 @@ func filter(r io.Reader, w io.Writer, id domain.ResourceID, volume string) ([]er
 		}
 		return err
 	}
-	tr := tar.NewReader(r)
+	tr := platform.NewTreeReader(r)
 	tw := tar.NewWriter(w)
 	seen := map[string]byte{}
 	var last string
@@ -115,11 +122,10 @@ func filter(r io.Reader, w io.Writer, id domain.ResourceID, volume string) ([]er
 		if err := tw.WriteHeader(out); err != nil {
 			return nil, err
 		}
-		if out.Size > 0 {
-			if _, err := io.Copy(tw, tr); err != nil {
-				return nil, read(err)
-			}
+		if err := index.entries.Record(out, tw, tr); err != nil {
+			return nil, read(err)
 		}
+		index.order = append(index.order, name)
 	}
 	if len(seen) == 0 {
 		return nil, broken("it is empty")

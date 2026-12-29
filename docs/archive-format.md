@@ -193,7 +193,7 @@ A reader must not trust any content until the whole stream has been read:
 
 1. Decrypt, decompress, and unpack each entry into a private staging directory (directory mode 0700, files 0600), joining parts and applying the limits below.
 2. After the last entry, require a clean end of every layer: at most 10 KiB of zero padding after the tar end marker, nothing after the zstd stream, and a clean end of the age stream. The last is when truncation and tampering are detected.
-3. Parse `manifest.yaml` and require that the set of artifacts exactly matches the manifest: same paths, sizes, and SHA-256 hashes, nothing missing, nothing extra. A `manifest.sig` in a format 1 archive is invalid.
+3. Parse `manifest.yaml` and require that the set of artifacts exactly matches the manifest: same paths, sizes, and SHA-256 hashes, nothing missing, nothing extra. For trees with payload version 2, also check the [file inventory](#file-inventories). A `manifest.sig` in a format 1 archive is invalid.
 4. If the archive is signed, check the signature against the manifest's bytes, and check its key against the signers the user trusts (see [threat-model.md](threat-model.md#someone-who-claims-to-have-made-an-archive)). A signature that does not match, or a missing or untrusted one when a signature is required, stops the reader here.
 
 Only after step 4 may slopack publish files, start containers, or change user resources. Until then, staged data is deleted on failure. This is verify level L1 (integrity).
@@ -219,9 +219,25 @@ Defaults. Raising a limit requires an explicit option; no limit can be disabled.
 
 The expansion ratio stops archive bombs early. In the spike, 8 GiB of zeros packed into 0.9 MiB, about 9,000:1. Real data with long runs of zeros, such as preallocated database files in a volume, can legitimately exceed 1,000:1, so the limit can be raised explicitly. The total size limit and the free space reserve bound the damage either way.
 
+## File inventories
+
+At `payload_version: 2`, each `source.filesystem`, `secrets.files` and `storage.docker-volume` resource has two artifacts. The manifest lists its tar and `inventory-v1.jsonl` under the same resource namespace. Both are encrypted. The outer `format_version` stays at 2.
+
+The inventory contains one compact UTF-8 JSON object per tar entry, in tar order, each terminated by LF. The canonical representation uses Go's `encoding/json.Marshal` on these fields in order.
+
+- `path` is the relative path with forward slashes and no final slash. The volume root is `.`.
+- `type` is `file`, `directory`, `symlink` or `hardlink`.
+- `size` is the payload size in bytes, zero for directories and links.
+- `sha256` is the lowercase hexadecimal SHA-256 digest of a regular file, including an empty file. Other entries omit it.
+- `link` gives the link target for links. Other entries omit it.
+
+The inventory is limited to 1,000,000 entries, 128 MiB total and 256 KiB per line including LF. Capture hashes file bytes as they enter the tar and checks the paths against the capture list. During integrity verification and restore planning the reader reconstructs the inventory from the tar stream and compares its digest with that of the archived inventory. Mismatches fail with `archive.invalid`.
+
+An applied restore or sandbox verification reads back the project before runtime preparation and each volume through the read-only helper before application startup. The comparison covers paths, types, sizes, file contents and link targets. It excludes Git metadata and Slopack's state directory. Permissions, owners and timestamps are outside this comparison. The `file_checks` array reports `resource`, `expected`, `matched`, `missing`, `changed` and `extra` counts, including directories and links. Any difference stops startup with `restore.files_mismatch`. A version 1 tree remains readable with `verify.no_file_inventory` and only the artifact-level check.
+
 ## File trees
 
-`source.filesystem` and `secrets.files` store files as one artifact, `files.tar`: an uncompressed PAX tar inside the archive's own tar. It holds regular files and directories only, with relative paths, permission bits, and file modification times. Ownership, setuid, setgid and sticky bits are not kept. Symbolic links, pipes, sockets and devices stop the capture.
+`source.filesystem` and `secrets.files` store files in `files.tar`, an uncompressed PAX tar inside the archive's own tar. It holds regular files and directories only, with relative paths, permission bits, and file modification times. Ownership, setuid, setgid and sticky bits are not kept. Symbolic links, pipes, sockets, devices and project names containing literal backslashes stop the capture. Ordinary file extraction also excludes case variants of names in the secret tree, including for legacy archives.
 
 Windows keeps no permission bits, so a tree captured there records derived ones: 0644 for files and 0755 for directories, without group and other bits when the access list allows only the current user and the system, and without write bits when the file is read-only. Secret files (`secrets.files`) are always recorded as 0600. A file the Git index records as executable (mode 100755) gets an executable bit for each read bit, 0755 or 0700; other executable bits are lost, and both the snapshot and a restore on Linux or macOS warn with `snapshot.modes_derived`; RESTORE.md says the same. Restoring on Windows gives such private entries that access list and drops the other bits.
 
@@ -229,11 +245,13 @@ Restoring a tree never replaces a file and writes nothing outside the target, ev
 
 `source.filesystem` captures the whole project directory except:
 
-- always: `.git`, which belongs to `source.git`; slopack archives, including one being written into the project; the `.slopack/` state directory; and the files `secrets.files` captures;
+- always: `.git`, which belongs to `source.git`; slopack archives, including one being written into the project; the `.slopack/` state directory; and paths captured by the secret, SQLite and PostgreSQL adapters, including SQLite sidecar files and PostgreSQL data directories in project bind mounts;
 - `source.exclude` patterns;
 - by default, dependencies and caches a project installs or builds again: `.gradle`, `.mypy_cache`, `.next`, `.nuxt`, `.parcel-cache`, `.pytest_cache`, `.ruff_cache`, `.terraform`, `.tox`, `.turbo`, `.venv`, `__pycache__`, `node_modules`.
 
 A pattern without a slash matches a name at any depth; one with a slash matches the path from the project root, in the syntax of Go's `path.Match`. `source.include` patterns bring back what the default list drops, unless `source.exclude` drops it too: `include: [node_modules]` with `exclude: [node_modules/.cache]` keeps the dependencies without their cache. An excluded directory is left out whole, so `include` cannot bring back a file inside a directory that is still excluded.
+
+Git status and `.gitignore` do not filter the worktree. A symlink pointing to the project root resolves before discovery. `source.required` names exact paths that must be present after filtering. A missing path blocks capture with `source.required_missing`.
 
 What the default list drops is reported as the warning `source.excluded_by_default`. The compose files the snapshot runs with (see [compatibility.md](compatibility.md#which-compose-files)) must stay in the source: excluding one, or a directory above it, is the blocker `source.required_excluded`.
 
@@ -295,9 +313,11 @@ Payload version 1 captured one database, as `database.dump`, and recorded `datab
 
 ## Docker volumes
 
-`storage.docker-volume` stores a named volume as one artifact, `volume.tar`: an uncompressed PAX tar inside the archive's own tar. The adapter metadata records the volume's key in the compose file, such as `uploads`; the Docker name is derived again at restore, from the restored project.
+`storage.docker-volume` stores a named volume in `volume.tar`, an uncompressed PAX tar inside the archive's own tar. The adapter metadata records the volume's key in the compose file, such as `uploads`; the Docker name is derived again at restore, from the restored project.
 
 The tar starts with the directory `.`, the volume's root, and lists every directory before its entries. It holds directories, regular files, symbolic links, and hard links to a regular file earlier in the tar, each with a clean relative path, its numeric owner and group, its permission and sticky bits, and its modification time. A symbolic link keeps its target as written, even one outside the volume. User and group names, extended attributes, ACLs, and setuid and setgid bits are not kept; a restored symbolic link gets the time of the restore.
+
+The helper compares its traversal against an independent list of paths. A missing or unexpected path stops the copy. The receiving adapter requires two complete zero blocks at the end of the stream and rejects trailing data before accepting the repacked volume.
 
 The helper writes two entry types of its own, which never reach the archive: `s` for a socket, and `C` after a file that changed while it was read. slopack reads the helper's tar as untrusted, since a process in the volume shapes its names, and rewrites it before anything is stored. It drops pipes, sockets and devices with the warning `volume.special_files`, clears setuid and setgid bits with `volume.setid_removed`, and turns `C` marks into the warning `volume.changed_while_read`. Anything else, such as a path outside the volume, a name twice, an entry before its directory, or a hard link to nothing, stops the capture with `volume.invalid_stream`.
 

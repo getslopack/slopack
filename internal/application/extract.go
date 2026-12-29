@@ -1,8 +1,11 @@
 package application
 
 import (
+	"archive/tar"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -52,7 +55,7 @@ func Extract(ctx context.Context, in ExtractInput) *reporting.Report {
 		rep.Add(err)
 		return rep
 	}
-	x, err := extract(in.Archive, in.Identities, in.StagingParent, in.Limits)
+	x, err := readArchive(in.Archive, in.Identities, in.StagingParent, in.Limits, false)
 	if err != nil {
 		rep.Add(err)
 		rep.Checks = append(rep.Checks, reporting.CheckResult{ID: "integrity", Status: reporting.ItemFailed})
@@ -68,6 +71,13 @@ func Extract(ctx context.Context, in ExtractInput) *reporting.Report {
 	rep.Checks = append(rep.Checks, reporting.CheckResult{ID: "integrity", Status: reporting.ItemPassed})
 
 	reg, err := in.Adapters(m, in.Target)
+	if err != nil {
+		rep.Add(err)
+		return rep
+	}
+	// Older archives can contain a worktree alias of a secret on a
+	// case-insensitive filesystem. Filter those names before any write.
+	secrets, err := secretNames(ctx, x.Dir, m)
 	if err != nil {
 		rep.Add(err)
 		return rep
@@ -90,7 +100,7 @@ func Extract(ctx context.Context, in ExtractInput) *reporting.Report {
 			rep.Add(err)
 			return rep
 		}
-		files, err := fe.ExtractFiles(ctx, stagedArtifacts(x.Dir, mr), in.Target, paths)
+		files, err := fe.ExtractFiles(ctx, stagedArtifacts(x.Dir, mr), in.Target, paths, secrets)
 		rep.Files = append(rep.Files, files...)
 		if err != nil {
 			rep.Add(err)
@@ -104,4 +114,41 @@ func Extract(ctx context.Context, in ExtractInput) *reporting.Report {
 			"the archive holds no files of the project under %s", strings.Join(paths, ", "))})
 	}
 	return rep
+}
+
+// Use the secret tree itself: payload v1 has no sidecar.
+func secretNames(ctx context.Context, dir string, m *manifest.Manifest) (map[string]bool, error) {
+	out := map[string]bool{}
+	for _, r := range m.Resources {
+		if r.Kind != domain.KindSecrets || r.TreeName() == "" {
+			continue
+		}
+		if r.PayloadVersion > 2 {
+			return nil, &domain.Error{Code: CodeUnsupportedPayload, Resource: r.ID, Message: "cannot identify secrets in this payload version"}
+		}
+		f, err := stagedArtifacts(dir, r).Open(r.TreeName())
+		if err != nil {
+			return nil, err
+		}
+		tr := tar.NewReader(f)
+		for {
+			if err := ctx.Err(); err != nil {
+				_ = f.Close()
+				return nil, err
+			}
+			h, err := tr.Next()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				_ = f.Close()
+				return nil, err
+			}
+			out[strings.ToLower(h.Name)] = true
+		}
+		if err := f.Close(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }

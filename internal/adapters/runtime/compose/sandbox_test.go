@@ -82,6 +82,13 @@ func (e *sandboxEngine) Run(_ context.Context, c platform.Command) error {
 		}
 	}
 	switch {
+	case strings.Contains(cmd, " config ") && strings.Contains(cmd, sandboxFile):
+		b, err := os.ReadFile(c.Args[slices.Index(c.Args, "-f")+1])
+		if err != nil {
+			return err
+		}
+		out(string(b))
+	case cmd == "network ls --format {{.Name}}":
 	case strings.Contains(cmd, " config "):
 		out(e.config)
 	case strings.HasSuffix(cmd, " ps --all --quiet"):

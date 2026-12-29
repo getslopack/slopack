@@ -32,6 +32,7 @@ type recorder struct {
 	cmds     []platform.Command
 	name     string
 	config   string
+	resolved string
 	existing map[string]string
 }
 
@@ -43,7 +44,9 @@ func (r *recorder) Run(ctx context.Context, c platform.Command) error {
 	if c.Stdout == nil {
 		return nil
 	}
-	if slices.Contains(c.Args, "config") && r.config != "" {
+	if slices.Contains(c.Args, "config") && r.resolved != "" && !slices.Contains(c.Args, "--no-env-resolution") {
+		_, _ = io.WriteString(c.Stdout, r.resolved)
+	} else if slices.Contains(c.Args, "config") && r.config != "" {
 		_, _ = io.WriteString(c.Stdout, r.config)
 	} else if slices.Contains(c.Args, "config") {
 		name := r.name
@@ -258,7 +261,7 @@ func TestCodesAreDocumented(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []domain.Code{CodeAmbiguousFiles, CodeDataBindMount, CodeDatabaseVolume, CodeImageConflict, CodeImageDiffers, CodeImageMissing, CodeImagePlatform, CodeImageUnpinned, CodeInvalidArgument, CodeNotCaptured, CodeProjectExists, CodeUndeclaredDatabase, CodeUnsafe, CodeUnsupportedKey} {
+	for _, c := range []domain.Code{CodeAmbiguousFiles, CodeDataBindMount, CodeDatabaseVolume, CodeImageConflict, CodeImageDiffers, CodeImageMissing, CodeImagePlatform, CodeImageUnpinned, CodeInvalidArgument, CodeNotCaptured, CodeProjectExists, CodeResourceConflict, CodeUndeclaredDatabase, CodeUnsafe, CodeUnsupportedKey} {
 		if !regexp.MustCompile("(?m)^\\| `" + regexp.QuoteMeta(string(c)) + "` \\|").Match(b) {
 			t.Errorf("%s is not in docs/error-codes.md", c)
 		}
@@ -275,12 +278,15 @@ func TestDocker(t *testing.T) {
 	const file = `services:
   db:
     image: postgres:17-alpine
+    volumes: ["data:/var/lib/postgresql/data"]
     environment:
       POSTGRES_PASSWORD: example
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "postgres"]
       interval: 1s
       retries: 30
+volumes:
+  data:
 `
 	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte(file), 0o600); err != nil {
 		t.Fatal(err)
@@ -300,6 +306,22 @@ func TestDocker(t *testing.T) {
 
 	if err := c.StartServices(ctx, "db"); err != nil {
 		t.Fatal(err)
+	}
+	// A different project name does not isolate explicit Docker names.
+	for _, config := range []string{
+		"    container_name: " + name + "-db-1",
+		"    volumes: [data:/data]\nvolumes:\n  data:\n    name: " + name + "_data",
+		"networks:\n  default:\n    name: " + name + "_default",
+	} {
+		target := t.TempDir()
+		if err := os.WriteFile(filepath.Join(target, "compose.yaml"), []byte("services:\n  app:\n    image: postgres:17-alpine\n"+config+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		other, err := New(Options{ProjectDir: target, ProjectName: name + "-copy", Runner: runner})
+		if err != nil {
+			t.Fatal(err)
+		}
+		code(t, other.PrepareRuntime(ctx), CodeResourceConflict)
 	}
 	var out bytes.Buffer
 	err = c.Exec(ctx, contracts.ServiceCommand{
