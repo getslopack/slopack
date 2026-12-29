@@ -10,20 +10,18 @@ It is a small, local-first command-line tool and a hobby project. No accounts, n
 
 ## What it can do today
 
-For a Docker Compose project:
+For a Docker Compose project, slopack can capture the following data.
 
-- your files, with the Git history, staged changes and all;
-- secret files, such as `.env`;
-- PostgreSQL: every database of each server, with its roles, as proper dumps;
-- MySQL and MariaDB logical dumps, including application databases and supported account grants. See the [WordPress examples](docs/config.md#mysql-and-mariadb)
-- named Docker volumes;
-- `inspect` to see what a snapshot would take before taking it, `verify` to check an archive, and `restore` into a fresh directory;
-- what the project is for, if it says so in `PROJECT.md`, `AGENTS.md`, `CLAUDE.md`, specs, or decision records: the snapshot names them, and `extract` reads them, or any other file of the project, out of an archive without restoring it;
-- `--consistency quiesced`, which stops Compose writers during capture. Pause external writers separately to keep the database and files in sync.
+- Project files, including untracked and Git-ignored assets that pass the [capture rules](docs/archive-format.md#file-trees), plus Git history and staged changes.
+- Secret files such as `.env` and data in local named Docker volumes.
+- Logical dumps of PostgreSQL databases with their roles, and MySQL and MariaDB application databases with supported grants. See the [WordPress examples](docs/config.md#mysql-and-mariadb).
+- Project context from `PROJECT.md`, `AGENTS.md`, `CLAUDE.md`, specs and decision records. Use `extract` to read these or other project files without restoring the whole archive.
+
+Run `inspect` to review coverage before capture. Use `--consistency quiesced` to stop Compose writers temporarily. Pause external writers separately to keep the database and files in sync.
 
 Without Docker, for a Node.js, Python, Go, or Ruby app or a static site: your files and secrets as above, the toolchain versions and the exact install, build, and start commands, SQLite databases copied consistently while the app runs, and with `--offline` the dependencies too. A restore installs the same toolchains with [mise](https://mise.jdx.dev) and, with `--start`, starts the app. These commands run on your machine, not in a sandbox; see [docs/compatibility.md](docs/compatibility.md#stacks-without-docker).
 
-`verify` checks that the archive is whole and decrypts; `verify --level boot` also starts it in a throwaway sandbox to prove it comes up, and `--level application` runs your own checks against it there.
+New snapshots store an encrypted inventory with paths, sizes and SHA-256 hashes for regular files. `verify` checks the archived files against it. `restore` reads back the restored files and volumes before startup. Use `verify --level boot` to test startup in a temporary sandbox or `verify --level application` to run [your own checks](docs/config.md#mysql-and-mariadb) there.
 
 If `inspect` identifies an unsupported database or an external connection, the snapshot stays `partial` even when the raw volume passes file verification. Keep a separate database backup. See [database detection](docs/compatibility.md#database-detection) and [rebuildable Redis caches](docs/config.md#unsupported-databases-and-redis-caches).
 
@@ -35,10 +33,10 @@ On macOS or Linux:
 curl -fsSL https://get.slopack.dev/install.sh | sh
 ```
 
-It downloads the latest release for your system from [GitHub Releases](https://github.com/getslopack/slopack/releases), checks its checksum, and puts `slopack` in `~/.local/bin`. A specific version, or another directory:
+It downloads the latest release for your system from [GitHub Releases](https://github.com/getslopack/slopack/releases), checks its checksum, and puts `slopack` in `~/.local/bin`. To choose a version or installation directory, use one of these commands.
 
 ```bash
-curl -fsSL https://get.slopack.dev/install.sh | sh -s -- v0.1.0-alpha.4
+curl -fsSL https://get.slopack.dev/install.sh | sh -s -- v0.1.0-alpha.5
 curl -fsSL https://get.slopack.dev/install.sh | SLOPACK_INSTALL_DIR=/usr/local/bin sh
 ```
 
@@ -54,14 +52,14 @@ cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity-regexp '^https://github.com/getslopack/slopack/\.github/workflows/release\.yml@refs/tags/v'
 sha256sum --ignore-missing -c checksums.txt
-gh attestation verify slopack_0.1.0-alpha.4_linux_amd64.tar.gz --repo getslopack/slopack
+gh attestation verify slopack_0.1.0-alpha.5_linux_amd64.tar.gz --repo getslopack/slopack
 ```
 
 </details>
 
-You will also need Docker with Compose v2 for a Compose project, or mise to restore one without Docker (and Docker to verify it, unless `--on-host`). slopack makes its own key, so you need no key tools. The first time slopack copies a volume, Docker pulls its small helper image; see [docs/compatibility.md](docs/compatibility.md#docker-volumes).
+You will also need [Docker with Compose](docs/compatibility.md#tested-environments) for a Compose project, or mise to restore one without Docker (and Docker to verify it, unless `--on-host`). slopack makes its own key, so you need no key tools. The first time slopack copies a volume, Docker pulls its small helper image; see [docs/compatibility.md](docs/compatibility.md#docker-volumes).
 
-## Before a risky migration (experimental, build from this branch)
+## Before a risky migration (experimental)
 
 Git can put the code back, but not a dropped column or a deleted upload.
 In a running Compose project, save a local checkpoint before an agent changes data:
@@ -77,12 +75,13 @@ Use the ID printed by `checkpoint`. `quiesced` temporarily stops Compose
 writers; it cannot stop outside writers. Omit it for a live snapshot without
 a cross-resource consistency guarantee. Check the resources and warnings
 before proceeding. A checkpoint checks archive integrity, including the
-per-file inventory. Use `verify --level boot` to test application startup.
+per-file inventory. To test startup, run `slopack verify ARCHIVE --level boot`
+with the archive path printed by `checkpoint`.
 Restore still requires approval. It never rolls back in place.
 
 These commands accept `--json` and `--project-dir DIR` (default: current
-directory). `checkpoints` lists IDs, labels, timestamps, sizes, consistency
-modes and capture statuses; `show` reads the saved report, not a fresh check.
+directory). `history` lists IDs, labels, timestamps, sizes, consistency
+modes and capture statuses. `show` reads the saved report.
 Labels appear in output, so don't put secrets in them.
 
 Each checkpoint is a full encrypted `.slopack` archive and encrypted report
@@ -103,26 +102,28 @@ the host platform and the restore plan without starting the app. A partial
 capture, a legacy tree without an inventory, or an unsupported resource cannot
 replace the last usable checkpoint. Only older, unpinned checkpoints are eligible.
 
-**Upgrade before pruning shared history.** Older versions can treat an archive
-they cannot restore as grounds to delete your last readable checkpoint.
-Use the current CLI on every machine that prunes this history.
+**Upgrading from alpha.4 or earlier?** Update slopack on each restore machine
+before creating new snapshots. Older clients cannot restore the new file trees.
+Older archives still open with artifact-level checks and a
+`verify.no_file_inventory` warning. Make a fresh snapshot for per-file checks.
+Update every client that [prunes shared history](docs/compatibility.md#upgrading-to-010-alpha5) too.
 
 ### What gets checked
 
 Slopack includes untracked and Git-ignored files unless a separate capture
-rule excludes them. Use `config_version: 2` in [the project config](docs/config.md)
-and add the following section to block a snapshot if either path is missing
-from the worktree.
+rule excludes them. To block a snapshot if a critical file is missing or
+excluded, list it in [`.slopack.yaml`](docs/config.md#fields).
 
 ```yaml
+config_version: 2
+project: demo
 source:
-  required: [uploads, assets/logo.svg]
+  required: [src/main/java/Main.java, assets/logo.svg]
 ```
 
-A directory can be empty, so name individual files when
-they matter. If Git is unavailable for an existing repository, or if the
-project contains a nested repository, the checkpoint is `partial`. Back up
-the missing history and index separately.
+Requiring a directory alone allows it to be empty. If Git is unavailable
+for an existing repository, or if the project contains a nested repository,
+the checkpoint is `partial`. Back up the missing history and index separately.
 
 `verify` checks each file against the encrypted inventory. An actual restore
 also reads back the project files, secret files and Docker volumes before
@@ -167,7 +168,7 @@ Or pass `--passphrase` to `snapshot`, `verify`, `restore`, and `extract`, and sl
 slopack verify ../app-20261216-120000.slopack
 ```
 
-Add `--offline` to put the project's Docker images into the archive too, so the restore needs no registry: handy for images you built yourself. The archive gets as big as the images. Without it, the manifest pins each image by its registry digest, and a restore names the exact image to pull. `--with-images` is the old name of `--offline` and works until 1.0.
+Use `slopack snapshot --offline` during capture to include Docker images in the archive. This lets you restore images you built locally without a registry. The archive gets as big as the images. Without it, the manifest pins each image by its registry digest, and a restore names the exact image to pull. `--with-images` is the old name of `--offline` and works until 1.0.
 
 To prove the archive boots, not just decrypts, verify it at the `boot` level. Like a restore, it shows its plan first:
 
@@ -219,7 +220,7 @@ slopack extract ../app.slopack --target ../app-notes
 - To let a coding agent (Cursor, Claude Code, Codex) drive slopack, install the [Agent Skill](docs/agent-skill/README.md). It runs the CLI with `--json` and asks you before every step the CLI would ask about.
 - A project with several compose files, such as one per environment, is snapshotted as it runs: slopack reads the files, env file, and profiles from the running stack. To take another one, pass `--compose-file`, `--env-file`, and `--profile` to `inspect` and `snapshot`, or name them in `.slopack.yaml`; see [docs/compatibility.md](docs/compatibility.md#which-compose-files).
 - Most projects need no config at all: without one, slopack captures recognized PostgreSQL, MySQL and MariaDB servers in the compose file. When one does, it goes in `.slopack.yaml`; see [docs/config.md](docs/config.md).
-- Every command prints a report, or JSON with `--json`, and exits with 0 (all good), 1 (failed), 2 (bad input), 3 (blocked, nothing changed), or 4 (done, but something needs your attention). The codes are in [docs/error-codes.md](docs/error-codes.md).
+- Every command prints a report, or JSON with `--json`, and exits with 0 (all good), 1 (failed), 2 (bad input), 3 (blocked, some restore files may already exist), or 4 (done, but something needs your attention). The codes are in [docs/error-codes.md](docs/error-codes.md).
 - Using slopack from a coding agent? Without a terminal, a restore runs only with `--approve <plan_id>` from a `--dry-run --json`, so the agent approves exactly the plan it was shown.
 
 ## Hacking on slopack
@@ -229,7 +230,9 @@ You need Go 1.27 or newer.
 ```bash
 go build -o slopack ./cmd/slopack
 go test -race ./...
-SLOPACK_DOCKER_TESTS=1 go test ./...   # also against Docker; needs the postgres:17-alpine and busybox:1.37 images
+# Docker tests use postgres:17-alpine, busybox:1.37, redis:7-alpine,
+# mysql:8.4, mariadb:10.11 and wordpress:php8.3-apache.
+SLOPACK_DOCKER_TESTS=1 go test ./...
 SLOPACK_RECIPE_TESTS=1 go test ./cmd/slopack -run Recipe   # Node.js and Python apps with SQLite; needs mise, sqlite3, gpg, and the network
 ```
 

@@ -5,14 +5,9 @@ copy of a trusted local project, synthetic data and an independent backup.
 Check that the copy has no production credentials, shared storage, remote
 database URLs or background jobs that can affect real services.
 
-Build this branch with Go 1.27+ from the slopack repository:
-
-```sh
-go build -o ./slopack ./cmd/slopack
-export PATH="$PWD:$PATH"
-```
-
-In the running Compose project's directory:
+[Install slopack](../README.md#install) and run `slopack version`. Local
+checkpoints require 0.1.0-alpha.5 or later. Run the following steps from
+the running Compose project's directory.
 
 1. Pick one useful check, such as reading a user via the API and comparing
    the hash of their avatar. Save the expected result outside the project.

@@ -1,6 +1,6 @@
 # .slopack.yaml
 
-**Status:** draft. Fields may change before the first release.
+Slopack 0.1.0-alpha.5 reads config versions 1 and 2. Use version 2 for new projects and for `source.required`.
 
 The config is optional: most projects with one plain Compose setup, or one stack slopack recognizes, such as a Node.js application, need none at all. When `slopack inspect` or a snapshot reports an issue that configuration resolves, such as two compose files or an undeclared PostgreSQL service, it shows the fragment to add, in `config_fragment` of the JSON report. For a project without the file, the fragment is a whole file, with `config_version` and `project`. Placeholders in capitals, such as `USER`, must be replaced. slopack never writes or changes this file.
 
@@ -102,7 +102,7 @@ resources:
 checks:
   - type: sql
     resource: database:blog
-    query: "SELECT COUNT(*) > 0 FROM wp_posts WHERE post_status='publish'"
+    query: "SELECT COUNT(*) > 0 FROM wp_posts WHERE post_type='post' AND post_status='publish'"
     expected: "1"
 ```
 
@@ -115,7 +115,17 @@ Use `db.mariadb` for MariaDB. Adjust the table prefix and the check to your site
 | `passwords` | no | Map additional usernames to password variable names in the database container, e.g. `{reader: READER_PASSWORD}`. |
 | `lock_all_tables` | no | Defaults to `false`. Enabling this takes a global read lock for the dump and can block writes to the whole server. Required for MyISAM or MariaDB Aria tables. |
 
-Run `slopack checkpoint "before migration" --consistency quiesced` after pausing outside writers. Run `slopack verify ARCHIVE --level application` and review the plan before approving it. This starts an isolated copy and runs the SQL and file checks. See [server and account requirements](compatibility.md#mysql-and-mariadb).
+Add checks before capture so the snapshot includes them. The sample query above requires at least one published post. To test a particular post and its upload, check the post by ID and add an `exec` check for the expected file hash as in the fixtures.
+
+Pause outside writers during capture. From the running project, create a fresh archive and review the verification plan.
+
+```sh
+slopack inspect
+slopack snapshot --consistency quiesced --output ../blog.slopack
+slopack verify ../blog.slopack --level application --dry-run
+```
+
+After reviewing the plan, run `slopack verify ../blog.slopack --level application` and approve it at the prompt. Slopack restores an isolated copy and runs the saved checks. See [server and account requirements](compatibility.md#mysql-and-mariadb).
 
 ## Examples
 
@@ -149,7 +159,6 @@ checks:
     resource: database:main
     query: select count(*) from users
     expected: "1"
-```
 ```
 
 A Python application without Docker, with an SQLite database:

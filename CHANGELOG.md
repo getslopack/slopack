@@ -4,14 +4,22 @@ All notable changes to slopack are listed here. Versions follow [Semantic Versio
 
 ## Unreleased
 
+## 0.1.0-alpha.5
+
 ### Added
 
-- Slopack warns about unsupported database services, characteristic data mounts and unresolved connection variables. These findings make new snapshots partial and stay visible through verify and restore. Compose projects can mark disposable Redis services with `runtime.config.rebuildable_caches`.
-- Compose projects can capture and restore MySQL and MariaDB servers with logical dumps. WordPress recovery tests cover both engines, SQL checks, users and uploaded images.
+- New snapshots include encrypted file inventories for project files, secret files and Docker volumes. `verify` checks each file tree against its inventory. Restore reads the files back before startup and stops on missing, changed or extra entries. The restore JSON report includes `file_checks`.
+- Set `source.required` in a version 2 config to stop capture if a critical file is missing or excluded. Untracked and Git-ignored assets are included unless a separate capture rule excludes them.
+- Save encrypted local checkpoints, browse history, pin a checkpoint and restore by ID to a fresh directory. Pruning protects pinned checkpoints and the last usable copy.
+- Compose projects can capture and restore MySQL and MariaDB with logical dumps and supported account grants. WordPress recovery tests cover both engines, including the contents of a published post and the SHA-256 hash of an uploaded image.
+- Slopack reports detected unsupported databases and unresolved external connections as manual actions. The result stays `partial` through verification and restore. Use `runtime.config.rebuildable_caches` for disposable Redis services.
 
 ### Changed
 
-- Without explicit resources, recognized MySQL and MariaDB servers now need to be running with working client tools and credentials at capture time. Omitted servers, unsupported accounts and uncovered WordPress dependencies make the result partial.
+- Upgrade the CLI on every machine that restores new archives or prunes shared history. The archive format stays at version 2. File trees now use payload version 2. Older trees remain readable with artifact-level checks and a `verify.no_file_inventory` warning. Make a fresh snapshot for per-file verification.
+- Automatic MySQL and MariaDB capture requires a running server, client tools and working credentials. Omitted servers, unsupported accounts and uncovered WordPress dependencies make the result `partial`.
+- InnoDB dumps use a single transaction by default. MyISAM and Aria require explicit permission to take a global read lock.
+- Restore approvals are bound to the snapshot and destination. Slopack checks for conflicting Compose resources before starting the restored project.
 
 ## 0.1.0-alpha.4
 

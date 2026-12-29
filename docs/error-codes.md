@@ -16,7 +16,7 @@ Every issue in a report carries a stable code, a severity, the resource ID if on
 | Severity | Meaning |
 |---|---|
 | `error` | Bad input, or something went wrong while running. The operation stopped. |
-| `blocker` | The operation cannot be done safely as requested: a missing adapter or prerequisite, an unsafe environment, an incompatible target, or no approval. Nothing was changed. |
+| `blocker` | The operation cannot proceed safely. Check the blocker before retrying. Restore may have written target files before detecting a Compose conflict. |
 | `warning` | The operation can proceed, but the report must say what it does not cover. |
 
 ## Exit codes
