@@ -185,6 +185,9 @@ An archive signed with `snapshot --sign` holds a signature of its manifest; `ver
 | `compose.project_exists` | blocker | 3 | Docker already has containers, volumes, or networks of the Compose project a restore would create. The project name comes from the target directory's name or from `name:` in the compose file. Restore into a directory with another name. |
 | `compose.resource_conflict` | blocker | 3 | Before starting services, restore found a Docker name already in use, a fixed port it cannot bind, a bind mount outside the target, an external volume or network, or a volume with driver options or a non-local driver. Use distinct names, free ports and project-local resources. The target files may already be present. |
 | `compose.sandbox_refused` | blocker | 3 | `verify --level boot` will not run the project: a service has power over the host (`compose.unsafe`), or the project uses something outside it (`compose.not_captured`). Nothing was started. |
+| `compose.unsupported_database` | warning | 4 | An image or data mount indicates a database without a supported logical backup. Verify a separate database-native backup even if the raw volume is copied. |
+| `compose.external_database` | warning | 4 | A service has a database connection variable that cannot be matched to a local database service. Check the connection and provide a separate backup. |
+| `compose.rebuildable_cache` | warning | 0 | This Redis service is explicitly declared disposable. Its data may need to be regenerated after restore. |
 | `compose.undeclared_database` | warning | 4 | No logical dump covers a detected PostgreSQL, MySQL or MariaDB server. Check any custom command and add the suggested resource. The archive is partial. |
 | `compose.unsafe` | warning | 0 | A service uses a setting that gives it power over the host, such as `privileged`, `cap_add`, devices, host namespaces, or the Docker socket. The snapshot keeps it; a restored copy will have the same power. |
 | `compose.unsupported_key` | blocker | 3 | A service or the project uses a Compose setting slopack does not support yet; see [compatibility.md](compatibility.md#supported-subset). |
@@ -215,6 +218,7 @@ An archive signed with `snapshot --sign` holds a signature of its manifest; `ver
 | Code | Severity | Exit | Meaning |
 |---|---|---|---|
 | `secrets.invalid_argument` | error | 2 | A secret file is not a clean path inside the project, or the secret files are missing from the archive. |
+| `secrets.external_database` | warning | 4 | A project without Compose has a database connection setting in a captured environment file. Back up the referenced database separately. |
 | `secrets.missing_file` | blocker | 3 | A secret file named in `.slopack.yaml` does not exist or is not a regular file. |
 
 ### MySQL and MariaDB

@@ -40,6 +40,13 @@ jobs:
           SLOPACK_DOCKER_TESTS: "1"
         run: go test -count=1 -run '^(TestMigrationRecovery|TestPostgresDefaultDatabaseAndExtraVolume)$' -v ./cmd/slopack
 
+      - name: Unsupported database coverage
+        env:
+          SLOPACK_DOCKER_TESTS: "1"
+        run: |
+          docker pull redis:7-alpine
+          go test -count=1 -run '^TestUnsupportedDatabaseRecovery$' -v ./cmd/slopack
+
       - name: WordPress recovery
         env:
           SLOPACK_DOCKER_TESTS: "1"

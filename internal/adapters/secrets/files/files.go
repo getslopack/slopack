@@ -18,8 +18,9 @@ import (
 const (
 	ID = "secrets.files"
 
-	CodeInvalidArgument domain.Code = "secrets.invalid_argument"
-	CodeMissingFile     domain.Code = "secrets.missing_file"
+	CodeInvalidArgument  domain.Code = "secrets.invalid_argument"
+	CodeMissingFile      domain.Code = "secrets.missing_file"
+	CodeExternalDatabase domain.Code = "secrets.external_database"
 )
 
 const resourceID domain.ResourceID = "secrets:main"
@@ -38,6 +39,8 @@ type Options struct {
 	// Extra are captured besides Files or .env, such as the env files that
 	// docker compose reads.
 	Extra []string
+	// Without Compose, there is no service environment to inspect.
+	CheckDatabaseURLs bool
 }
 
 type Files struct {
@@ -130,9 +133,13 @@ func (s *Files) Discover(ctx context.Context, in contracts.DiscoveryInput) (cont
 		return contracts.DiscoveryResult{}, err
 	}
 	s.planned = files
-	return contracts.DiscoveryResult{Resources: []domain.Resource{
+	res := contracts.DiscoveryResult{Resources: []domain.Resource{
 		{ID: resourceID, Kind: domain.KindSecrets, AdapterID: ID, Required: true, Summary: fmt.Sprintf("files: %d", len(files))},
-	}}, nil
+	}}
+	if s.opt.CheckDatabaseURLs {
+		res.NotCaptured, err = externalDatabases(ctx, in.ProjectDir, files)
+	}
+	return res, err
 }
 
 func (s *Files) Capture(ctx context.Context, _ contracts.CaptureInput, out contracts.ArtifactWriter) (contracts.CaptureResult, error) {

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"path"
@@ -69,6 +70,8 @@ type Options struct {
 	Runner      platform.Runner
 	// Databases are the services whose data a declared resource captures.
 	Databases []string
+	// RebuildableCaches names Redis services whose contents are disposable.
+	RebuildableCaches []string
 	// SaveImages puts the image of every service into the snapshot, so
 	// that a restore needs no registry.
 	SaveImages bool
@@ -216,6 +219,9 @@ func (c *Compose) Discover(ctx context.Context, in contracts.DiscoveryInput) (co
 	}
 	for _, msg := range f.notCaptured {
 		res.NotCaptured = append(res.NotCaptured, &domain.Error{Code: CodeNotCaptured, Resource: resourceID, Message: msg})
+	}
+	if err := c.databaseCoverage(f, &res); err != nil {
+		return contracts.DiscoveryResult{}, err
 	}
 	for _, server := range f.servers {
 		if slices.Contains(c.opt.Databases, server.Service) {
@@ -522,11 +528,8 @@ func (c *Compose) classify(ctx context.Context) (findings, error) {
 		return f, err
 	}
 	// The first pass preserves env_file paths for the coverage report.
-	// Resolve them when they could affect PGDATA or the WordPress database host.
-	if slices.ContainsFunc(f.envFiles, func(svc string) bool {
-		_, wp := f.wordpress[svc]
-		return wp || slices.Contains(c.opt.Databases, svc) && f.pgdata[svc] == "" && (len(f.targets[svc]) > 0 || len(f.binds[svc]) > 0)
-	}) {
+	// Compose resolves env_file precedence, interpolation and overrides.
+	if len(f.envFiles) > 0 {
 		cfg.Reset()
 		if err := c.run(ctx, platform.Command{Stdout: &cfg}, "config", "--format", "json"); err != nil {
 			return f, err
@@ -535,8 +538,12 @@ func (c *Compose) classify(ctx context.Context) (findings, error) {
 		if err != nil {
 			return f, err
 		}
+		if !maps.Equal(f.images, resolved.images) {
+			return f, invalid("Compose services or images changed while resolving environment files. Retry with a stable configuration")
+		}
 		f.pgdata = resolved.pgdata
 		f.wordpress = resolved.wordpress
+		f.databaseCoverage = resolved.databaseCoverage
 	}
 	files, err := c.files()
 	if err != nil {
@@ -563,7 +570,21 @@ func (c *Compose) run(ctx context.Context, cmd platform.Command, args ...string)
 	}
 	cmd.Path = "docker"
 	cmd.Args = append(c.sel.args(c.opt.ProjectDir), args...)
-	return c.opt.Runner.Run(ctx, cmd)
+	err = c.opt.Runner.Run(ctx, cmd)
+	if len(args) > 0 && args[0] == "config" {
+		return configCommandError(err)
+	}
+	return err
+}
+
+// Compose can echo a failing env_file line or an interpolated URL on
+// stderr, including its hostname, query string and tokens.
+func configCommandError(err error) error {
+	var de *domain.Error
+	if errors.As(err, &de) && de.Code == platform.CodeCommandFailed {
+		return &domain.Error{Code: de.Code, Resource: resourceID, Message: "docker compose config failed. Check the Compose and environment files locally"}
+	}
+	return err
 }
 
 // Capture stores the effective configuration, which holds interpolated values

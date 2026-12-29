@@ -67,6 +67,23 @@ A `db.postgresql` resource captures the server's roles and each connectable, non
 | `exclude` | no | Databases to leave out of the snapshot. Each one is reported. |
 | `passwords` | no | For each role with a password, the variable of the service's environment that holds it, for example `{app_ro: APP_RO_PASSWORD}`. Without it, the role is restored without a password, and the snapshot is partial (`postgresql.password_not_captured`). |
 
+## Unsupported databases and Redis caches
+
+Run `slopack inspect` before capture. A detected database without a logical dump or an unmatched connection variable makes the result `partial` (exit 4). Save and test a database-native backup separately. [Database detection](compatibility.md#database-detection) describes the signals and limitations.
+
+If a Redis service is **only a cache** and the application can regenerate every key, list its Compose service name under `runtime.config.rebuildable_caches`.
+
+```yaml
+config_version: 2
+project: shop
+runtime:
+  adapter: runtime.compose
+  config:
+    rebuildable_caches: [cache]
+```
+
+This changes the Redis finding for `cache` to an informational warning (`compose.rebuildable_cache`). Slopack still copies eligible files and named volumes and still reports other uncovered data. Regenerate the cache if needed. Leave this list empty for queues, sessions or any keys that must survive a restore. Unknown names, duplicate entries and services without a recognized Redis server image are configuration errors.
+
 ## MySQL and MariaDB
 
 For WordPress, keep uploads on a local named volume or a bind mount inside the project. Mounting `/var/www/html` also keeps themes and plugins. The database server needs its own data directory. Slopack dumps every application schema on the server in a single invocation. Use `database` to select the schema for SQL checks.

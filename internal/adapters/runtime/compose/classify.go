@@ -53,6 +53,7 @@ var topKeys = []string{"configs", "name", "networks", "secrets", "services", "vo
 // findings are what the checks found, as messages without values from the
 // environment: service, volume and network names, keys, and paths.
 type findings struct {
+	databaseCoverage
 	unsupported []string
 	unsafe      []string
 	notCaptured []string
@@ -70,7 +71,7 @@ type findings struct {
 	pgdata   map[string]string
 	images   map[string]string
 	mounts   map[string][]string // every target, even mounts we cannot capture
-	envFiles []string            // services whose env_file can supply PGDATA
+	envFiles []string            // services whose env_file may supply database settings
 	// published are the services that publish ports on the host.
 	published []string
 }
@@ -94,6 +95,17 @@ type mount struct {
 	Type   string `json:"type"`
 	Source string `json:"source"`
 	Target string `json:"target"`
+}
+
+type serviceConfig struct {
+	Image       string             `json:"image"`
+	Command     []string           `json:"command"`
+	Entrypoint  []string           `json:"entrypoint"`
+	Environment map[string]*string `json:"environment"`
+	Networks    map[string]network `json:"networks"`
+	NetworkMode string             `json:"network_mode"`
+	ExtraHosts  json.RawMessage    `json:"extra_hosts"`
+	Ports       []json.RawMessage  `json:"ports"`
 }
 
 // classify checks the output of docker compose config --no-env-resolution
@@ -136,13 +148,7 @@ func classify(cfg []byte, root string) (findings, error) {
 	f.services = slices.Sorted(maps.Keys(c.Services))
 	for _, svc := range f.services {
 		keys := c.Services[svc]
-		var s struct {
-			Image       string             `json:"image"`
-			Command     []string           `json:"command"`
-			Entrypoint  []string           `json:"entrypoint"`
-			Environment map[string]*string `json:"environment"`
-			Ports       []json.RawMessage  `json:"ports"`
-		}
+		var s serviceConfig
 		b, _ := json.Marshal(keys)
 		if err := json.Unmarshal(b, &s); err != nil {
 			return f, invalid("service %q: %v", svc, err)
@@ -193,6 +199,7 @@ func classify(cfg []byte, root string) (findings, error) {
 				f.add(&f.unsupported, "service %q: %s", svc, k)
 			}
 		}
+		f.observeDatabases(svc, s)
 	}
 	return f, nil
 }

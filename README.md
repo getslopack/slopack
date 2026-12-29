@@ -25,6 +25,8 @@ Without Docker, for a Node.js, Python, Go, or Ruby app or a static site: your fi
 
 `verify` checks that the archive is whole and decrypts; `verify --level boot` also starts it in a throwaway sandbox to prove it comes up, and `--level application` runs your own checks against it there.
 
+If `inspect` identifies an unsupported database or an external connection, the snapshot stays `partial` even when the raw volume passes file verification. Keep a separate database backup. See [database detection](docs/compatibility.md#database-detection) and [rebuildable Redis caches](docs/config.md#unsupported-databases-and-redis-caches).
+
 ## Install
 
 On macOS or Linux:

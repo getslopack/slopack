@@ -51,10 +51,11 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 	var adapters []contracts.Adapter
 
 	var runtimeOpt struct {
-		Files    []string `yaml:"files"`
-		Profiles []string `yaml:"profiles"`
-		EnvFiles []string `yaml:"env_files"`
-		Quiesce  struct {
+		Files             []string `yaml:"files"`
+		Profiles          []string `yaml:"profiles"`
+		EnvFiles          []string `yaml:"env_files"`
+		RebuildableCaches []string `yaml:"rebuildable_caches"`
+		Quiesce           struct {
 			// Keep are services a quiesced snapshot leaves running.
 			Keep []string `yaml:"keep"`
 		} `yaml:"quiesce"`
@@ -144,7 +145,8 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 	}
 	opt := compose.Options{ProjectDir: dir, Files: cleanPaths(runtimeOpt.Files), Profiles: runtimeOpt.Profiles, EnvFiles: cleanPaths(runtimeOpt.EnvFiles),
 		Detect: cfg.Runtime == nil || cfg.Runtime.Adapter == compose.ID, Runner: w.runner, Databases: databases,
-		SaveImages: mode.Offline, Quiesce: mode.Quiesce, Keep: runtimeOpt.Quiesce.Keep}
+		RebuildableCaches: runtimeOpt.RebuildableCaches,
+		SaveImages:        mode.Offline, Quiesce: mode.Quiesce, Keep: runtimeOpt.Quiesce.Keep}
 	if len(opt.Files) > 0 {
 		opt.From = config.FileName
 	}
@@ -219,6 +221,9 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 	if err != nil {
 		return nil, nil, err
 	}
+	if len(composeFiles) == 0 && len(runtimeOpt.RebuildableCaches) != 0 {
+		return nil, nil, configError("rebuildable_caches needs a Compose project with Redis services")
+	}
 	lib, err := recipes(dir)
 	if err != nil {
 		return nil, nil, err
@@ -237,7 +242,7 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 	if err != nil {
 		return nil, nil, err
 	}
-	secrets, err := files.New(files.Options{ProjectDir: dir, Files: cfg.Secrets.Files, Extra: envFiles})
+	secrets, err := files.New(files.Options{ProjectDir: dir, Files: cfg.Secrets.Files, Extra: envFiles, CheckDatabaseURLs: len(composeFiles) == 0})
 	if err != nil {
 		return nil, nil, err
 	}
