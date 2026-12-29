@@ -33,7 +33,7 @@ If a run has several issues, the exit code is the first that applies, in this or
 
 ## Codes
 
-Each code has a default exit code. A blocker always exits with 3. A warning alone leads to 4 only when it means part of the requested scope was not covered.
+Each code has a default exit code. An isolated blocker exits with 3. If a resource fails during execution, the failed resource takes precedence and the command exits with 1. A warning alone leads to 4 only when it means part of the requested scope was not covered.
 
 ### Input
 
@@ -168,8 +168,8 @@ An archive signed with `snapshot --sign` holds a signature of its manifest; `ver
 | Code | Severity | Exit | Meaning |
 |---|---|---|---|
 | `compose.ambiguous_files` | blocker | 3 | slopack cannot tell which compose files the project runs with: it has more than one default compose file, or only files of environments such as `docker-compose.prod.yml`, or Compose runs it as several projects. Choose with `--compose-file`, or name the files in `.slopack.yaml`. |
-| `compose.database_bind_mount` | warning | 0 | A declared PostgreSQL service keeps its data directory in a bind mount inside the project, such as `./pgdata`. The database resource captures the data with a dump, so the source leaves the directory out; a restore starts with an empty one. |
-| `compose.database_volume` | warning | 0 | A named volume is mounted by a PostgreSQL service that `.slopack.yaml` declares no resource for. The volume is copied with the others as files. In a live snapshot, or with the service in `quiesce.keep`, the files may be inconsistent; in a quiesced snapshot the server is stopped, but the files restore only on the same PostgreSQL major version. Declare the database to capture it with a portable dump. |
+| `compose.database_bind_mount` | warning | 0 | A declared PostgreSQL, MySQL or MariaDB server stores data in a bind mount inside the project. Its logical dump covers the data directory, which the source copy excludes. |
+| `compose.database_volume` | warning | 0 | An undeclared database service uses this raw volume. The copy may be inconsistent during a live snapshot. Even a stopped copy requires compatible server software. Declare the database for a logical dump. |
 | `compose.image_conflict` | blocker | 3 | A restore of a snapshot taken with `--offline` would name an image it loads, but the name already stands for another image here. slopack never replaces a name; remove or rename the other image, then restore again. |
 | `compose.image_loaded` | warning | 0 | A restore, or `verify --level boot`, loaded a service's image from the archive into Docker. It stays there; remove it with `docker image rm` if you do not need it. |
 | `compose.image_differs` | warning | 0 | A service's image name stands for another image here than the one the service ran at the snapshot, for example after a newer pull of the same tag. The restore uses the one here. |
@@ -185,7 +185,10 @@ An archive signed with `snapshot --sign` holds a signature of its manifest; `ver
 | `compose.project_exists` | blocker | 3 | Docker already has containers, volumes, or networks of the Compose project a restore would create. The project name comes from the target directory's name or from `name:` in the compose file. Restore into a directory with another name. |
 | `compose.resource_conflict` | blocker | 3 | Before starting services, restore found a Docker name already in use, a fixed port it cannot bind, a bind mount outside the target, an external volume or network, or a volume with driver options or a non-local driver. Use distinct names, free ports and project-local resources. The target files may already be present. |
 | `compose.sandbox_refused` | blocker | 3 | `verify --level boot` will not run the project: a service has power over the host (`compose.unsafe`), or the project uses something outside it (`compose.not_captured`). Nothing was started. |
-| `compose.undeclared_database` | warning | 4 | A service runs a PostgreSQL image, but `.slopack.yaml` declares resources and none for its database, so its data is not in the snapshot. Without declared resources, the database is captured. The report shows the resource to add. It is reported as a manual action, and the snapshot is partial. |
+| `compose.unsupported_database` | warning | 4 | An image or data mount indicates a database without a supported logical backup. Verify a separate database-native backup even if the raw volume is copied. |
+| `compose.external_database` | warning | 4 | A service has a database connection variable that cannot be matched to a local database service. Check the connection and provide a separate backup. |
+| `compose.rebuildable_cache` | warning | 0 | This Redis service is explicitly declared disposable. Its data may need to be regenerated after restore. |
+| `compose.undeclared_database` | warning | 4 | No logical dump covers a detected PostgreSQL, MySQL or MariaDB server. Check any custom command and add the suggested resource. The archive is partial. |
 | `compose.unsafe` | warning | 0 | A service uses a setting that gives it power over the host, such as `privileged`, `cap_add`, devices, host namespaces, or the Docker socket. The snapshot keeps it; a restored copy will have the same power. |
 | `compose.unsupported_key` | blocker | 3 | A service or the project uses a Compose setting slopack does not support yet; see [compatibility.md](compatibility.md#supported-subset). |
 
@@ -215,7 +218,22 @@ An archive signed with `snapshot --sign` holds a signature of its manifest; `ver
 | Code | Severity | Exit | Meaning |
 |---|---|---|---|
 | `secrets.invalid_argument` | error | 2 | A secret file is not a clean path inside the project, or the secret files are missing from the archive. |
+| `secrets.external_database` | warning | 4 | A project without Compose has a database connection setting in a captured environment file. Back up the referenced database separately. |
 | `secrets.missing_file` | blocker | 3 | A secret file named in `.slopack.yaml` does not exist or is not a regular file. |
+
+### MySQL and MariaDB
+
+| Code | Severity | Exit | Meaning |
+|---|---|---|---|
+| `mysql.invalid_argument` | error | 2 | The service, database, image or password mapping is not supported. |
+| `mysql.command_failed` | error | 1 | A server command failed. Check client tools, readiness and root credentials inside the database service. SQL and client diagnostics are withheld to protect secrets. |
+| `mysql.invalid_dump` | error | 1 | The logical dump or its metadata is missing, incomplete or inconsistent. |
+| `mysql.incompatible` | blocker | 3 | The engine, release series, data directory, table name case settings or schema selection is incompatible. |
+| `mysql.non_transactional` | blocker | 3 | MyISAM and Aria require explicit consent to lock the server during the dump. |
+| `mysql.target_not_empty` | blocker | 3 | The target already contains objects, unexpected databases, unrelated accounts or conflicting privileges. |
+| `mysql.account_skipped` | warning | 4 | An account needs a password mapping or manual recovery of unsupported authentication, roles or grants. |
+| `mysql.password_missing` | blocker | 3 | A mapped password variable or secret file is missing, invalid or fails the login check. |
+| `mysql.catalog_changed` | error | 1 | The database catalog or account grants changed during capture or differ after import. |
 
 ### PostgreSQL
 

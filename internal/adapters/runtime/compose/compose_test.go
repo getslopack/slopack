@@ -261,7 +261,7 @@ func TestCodesAreDocumented(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []domain.Code{CodeAmbiguousFiles, CodeDataBindMount, CodeDatabaseVolume, CodeImageConflict, CodeImageDiffers, CodeImageMissing, CodeImagePlatform, CodeImageUnpinned, CodeInvalidArgument, CodeNotCaptured, CodeProjectExists, CodeResourceConflict, CodeUndeclaredDatabase, CodeUnsafe, CodeUnsupportedKey} {
+	for _, c := range []domain.Code{CodeAmbiguousFiles, CodeDataBindMount, CodeDatabaseVolume, CodeImageConflict, CodeImageDiffers, CodeImageMissing, CodeImagePlatform, CodeImageUnpinned, CodeInvalidArgument, CodeNotCaptured, CodeProjectExists, CodeResourceConflict, CodeUndeclaredDatabase, CodeUnsafe, CodeUnsupportedKey, CodeExternalDatabase, CodeUnsupportedDatabase, CodeRebuildableCache} {
 		if !regexp.MustCompile("(?m)^\\| `" + regexp.QuoteMeta(string(c)) + "` \\|").Match(b) {
 			t.Errorf("%s is not in docs/error-codes.md", c)
 		}

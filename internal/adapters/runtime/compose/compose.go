@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"path"
@@ -69,6 +70,8 @@ type Options struct {
 	Runner      platform.Runner
 	// Databases are the services whose data a declared resource captures.
 	Databases []string
+	// RebuildableCaches names Redis services whose contents are disposable.
+	RebuildableCaches []string
 	// SaveImages puts the image of every service into the snapshot, so
 	// that a restore needs no registry.
 	SaveImages bool
@@ -217,21 +220,44 @@ func (c *Compose) Discover(ctx context.Context, in contracts.DiscoveryInput) (co
 	for _, msg := range f.notCaptured {
 		res.NotCaptured = append(res.NotCaptured, &domain.Error{Code: CodeNotCaptured, Resource: resourceID, Message: msg})
 	}
-	for _, svc := range f.postgres {
-		if slices.Contains(c.opt.Databases, svc) {
+	if err := c.databaseCoverage(f, &res); err != nil {
+		return contracts.DiscoveryResult{}, err
+	}
+	for _, server := range f.servers {
+		if slices.Contains(c.opt.Databases, server.Service) {
 			continue
 		}
-		res.NotCaptured = append(res.NotCaptured, &domain.Error{Code: CodeUndeclaredDatabase, Resource: resourceID,
-			Message: fmt.Sprintf("service %q runs PostgreSQL, but .slopack.yaml declares resources and none for its database; "+
-				"declare it, or leave resources out to capture every database of the compose files", svc),
-			ConfigFragment: fmt.Sprintf("resources:\n  - id: database:%s\n    kind: database\n    adapter: db.postgresql\n"+
-				"    required: true\n    config:\n      service: %s\n", svc, svc)})
+		msg := fmt.Sprintf("service %q may run %s, but no logical database dump is planned. A raw copy of its files may be inconsistent", server.Service, server.Engine)
+		if server.Uncertain {
+			msg += ". Check its custom command and declare the database explicitly"
+		}
+		res.NotCaptured = append(res.NotCaptured, &domain.Error{Code: CodeUndeclaredDatabase, Resource: resourceID, Message: msg,
+			ConfigFragment: fmt.Sprintf("resources:\n  - id: database:%s\n    kind: database\n    adapter: %s\n    required: true\n    config:\n      service: %s\n", server.Service, server.Adapter, server.Service)})
+	}
+	for _, svc := range f.services {
+		if wordpress, wp := f.wordpress[svc]; wp {
+			if db, ok := f.server(wordpress.host); !ok || (db.Adapter != "db.mysql" && db.Adapter != "db.mariadb") {
+				res.NotCaptured = append(res.NotCaptured, &domain.Error{Code: CodeNotCaptured, Resource: resourceID, Message: fmt.Sprintf(
+					"WordPress service %q has no matching MySQL or MariaDB service. Check WORDPRESS_DB_HOST and back up any external database separately", svc)})
+			}
+			if !f.capturesUploads(svc) {
+				res.NotCaptured = append(res.NotCaptured, &domain.Error{Code: CodeNotCaptured, Resource: resourceID, Message: fmt.Sprintf(
+					"WordPress service %q has no captured mount covering wp-content/uploads. Back up uploaded files separately", svc)})
+			}
+		}
+		if _, ok := f.server(svc); ok {
+			continue
+		}
+		if slices.ContainsFunc(f.mounts[svc], func(t string) bool { return path.Clean(t) == "/var/lib/mysql" }) {
+			res.NotCaptured = append(res.NotCaptured, &domain.Error{Code: CodeNotCaptured, Resource: resourceID, Message: fmt.Sprintf(
+				"service %q mounts /var/lib/mysql without a recognized database server. Its files cannot establish a consistent SQL backup", svc)})
+		}
 	}
 	res.Resources = append(res.Resources, c.volumes(f, &res)...)
 	for _, m := range c.dataMounts(f) {
 		if m.mixed {
 			res.NotCaptured = append(res.NotCaptured, &domain.Error{Code: CodeNotCaptured, Resource: resourceID, Message: fmt.Sprintf(
-				"bind mount %q overlaps PGDATA of %q. Only the logical database is captured. Back up other files in this directory separately", m.path, m.service)})
+				"bind mount %q overlaps the database directory of %q. Only the logical database is captured. Back up other files in this directory separately", m.path, m.service)})
 		}
 		res.Warnings = append(res.Warnings, &domain.Error{Code: CodeDataBindMount, Resource: resourceID, Message: fmt.Sprintf(
 			"service %q keeps its data directory in %s, a bind mount in the project; its database resource captures the data, "+
@@ -248,6 +274,9 @@ type dataMount struct {
 // Explicit PGDATA (including env_file) wins. Official images changed the
 // default from data to <major>/docker in PostgreSQL 18.
 func (f findings) dataDir(svc string) string {
+	if server, ok := f.server(svc); ok && server.DataDir != "" {
+		return server.DataDir
+	}
 	if dir := f.pgdata[svc]; dir != "" {
 		if !path.IsAbs(dir) {
 			return ""
@@ -339,15 +368,26 @@ func (c *Compose) dataMounts(f findings) []dataMount {
 	return out
 }
 
-// PostgreSQL returns the services that run a PostgreSQL server, or none if
+// DatabaseServers returns the detected database services, or none if
 // the project has no Compose runtime.
-func (c *Compose) PostgreSQL(ctx context.Context) ([]string, error) {
+func (c *Compose) DatabaseServers(ctx context.Context) ([]DatabaseServer, error) {
 	files, err := c.files()
 	if err != nil || len(files) == 0 {
 		return nil, err
 	}
 	f, err := c.classify(ctx)
-	return f.postgres, err
+	if err != nil {
+		return nil, err
+	}
+	for i, server := range f.servers {
+		for _, svc := range f.services {
+			db := f.wordpress[svc]
+			if db.host == server.Service && db.name != "" {
+				f.servers[i].RequiredSchemas = append(f.servers[i].RequiredSchemas, db.name)
+			}
+		}
+	}
+	return f.servers, nil
 }
 
 // Declare adds services whose data a declared resource captures.
@@ -415,16 +455,17 @@ func (c *Compose) volumes(f findings, res *contracts.DiscoveryResult) []domain.R
 			res.BeforeServices[resourceID] = append(res.BeforeServices[resourceID], id)
 		}
 		for _, s := range services {
-			if !slices.Contains(f.postgres, s) || slices.Contains(c.opt.Databases, s) {
+			server, ok := f.server(s)
+			if !ok || slices.Contains(c.opt.Databases, s) {
 				continue
 			}
-			msg := "volume %q may hold the files of the PostgreSQL service %q; they are copied live, so the copy may be inconsistent; " +
+			msg := "volume %q may hold the files of the %s service %q; they are copied live, so the copy may be inconsistent; " +
 				"declare the database to capture it with a dump"
 			if c.opt.Quiesce && !slices.Contains(c.opt.Keep, s) {
-				msg = "volume %q may hold the files of the PostgreSQL service %q; they are copied while it is stopped, " +
-					"so they restore only on the same PostgreSQL major version; declare the database to capture it with a portable dump"
+				msg = "volume %q may hold the files of the %s service %q; they are copied while it is stopped, " +
+					"so they restore only on a compatible server version; declare the database to capture it with a portable dump"
 			}
-			res.Warnings = append(res.Warnings, &domain.Error{Code: CodeDatabaseVolume, Resource: id, Message: fmt.Sprintf(msg, v, s)})
+			res.Warnings = append(res.Warnings, &domain.Error{Code: CodeDatabaseVolume, Resource: id, Message: fmt.Sprintf(msg, v, server.Engine, s)})
 		}
 		out = append(out, domain.Resource{ID: id, Kind: domain.KindStorage, AdapterID: volumeAdapter, Required: true,
 			DependsOn: []domain.ResourceID{resourceID}, Summary: "mounted by " + strings.Join(services, ", ")})
@@ -487,10 +528,8 @@ func (c *Compose) classify(ctx context.Context) (findings, error) {
 		return f, err
 	}
 	// The first pass preserves env_file paths for the coverage report.
-	// Resolve them only when they could change which mounts hold PGDATA.
-	if slices.ContainsFunc(f.envFiles, func(svc string) bool {
-		return slices.Contains(c.opt.Databases, svc) && f.pgdata[svc] == "" && (len(f.targets[svc]) > 0 || len(f.binds[svc]) > 0)
-	}) {
+	// Compose resolves env_file precedence, interpolation and overrides.
+	if len(f.envFiles) > 0 {
 		cfg.Reset()
 		if err := c.run(ctx, platform.Command{Stdout: &cfg}, "config", "--format", "json"); err != nil {
 			return f, err
@@ -499,7 +538,12 @@ func (c *Compose) classify(ctx context.Context) (findings, error) {
 		if err != nil {
 			return f, err
 		}
+		if !maps.Equal(f.images, resolved.images) {
+			return f, invalid("Compose services or images changed while resolving environment files. Retry with a stable configuration")
+		}
 		f.pgdata = resolved.pgdata
+		f.wordpress = resolved.wordpress
+		f.databaseCoverage = resolved.databaseCoverage
 	}
 	files, err := c.files()
 	if err != nil {
@@ -526,7 +570,21 @@ func (c *Compose) run(ctx context.Context, cmd platform.Command, args ...string)
 	}
 	cmd.Path = "docker"
 	cmd.Args = append(c.sel.args(c.opt.ProjectDir), args...)
-	return c.opt.Runner.Run(ctx, cmd)
+	err = c.opt.Runner.Run(ctx, cmd)
+	if len(args) > 0 && args[0] == "config" {
+		return configCommandError(err)
+	}
+	return err
+}
+
+// Compose can echo a failing env_file line or an interpolated URL on
+// stderr, including its hostname, query string and tokens.
+func configCommandError(err error) error {
+	var de *domain.Error
+	if errors.As(err, &de) && de.Code == platform.CodeCommandFailed {
+		return &domain.Error{Code: de.Code, Resource: resourceID, Message: "docker compose config failed. Check the Compose and environment files locally"}
+	}
+	return err
 }
 
 // Capture stores the effective configuration, which holds interpolated values

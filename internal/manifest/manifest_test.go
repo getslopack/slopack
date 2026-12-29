@@ -344,3 +344,30 @@ func TestReadsEveryFormatVersion(t *testing.T) {
 		t.Errorf("no golden manifest for the current format: %v", err)
 	}
 }
+
+func TestMySQLPayloadIntegrity(t *testing.T) {
+	for _, engine := range []string{"db.mysql", "db.mariadb"} {
+		m := valid()
+		r := &m.Resources[0]
+		r.AdapterID = engine
+		r.Artifacts[0].Path = "resources/database-main/server.sql"
+		if err := r.AdapterMetadata.Set(map[string]string{"engine": engine, "dump_sha256": sum, "catalog_sha256": sum}); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		d := r.Artifacts[0]
+		bad := []Artifact{d, d, d, d}
+		bad[0].Path = "resources/database-main/sub/server.sql"
+		bad[1].SizeBytes = 0
+		bad[2].Sensitive = false
+		bad[3].SHA256 = strings.Repeat("a", 64)
+		for _, data := range [][]Artifact{nil, {d, d}, bad[:1], bad[1:2], bad[2:3], bad[3:]} {
+			r.Artifacts = data
+			if err := m.Validate(); err == nil {
+				t.Errorf("%s accepted %+v", engine, data)
+			}
+		}
+	}
+}

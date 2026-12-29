@@ -207,3 +207,64 @@ func TestRecipeRuntime(t *testing.T) {
 		}
 	}
 }
+
+func TestMySQLComposeResources(t *testing.T) {
+	dir := t.TempDir()
+	putProjectFile(t, dir, "compose.yaml", "services: {}\n")
+	w := wiring{runner: printConfig(`{"name":"app","services":{
+		"db":{"image":"registry:5000/library/mysql:8.4@sha256:abc","command":["mysqld","--datadir=/srv/blog"],"volumes":[
+			{"type":"volume","source":"state","target":"/srv/blog"},
+			{"type":"volume","source":"imports","target":"/imports"}]},
+		"old":{"image":"mariadb:10.11","volumes":[{"type":"volume","source":"legacy","target":"/var/lib/mysql"}]},
+		"pg":{"image":"postgres:17"},
+		"tool":{"image":"mysql:8.4","command":["mysql","-hdb"]},
+		"web":{"image":"wordpress:php8.3-apache","environment":{"WORDPRESS_DB_HOST":"db:3306"},"volumes":[{"type":"volume","source":"site","target":"/var/www/html"}]}
+	},"volumes":{"state":{},"legacy":{},"imports":{},"site":{}}}`)}
+	reg, declared, err := w.Snapshot(dir, nil, cli.SnapshotMode{Quiesce: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[domain.ResourceID]string{"database:db": "db.mysql", "database:old": "db.mariadb", "database:pg": "db.postgresql"}
+	for _, r := range declared {
+		if _, err := reg.ForResource(r); err != nil || !r.Required || r.AdapterID != want[r.ID] {
+			t.Fatalf("%+v %v", r, err)
+		}
+		delete(want, r.ID)
+	}
+	if len(want) > 0 {
+		t.Fatal(want)
+	}
+	a, err := reg.ForResource(domain.Resource{ID: "runtime:main", Kind: domain.KindRuntime, AdapterID: compose.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.(contracts.Discoverer).Discover(t.Context(), contracts.DiscoveryInput{ProjectDir: dir})
+	if err != nil || len(res.NotCaptured) != 0 || len(res.Warnings) != 0 || len(res.Resources) != 3 ||
+		res.Resources[1].ID != "storage:imports" || res.Resources[2].ID != "storage:site" ||
+		!slices.Equal(res.BeforeServices["runtime:main"], []domain.ResourceID{"storage:imports"}) {
+		t.Fatalf("%+v, %v", res, err)
+	}
+}
+
+func TestMySQLInvalidConfig(t *testing.T) {
+	dir := t.TempDir()
+	putProjectFile(t, dir, "compose.yaml", "services: {}\n")
+	w := wiring{runner: printConfig(`{"name":"app","services":{"db":{"image":"mysql:8.4"}}}`)}
+	const header = "config_version: 2\nproject: app\nresources:\n"
+	const resource = "  - id: database:main\n    kind: database\n    required: true\n    adapter: db.mysql\n    config: {service: db}\n"
+	for _, body := range []string{
+		strings.Replace(resource, "db.mysql", "db.mariadb", 1),
+		strings.Replace(resource, "service: db", "service: missing", 1),
+		strings.Replace(resource, "service: db", "service: db, passwords: {reader: 'bad-var'}", 1),
+		strings.Replace(resource, "service: db", "service: db, typo: true", 1),
+		resource + strings.Replace(resource, "database:main", "database:other", 1),
+	} {
+		cfg, err := config.Parse([]byte(header + body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := w.Snapshot(dir, cfg, cli.SnapshotMode{}); err == nil {
+			t.Fatal(body)
+		}
+	}
+}

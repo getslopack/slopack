@@ -458,7 +458,7 @@ func (c *Compose) fromStack(ctx context.Context, s stack) (Selection, error) {
 	var cfg bytes.Buffer
 	cmd := platform.Command{Path: "docker", Stdout: &cfg, Args: append(all.args(c.opt.ProjectDir), "config", "--no-interpolate", "--format", "json")}
 	if err := c.opt.Runner.Run(ctx, cmd); err != nil {
-		return Selection{}, err
+		return Selection{}, configCommandError(err)
 	}
 	var parsed struct {
 		Services map[string]struct {

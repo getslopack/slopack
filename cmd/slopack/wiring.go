@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/getslopack/slopack/internal/adapters/database/mysql"
 	"github.com/getslopack/slopack/internal/adapters/database/postgresql"
 	"github.com/getslopack/slopack/internal/adapters/database/sqlite"
 	"github.com/getslopack/slopack/internal/adapters/runtime/compose"
@@ -50,10 +51,11 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 	var adapters []contracts.Adapter
 
 	var runtimeOpt struct {
-		Files    []string `yaml:"files"`
-		Profiles []string `yaml:"profiles"`
-		EnvFiles []string `yaml:"env_files"`
-		Quiesce  struct {
+		Files             []string `yaml:"files"`
+		Profiles          []string `yaml:"profiles"`
+		EnvFiles          []string `yaml:"env_files"`
+		RebuildableCaches []string `yaml:"rebuildable_caches"`
+		Quiesce           struct {
 			// Keep are services a quiesced snapshot leaves running.
 			Keep []string `yaml:"keep"`
 		} `yaml:"quiesce"`
@@ -79,6 +81,8 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 	var databases []string
 	servers := map[domain.ResourceID]postgresql.Options{}
 	sqlites := map[domain.ResourceID]string{}
+	my := map[string]map[domain.ResourceID]mysql.Options{mysql.ID: {}, mysql.MariaID: {}}
+	byService := map[string]string{}
 	for i, r := range cfg.Resources {
 		switch r.Adapter {
 		case recipe.ID:
@@ -102,6 +106,20 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 		if r.Adapter == sqlite.ID {
 			declared[len(declared)-1].Summary = "SQLite, " + sqlites[r.ID]
 		}
+		if r.Adapter == mysql.ID || r.Adapter == mysql.MariaID {
+			var opt mysql.Options
+			if err := r.Config.Decode(&opt); err != nil {
+				return nil, nil, configError("resources[%d].config: %v", i, err)
+			}
+			if _, ok := byService[opt.Service]; ok {
+				return nil, nil, configError("duplicate database service %q", opt.Service)
+			}
+			byService[opt.Service] = r.Adapter
+			my[r.Adapter][r.ID] = opt
+			declared[len(declared)-1].Summary = r.Adapter + ", logical dump of service " + opt.Service
+			databases = append(databases, opt.Service)
+			continue
+		}
 		if r.Adapter != postgresql.ID {
 			// Not built in: the planner reports it.
 			continue
@@ -116,6 +134,10 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 		if err := r.Config.Decode(&opt); err != nil {
 			return nil, nil, configError("resources[%d].config: %v", i, err)
 		}
+		if _, ok := byService[opt.Service]; ok {
+			return nil, nil, configError("duplicate database service %q", opt.Service)
+		}
+		byService[opt.Service] = r.Adapter
 		declared[len(declared)-1].Summary = "PostgreSQL, service " + opt.Service
 		servers[r.ID] = postgresql.Options{Service: opt.Service, Database: opt.Database, User: opt.User,
 			Exclude: opt.Exclude, Passwords: opt.Passwords, Quiesce: mode.Quiesce}
@@ -123,7 +145,8 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 	}
 	opt := compose.Options{ProjectDir: dir, Files: cleanPaths(runtimeOpt.Files), Profiles: runtimeOpt.Profiles, EnvFiles: cleanPaths(runtimeOpt.EnvFiles),
 		Detect: cfg.Runtime == nil || cfg.Runtime.Adapter == compose.ID, Runner: w.runner, Databases: databases,
-		SaveImages: mode.Offline, Quiesce: mode.Quiesce, Keep: runtimeOpt.Quiesce.Keep}
+		RebuildableCaches: runtimeOpt.RebuildableCaches,
+		SaveImages:        mode.Offline, Quiesce: mode.Quiesce, Keep: runtimeOpt.Quiesce.Keep}
 	if len(opt.Files) > 0 {
 		opt.From = config.FileName
 	}
@@ -143,20 +166,47 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 	if err != nil {
 		return nil, nil, err
 	}
-	// Without declared resources, every PostgreSQL server of the compose
-	// files is captured, as the user its image was set up with.
-	if len(cfg.Resources) == 0 && opt.Detect {
-		services, err := c.PostgreSQL(context.Background())
+	// Use a single classification for automatic declarations and for
+	// resolving the data directories of explicitly configured servers.
+	if opt.Detect && (len(cfg.Resources) == 0 || len(byService) > 0) {
+		detected, err := c.DatabaseServers(context.Background())
 		if err != nil {
 			return nil, nil, err
 		}
-		for _, svc := range services {
-			id := domain.ResourceID("database:" + svc)
-			declared = append(declared, domain.Resource{ID: id, Kind: domain.KindDatabase, AdapterID: postgresql.ID, Required: true,
-				Summary: "PostgreSQL, service " + svc + ", from the compose file"})
-			servers[id] = postgresql.Options{Service: svc, Quiesce: mode.Quiesce}
+		for _, db := range detected {
+			svc := db.Service
+			if chosen, ok := byService[svc]; ok && chosen != db.Adapter {
+				return nil, nil, configError("service %q runs %s, incompatible with %s", svc, db.Engine, chosen)
+			}
+			if len(cfg.Resources) == 0 && !db.Uncertain {
+				id := domain.ResourceID("database:" + svc)
+				declared = append(declared, domain.Resource{ID: id, Kind: domain.KindDatabase, AdapterID: db.Adapter, Required: true,
+					Summary: db.Engine + ", service " + svc + ", from the compose file"})
+				if db.Adapter == postgresql.ID {
+					servers[id] = postgresql.Options{Service: svc, Quiesce: mode.Quiesce}
+				} else {
+					my[db.Adapter][id] = mysql.Options{Service: svc}
+				}
+				c.Declare(svc)
+			}
+			for id, o := range my[db.Adapter] {
+				if o.Service == svc {
+					o.DataDir = db.DataDir
+					o.RequiredSchemas = db.RequiredSchemas
+					my[db.Adapter][id] = o
+				}
+			}
 		}
-		c.Declare(services...)
+	}
+	for _, engine := range []string{mysql.ID, mysql.MariaID} {
+		if len(my[engine]) == 0 {
+			continue
+		}
+		a, err := mysql.New(engine, my[engine])
+		if err != nil {
+			return nil, nil, err
+		}
+		adapters = append(adapters, a)
 	}
 	adapters = append(adapters, c)
 	if len(servers) > 0 {
@@ -170,6 +220,9 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 	composeFiles, err := c.Files()
 	if err != nil {
 		return nil, nil, err
+	}
+	if len(composeFiles) == 0 && len(runtimeOpt.RebuildableCaches) != 0 {
+		return nil, nil, configError("rebuildable_caches needs a Compose project with Redis services")
 	}
 	lib, err := recipes(dir)
 	if err != nil {
@@ -189,7 +242,7 @@ func (w wiring) Snapshot(dir string, cfg *config.Config, mode cli.SnapshotMode) 
 	if err != nil {
 		return nil, nil, err
 	}
-	secrets, err := files.New(files.Options{ProjectDir: dir, Files: cfg.Secrets.Files, Extra: envFiles})
+	secrets, err := files.New(files.Options{ProjectDir: dir, Files: cfg.Secrets.Files, Extra: envFiles, CheckDatabaseURLs: len(composeFiles) == 0})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -375,6 +428,7 @@ func (w wiring) restore(m *manifest.Manifest, target string, sandbox *compose.Sa
 	databases := map[domain.ResourceID]func(any) error{}
 	recipes := map[domain.ResourceID]func(any) error{}
 	sqlites := map[domain.ResourceID]func(any) error{}
+	my := map[string]map[domain.ResourceID]mysql.Options{}
 	for _, r := range m.Resources {
 		var a contracts.Adapter
 		var err error
@@ -385,6 +439,23 @@ func (w wiring) restore(m *manifest.Manifest, target string, sandbox *compose.Sa
 			} else {
 				a, err = compose.ForRestore(target, w.runner, r.AdapterMetadata.Decode)
 			}
+		case mysql.ID, mysql.MariaID:
+			// Register even for newer versions so the planner can report
+			// an unsupported payload without decoding unknown metadata.
+			if my[r.AdapterID] == nil {
+				my[r.AdapterID] = map[domain.ResourceID]mysql.Options{}
+			}
+			if r.PayloadVersion == 1 {
+				if len(r.Artifacts) != 1 || path.Base(r.Artifacts[0].Path) != mysql.Artifact {
+					return nil, mysql.InvalidDump(r.ID)
+				}
+				opt, err := mysql.RestoreOptions(r.ID, r.AdapterID, r.AdapterMetadata.Decode, r.Artifacts[0].SHA256)
+				if err != nil {
+					return nil, err
+				}
+				my[r.AdapterID][r.ID] = opt
+			}
+			continue
 		case postgresql.ID:
 			// One adapter restores every server.
 			databases[r.ID] = r.AdapterMetadata.Decode
@@ -411,6 +482,16 @@ func (w wiring) restore(m *manifest.Manifest, target string, sandbox *compose.Sa
 			// Not built in: the planner reports it.
 			continue
 		}
+		if err != nil {
+			return nil, err
+		}
+		adapters = append(adapters, a)
+	}
+	for _, engine := range []string{mysql.ID, mysql.MariaID} {
+		if my[engine] == nil {
+			continue
+		}
+		a, err := mysql.New(engine, my[engine])
 		if err != nil {
 			return nil, err
 		}

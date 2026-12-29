@@ -4,6 +4,15 @@ All notable changes to slopack are listed here. Versions follow [Semantic Versio
 
 ## Unreleased
 
+### Added
+
+- Slopack warns about unsupported database services, characteristic data mounts and unresolved connection variables. These findings make new snapshots partial and stay visible through verify and restore. Compose projects can mark disposable Redis services with `runtime.config.rebuildable_caches`.
+- Compose projects can capture and restore MySQL and MariaDB servers with logical dumps. WordPress recovery tests cover both engines, SQL checks, users and uploaded images.
+
+### Changed
+
+- Without explicit resources, recognized MySQL and MariaDB servers now need to be running with working client tools and credentials at capture time. Omitted servers, unsupported accounts and uncovered WordPress dependencies make the result partial.
+
 ## 0.1.0-alpha.4
 
 ### Added

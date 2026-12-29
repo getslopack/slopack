@@ -364,6 +364,22 @@ func (m *Manifest) Validate() error {
 		if r.AdapterVersion == "" || r.PayloadVersion < 1 {
 			return invalid("%s: adapter_version and payload_version are required", r.ID)
 		}
+		// Integrity verification also runs without an adapter registry. A
+		// database with no SQL payload must never pass that level.
+		if (r.AdapterID == "db.mysql" || r.AdapterID == "db.mariadb") && r.PayloadVersion == 1 {
+			var meta struct {
+				Dump   string `yaml:"dump_sha256"`
+				Engine string `yaml:"engine"`
+			}
+			if len(r.Artifacts) != 1 || r.Kind != domain.KindDatabase || r.AdapterMetadata.IsZero() || r.AdapterMetadata.node.Decode(&meta) != nil {
+				return invalid("%s: missing database dump or metadata", r.ID)
+			}
+			dump := r.Artifacts[0]
+			if strings.Count(dump.Path, "/") != 2 || !strings.HasSuffix(dump.Path, "/server.sql") || dump.SizeBytes == 0 || !dump.Sensitive ||
+				meta.Engine != r.AdapterID || meta.Dump != dump.SHA256 {
+				return invalid("%s: invalid database dump or digest", r.ID)
+			}
+		}
 		resources = append(resources, res)
 		for _, a := range r.Artifacts {
 			if err := check(a); err != nil {

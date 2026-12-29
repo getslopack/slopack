@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/getslopack/slopack/internal/contracts"
@@ -190,7 +191,7 @@ func TestCodesAreDocumented(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []domain.Code{CodeInvalidArgument, CodeMissingFile} {
+	for _, c := range []domain.Code{CodeInvalidArgument, CodeMissingFile, CodeExternalDatabase} {
 		if !regexp.MustCompile("(?m)^\\| `" + regexp.QuoteMeta(string(c)) + "` \\|").Match(b) {
 			t.Errorf("%s is not in docs/error-codes.md", c)
 		}
@@ -221,5 +222,28 @@ func wantMode(t *testing.T, path string, mode os.FileMode) {
 	}
 	if info, err := os.Stat(path); err != nil || info.Mode() != mode {
 		t.Errorf("%s: mode %v, %v; want %v", path, info, err, mode)
+	}
+}
+
+func TestDatabaseSettingsInCapturedEnvFiles(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "app.env", "OTHER="+strings.Repeat("x", 70000)+"\n# DATABASE_URL=postgres://unused\nREDIS_URL=\"\" # ignored\nexport MONGODB_URI='mongodb+srv://private_host/private_db'\r\nMONGODB_URI=private_again\n", 0600)
+	write(t, dir, ".env.prod", "\ufeffREDIS_URL=rediss://private_value\nDATABASE_URL=file:local.db\n", 0600)
+	write(t, dir, "api.key", "DATABASE_URL=private_literal", 0600)
+	for _, check := range []bool{false, true} {
+		a, err := New(Options{ProjectDir: dir, Files: []string{"app.env", ".env.prod", "api.key"}, CheckDatabaseURLs: check})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := a.Discover(t.Context(), contracts.DiscoveryInput{ProjectDir: dir})
+		if err != nil || !check && len(res.NotCaptured) != 0 || check && len(res.NotCaptured) != 2 {
+			t.Fatal(res, err)
+		}
+		for i, issue := range res.NotCaptured {
+			code(t, issue, CodeExternalDatabase)
+			if strings.Contains(issue.Error(), "private_") || !strings.Contains(issue.Error(), []string{"MONGODB_URI", "REDIS_URL"}[i]) {
+				t.Fatal(issue)
+			}
+		}
 	}
 }
