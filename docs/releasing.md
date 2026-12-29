@@ -27,7 +27,7 @@ The API key needs the Developer role, at least. Cosign and attestations need no 
 
 ## Cut a release
 
-1. Open a release pull request against `main`. Move the `Unreleased` entries in `CHANGELOG.md` to a section for the version. Update the install and verification examples in the [README](../README.md#install) and document any [upgrade steps](compatibility.md#format-versions).
+1. Open a release pull request against `main`. Move the `Unreleased` entries in `CHANGELOG.md` to a section for the version. Update the install and verification examples in the [CLI guide](cli.md#installation-options) and document any [upgrade steps](compatibility.md#format-versions).
 2. Merge the pull request and wait for CI on the merged commit, including migration recovery, unsupported database coverage, WordPress recovery and the release build.
 3. Fetch `main` and confirm the commit matches the successful CI run.
 
@@ -45,7 +45,7 @@ The API key needs the Developer role, at least. Cosign and attestations need no 
      git push origin "refs/tags/$tag"
    ```
 
-5. Check the GitHub release and verify one download as in the [README](../README.md#install). Run `slopack version` with the downloaded binary and confirm the version matches the tag.
+5. Check the GitHub release and [verify one download](cli.md#verify-a-download). Run `slopack version` with the downloaded binary and confirm the version matches the tag.
 
 A failed release can be run again from the Actions tab once the cause is fixed. Never move a published tag: make a new version instead.
 
