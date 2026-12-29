@@ -22,12 +22,12 @@ Docker Compose v2 is not tested. The current Compose line is v5.
 
 ## Operating systems
 
-slopack is built for Linux, macOS, and Windows on amd64 and arm64. CI runs every test that does not need Docker on `ubuntu-latest`, `macos-latest`, and `windows-latest`. The tests of stacks without Docker (`SLOPACK_RECIPE_TESTS=1`) run on `ubuntu-latest` (amd64) and `macos-latest` (arm64), with mise and the tools the fixtures pin. The Docker tests (`SLOPACK_DOCKER_TESTS=1`) do not run in CI yet.
+slopack is built for Linux, macOS, and Windows on amd64 and arm64. CI runs every test that does not need Docker on `ubuntu-latest`, `macos-latest`, and `windows-latest`. The tests of stacks without Docker (`SLOPACK_RECIPE_TESTS=1`) run on `ubuntu-latest` (amd64) and `macos-latest` (arm64), with mise and the tools the fixtures pin. Linux CI runs selected Docker tests (`SLOPACK_DOCKER_TESTS=1`) for PostgreSQL migration recovery, unsupported databases and WordPress with MySQL and MariaDB.
 
 | | Linux | macOS | Windows |
 |---|---|---|---|
 | Unit and adapter tests | CI | CI | CI |
-| Snapshot and restore against Docker | CI for migration and WordPress recovery | by hand (Docker Desktop) | not verified |
+| Snapshot and restore against Docker | CI for migration, Redis and WordPress recovery | by hand (Docker Desktop) | not verified |
 | Stacks without Docker (`SLOPACK_RECIPE_TESTS=1`) | CI | CI | not verified |
 | Permission bits | kept | kept | derived; see [archive-format.md](archive-format.md#file-trees) |
 | Private files (staging, journal, secrets) | mode 0600 and 0700 | mode 0600 and 0700 | access list for the user and the system |
@@ -53,7 +53,13 @@ slopack versions four formats separately. Each version is a whole number startin
 
 The first release, 0.1.0-alpha.1, froze version 1 of each format. Archives are at `format_version` 2 since it added `manual_actions`. The strict project configuration is now at `config_version: 2`. Version 1 remains readable with its original keys. To use `source.required`, change the version to 2.
 
-Upgrade every client that prunes shared history before writing checkpoints with version 2 file trees. Older clients may delete the last readable checkpoint after checking the integrity of a newer archive they cannot restore. The current `prune` checks the restore platform, adapter availability, payload versions and inventories before selecting a retained checkpoint. It does not start services or check external runtime prerequisites.
+### Upgrading to 0.1.0-alpha.5
+
+New snapshots use `payload_version: 2` for `source.filesystem`, `secrets.files` and `storage.docker-volume`. The outer `format_version` stays at 2. Upgrade the restoring CLI before creating new archives. Alpha.4 and earlier cannot restore these file trees.
+
+Alpha.5 still reads version 1 trees. It checks the archive artifacts and reports `verify.no_file_inventory`. A fresh snapshot creates [per-file inventories](archive-format.md#file-inventories). The new checks cannot establish whether a file was already missing from the source at capture time. List critical worktree files in [`source.required`](config.md#fields) to catch that case.
+
+Upgrade every client that prunes shared history before writing checkpoints with version 2 file trees. Earlier development builds with `prune` may delete the last readable checkpoint after checking the integrity of a newer archive they cannot restore. The current `prune` checks the restore platform, adapter availability, payload versions and inventories before selecting a retained checkpoint. It does not start services or check external runtime prerequisites.
 
 ### Reading
 

@@ -1,6 +1,6 @@
 # Archive format
 
-**Status:** draft. Implemented in `internal/archive` and `internal/manifest`; the format may change before the first release. Once released, this document is the contract a third-party reader can implement without slopack's source.
+Slopack 0.1.0-alpha.5 writes archive format 2. Each adapter versions its payload independently. See [format compatibility](compatibility.md#format-versions) and [file inventories](#file-inventories) for the changes in this release.
 
 A `.slopack` file is three layers, outermost first:
 
