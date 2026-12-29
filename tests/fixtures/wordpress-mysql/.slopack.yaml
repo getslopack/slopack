@@ -1,0 +1,24 @@
+config_version: 2
+project: wordpress-mysql
+resources:
+  - id: database:blog
+    kind: database
+    adapter: db.mysql
+    required: true
+    config:
+      service: db
+      database: blog
+      passwords: {reader: READER_PASSWORD}
+checks:
+  - type: sql
+    resource: database:blog
+    query: "SELECT COUNT(*) FROM wp_posts WHERE post_title='Slopack recovery' AND post_status='publish'"
+    expected: "1"
+  - type: exec
+    service: web
+    command:
+      - php
+      - -r
+      - |
+        $file = 'wp-content/uploads/2020/04/slopack.png';
+        if (!is_file($file) || hash_file('sha256', $file) !== '6b1048f8a6d40bac0b2954c18fefa40c4ea7a96120fc2e54b7317c0e43c2bbec') exit(1);

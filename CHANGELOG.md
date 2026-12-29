@@ -4,6 +4,14 @@ All notable changes to slopack are listed here. Versions follow [Semantic Versio
 
 ## Unreleased
 
+### Added
+
+- Compose projects can capture and restore MySQL and MariaDB servers with logical dumps. WordPress recovery tests cover both engines, SQL checks, users and uploaded images.
+
+### Changed
+
+- Without explicit resources, recognized MySQL and MariaDB servers now need to be running with working client tools and credentials at capture time. Omitted servers, unsupported accounts and uncovered WordPress dependencies make the result partial.
+
 ## 0.1.0-alpha.4
 
 ### Added

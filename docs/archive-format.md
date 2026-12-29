@@ -166,7 +166,7 @@ secrets:
     class: external
 ```
 
-`runtime.compose` records its images, `runtime.recipe` its toolchains and package managers, and `db.postgresql` and `db.sqlite` their engines. The current binary writes no `bindings` or `secrets`; a reader validates them when present.
+`runtime.compose` records its images, `runtime.recipe` its toolchains and package managers, and `db.postgresql`, `db.mysql`, `db.mariadb` and `db.sqlite` their engines. The current binary writes no `bindings` or `secrets`; a reader validates them when present.
 
 ### Writing
 
@@ -310,6 +310,12 @@ The runtime's `environment` repeats the toolchains and package managers with the
 - `passwords`: for each role, the variable of the service's environment that holds its password.
 
 Payload version 1 captured one database, as `database.dump`, and recorded `database` with its `encoding`, `collate`, and `ctype`; its archives restore as a server with that one database and no roles.
+
+## MySQL and MariaDB
+
+`db.mysql` and `db.mariadb` use payload version 1. Each server has one sensitive `server.sql` artifact covering all application schemas, views, triggers, routines and events. System schemas `mysql`, `sys`, `information_schema` and `performance_schema` are excluded. The manifest binds the dump digest to the engine and artifact. Capture and import check for each schema section and the native completion marker.
+
+Metadata records the service, engine, server version, table name case setting, data directory, schema names and defaults, SQL check schema, lock mode, SHA-256 of the sorted object catalog and dump, and supported accounts with structured grants and password variable names. Account metadata contains no password values or authentication hashes. The SQL, worktree and secret files can contain private data. The catalog describes object identities and storage engines. It does not hash individual rows.
 
 ## Docker volumes
 

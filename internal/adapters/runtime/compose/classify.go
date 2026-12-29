@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -55,10 +56,9 @@ type findings struct {
 	unsupported []string
 	unsafe      []string
 	notCaptured []string
-	// services are the names of all services, and postgres those that run
-	// a PostgreSQL image.
-	services []string
-	postgres []string
+	services    []string
+	servers     []DatabaseServer
+	wordpress   map[string]wordpressDB
 	// volumes are the named volumes whose data slopack can copy, with the
 	// services that mount them.
 	volumes map[string][]string
@@ -149,7 +149,29 @@ func classify(cfg []byte, root string) (findings, error) {
 		}
 		f.images[svc] = s.Image
 		if postgresImage(s.Image) && postgresServer(s.Command, s.Entrypoint) {
-			f.postgres = append(f.postgres, svc)
+			f.servers = append(f.servers, DatabaseServer{Service: svc, Adapter: "db.postgresql", Engine: "PostgreSQL"})
+		}
+		if server, ok := mysqlService(svc, s.Image, s.Command, s.Entrypoint); ok {
+			f.servers = append(f.servers, server)
+		}
+		ref, _, _ := strings.Cut(s.Image, "@")
+		image, tag, _ := strings.Cut(path.Base(ref), ":")
+		if image == "wordpress" && !strings.Contains(tag, "cli") {
+			host := "mysql"
+			if v := s.Environment["WORDPRESS_DB_HOST"]; v != nil {
+				host, _, _ = strings.Cut(*v, ":")
+			}
+			if s.Environment["WORDPRESS_DB_HOST_FILE"] != nil {
+				host = ""
+			}
+			if f.wordpress == nil {
+				f.wordpress = make(map[string]wordpressDB)
+			}
+			db := wordpressDB{host: host}
+			if v := s.Environment["WORDPRESS_DB_NAME"]; v != nil {
+				db.name = *v
+			}
+			f.wordpress[svc] = db
 		}
 		if len(s.Ports) > 0 {
 			f.published = append(f.published, svc)
@@ -341,9 +363,91 @@ func checkMount(f *findings, root, svc string, m mount, volumes map[string]exter
 	}
 }
 
+// An anonymous volume (including a nested one) or tmpfs can hide
+// uploads from a captured parent such as /var/www/html.
+func (f findings) capturesUploads(svc string) bool {
+	const uploads = "/var/www/html/wp-content/uploads"
+	var deepest string
+	for _, target := range f.mounts[svc] {
+		t := path.Clean(target)
+		if containsDir(t, uploads) && len(t) > len(deepest) {
+			deepest = t
+		}
+	}
+	covered := func(m mount) bool { return deepest != "" && path.Clean(m.Target) == deepest }
+	return slices.ContainsFunc(f.targets[svc], covered) || slices.ContainsFunc(f.binds[svc], covered)
+}
+
 func isSocket(p string) bool {
 	base := filepath.Base(filepath.Clean(p))
 	return base == "docker.sock" || base == "podman.sock" || base == "containerd.sock"
+}
+
+type wordpressDB struct {
+	host, name string
+}
+
+// DatabaseServer describes a detected server, without credentials.
+type DatabaseServer struct {
+	Service, Adapter, Engine, DataDir string
+	RequiredSchemas                   []string
+	Uncertain                         bool
+}
+
+func (f findings) server(svc string) (DatabaseServer, bool) {
+	for _, s := range f.servers {
+		if s.Service == svc {
+			return s, true
+		}
+	}
+	return DatabaseServer{}, false
+}
+
+// Client jobs use the same images as servers. Treat a custom wrapper as
+// uncertain instead of assuming it runs a server with the default layout.
+func mysqlService(svc, image string, cmd, entry []string) (DatabaseServer, bool) {
+	ref, _, _ := strings.Cut(image, "@")
+	name, _, _ := strings.Cut(path.Base(ref), ":")
+	s := DatabaseServer{Service: svc, DataDir: "/var/lib/mysql"}
+	switch name {
+	case "mysql", "mysql-server":
+		s.Adapter, s.Engine = "db.mysql", "MySQL"
+	case "mariadb":
+		s.Adapter, s.Engine = "db.mariadb", "MariaDB"
+	default:
+		return DatabaseServer{}, false
+	}
+	for _, args := range [][]string{entry, cmd} {
+		if len(args) == 0 {
+			continue
+		}
+		switch path.Base(args[0]) {
+		case "mysql", "mysqladmin", "mysqlcheck", "mysqldump", "mariadb", "mariadb-admin", "mariadb-dump":
+			return DatabaseServer{}, false
+		case "mysqld", "mariadbd", "docker-entrypoint.sh":
+		default:
+			if !strings.HasPrefix(args[0], "-") {
+				s.Uncertain = true
+			}
+		}
+		for i, arg := range args {
+			var dir string
+			switch {
+			case strings.HasPrefix(arg, "--datadir="):
+				dir = strings.TrimPrefix(arg, "--datadir=")
+			case arg == "--datadir" && i+1 < len(args):
+				dir = args[i+1]
+			default:
+				continue
+			}
+			if !path.IsAbs(dir) || path.Clean(dir) == "/" {
+				s.Uncertain = true
+			} else {
+				s.DataDir = path.Clean(dir)
+			}
+		}
+	}
+	return s, true
 }
 
 // postgresImage reports whether an image reference names the official

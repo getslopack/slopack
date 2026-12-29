@@ -159,6 +159,16 @@ var codes = map[domain.Code]codeInfo{
 	"secrets.invalid_argument": {SeverityError, ExitInput},
 	"secrets.missing_file":     {SeverityBlocker, ExitBlocked},
 
+	"mysql.invalid_argument":  {SeverityError, ExitInput},
+	"mysql.command_failed":    {SeverityError, ExitFailed},
+	"mysql.invalid_dump":      {SeverityError, ExitFailed},
+	"mysql.incompatible":      {SeverityBlocker, ExitBlocked},
+	"mysql.non_transactional": {SeverityBlocker, ExitBlocked},
+	"mysql.target_not_empty":  {SeverityBlocker, ExitBlocked},
+	"mysql.account_skipped":   {SeverityWarning, ExitPartial},
+	"mysql.password_missing":  {SeverityBlocker, ExitBlocked},
+	"mysql.catalog_changed":   {SeverityError, ExitFailed},
+
 	"postgresql.invalid_argument":      {SeverityError, ExitInput},
 	"postgresql.dump_unreadable":       {SeverityError, ExitFailed},
 	"postgresql.target_not_empty":      {SeverityBlocker, ExitBlocked},

@@ -35,7 +35,7 @@ Paths in `source` and `secrets` are relative to the project root and cannot leav
 
 `platforms` is for a project that works on some systems only, for example one that runs Windows containers. The archive records it as `restore_platforms` with the reason `snapshot.declared_platform`, and restore on another system stops before it writes anything; see [archive-format.md](archive-format.md#restore-platforms). The list must include the system the snapshot is taken on, or the snapshot fails with `snapshot.platform_excluded`.
 
-The current binary supports `runtime.adapter: runtime.compose` with `runtime.config.files`, `env_files`, and `profiles`, which choose the compose files, env files, and profiles docker compose runs with, and override the running stack (see [compatibility.md](compatibility.md#which-compose-files)); `runtime.config.quiesce.keep`, the services a quiesced snapshot leaves running (see [compatibility.md](compatibility.md#quiesced-snapshots)); `runtime.recipe` runtimes; `db.postgresql` resources, one for each PostgreSQL service; and `db.sqlite` resources.
+The current binary supports `runtime.adapter: runtime.compose` with `runtime.config.files`, `env_files`, and `profiles`, which choose the compose files, env files, and profiles docker compose runs with, and override the running stack (see [compatibility.md](compatibility.md#which-compose-files)); `runtime.config.quiesce.keep`, the services a quiesced snapshot leaves running (see [compatibility.md](compatibility.md#quiesced-snapshots)); `runtime.recipe` runtimes; `db.postgresql`, `db.mysql` and `db.mariadb` resources, one per database service; and `db.sqlite` resources.
 
 A project without `runtime` and without a compose file gets a `runtime.recipe` runtime, `runtime:main`, if a recipe recognizes it (see [compatibility.md](compatibility.md#stacks-without-docker)). Set `runtime.adapter: runtime.recipe` to choose the recipe or change its commands, or declare `resources[]` with `kind: runtime` and `adapter: runtime.recipe`, for an application next to a Compose project or in a subdirectory. Its `config`:
 
@@ -55,7 +55,7 @@ result and an explanation that follows it through verification and restore.
 
 A `db.sqlite` resource is an SQLite database file of the project, copied with SQLite's online backup and left out of the source. Its `config` has one key, `path`, the file relative to the project. A snapshot needs `sqlite3`; a restore does not.
 
-Without `resources`, every PostgreSQL service of the compose files is captured as `database:<service>` with the default settings below; see [compatibility.md](compatibility.md#supported-subset). Declare resources to change the settings, or to leave a service out.
+Without `resources`, each recognized PostgreSQL, MySQL or MariaDB server in the Compose project is captured as `database:<service>` with the default settings below; see [compatibility.md](compatibility.md#supported-subset). Declare resources to change the settings, or to leave a service out.
 
 A `db.postgresql` resource captures the server's roles and each connectable, non-template database, including `postgres`. Additional local named volumes such as `/imports` are captured separately. Configure the database with these keys under `config`.
 
@@ -66,6 +66,39 @@ A `db.postgresql` resource captures the server's roles and each connectable, non
 | `database` | no | The database slopack connects to; `postgres` by default. |
 | `exclude` | no | Databases to leave out of the snapshot. Each one is reported. |
 | `passwords` | no | For each role with a password, the variable of the service's environment that holds it, for example `{app_ro: APP_RO_PASSWORD}`. Without it, the role is restored without a password, and the snapshot is partial (`postgresql.password_not_captured`). |
+
+## MySQL and MariaDB
+
+For WordPress, keep uploads on a local named volume or a bind mount inside the project. Mounting `/var/www/html` also keeps themes and plugins. The database server needs its own data directory. Slopack dumps every application schema on the server in a single invocation. Use `database` to select the schema for SQL checks.
+
+```yaml
+config_version: 2
+project: blog
+resources:
+  - id: database:blog
+    kind: database
+    adapter: db.mysql
+    required: true
+    config:
+      service: db
+      database: blog
+checks:
+  - type: sql
+    resource: database:blog
+    query: "SELECT COUNT(*) > 0 FROM wp_posts WHERE post_status='publish'"
+    expected: "1"
+```
+
+Use `db.mariadb` for MariaDB. Adjust the table prefix and the check to your site. The [MySQL fixture](../tests/fixtures/wordpress-mysql/.slopack.yaml) and [MariaDB fixture](../tests/fixtures/wordpress-mariadb/.slopack.yaml) also verify a known upload by SHA-256.
+
+| Key | Required | Meaning |
+|---|---|---|
+| `service` | yes | The Compose service running the server. |
+| `database` | no | Default schema for SQL checks. Defaults to the first application schema in binary name order. |
+| `passwords` | no | Map additional usernames to password variable names in the database container, e.g. `{reader: READER_PASSWORD}`. |
+| `lock_all_tables` | no | Defaults to `false`. Enabling this takes a global read lock for the dump and can block writes to the whole server. Required for MyISAM or MariaDB Aria tables. |
+
+Run `slopack checkpoint "before migration" --consistency quiesced` after pausing outside writers. Run `slopack verify ARCHIVE --level application` and review the plan before approving it. This starts an isolated copy and runs the SQL and file checks. See [server and account requirements](compatibility.md#mysql-and-mariadb).
 
 ## Examples
 

@@ -40,6 +40,15 @@ jobs:
           SLOPACK_DOCKER_TESTS: "1"
         run: go test -count=1 -run '^(TestMigrationRecovery|TestPostgresDefaultDatabaseAndExtraVolume)$' -v ./cmd/slopack
 
+      - name: WordPress recovery
+        env:
+          SLOPACK_DOCKER_TESTS: "1"
+        run: |
+          docker pull wordpress:php8.3-apache
+          docker pull mysql:8.4
+          docker pull mariadb:10.11
+          go test -count=1 -timeout 15m -run '^TestWordPressRecovery$' -v ./cmd/slopack
+
       - name: Release build
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:

@@ -9,6 +9,7 @@
 | Docker Desktop (macOS, linux/arm64 engine) | 29.4.1 | Spike only, not CI. |
 | Docker Compose | v5.1.3 | Built on compose-go v2.10.2. |
 | PostgreSQL (official images) | 17.12, 18.7, 19.0 on Alpine; 17.12 on Debian | Spike only, not CI. |
+| WordPress with the official database images | `wordpress:php8.3-apache`, `mysql:8.4`, `mariadb:10.11` | Docker recovery tests in CI. |
 | age file format | v1, post-quantum recipients | Reading needs age 1.3 or later outside slopack. |
 | Git | 2.54 on macOS; the versions of the GitHub Actions runners in CI | Restore needs Git 2.29 or later for `git init --object-format`. |
 | mise | 2026.12.9 in CI; 2025.2.6 by hand on macOS arm64 | Stacks without Docker. |
@@ -26,7 +27,7 @@ slopack is built for Linux, macOS, and Windows on amd64 and arm64. CI runs every
 | | Linux | macOS | Windows |
 |---|---|---|---|
 | Unit and adapter tests | CI | CI | CI |
-| Snapshot and restore against Docker | by hand | by hand (Docker Desktop) | not verified |
+| Snapshot and restore against Docker | CI for migration and WordPress recovery | by hand (Docker Desktop) | not verified |
 | Stacks without Docker (`SLOPACK_RECIPE_TESTS=1`) | CI | CI | not verified |
 | Permission bits | kept | kept | derived; see [archive-format.md](archive-format.md#file-trees) |
 | Private files (staging, journal, secrets) | mode 0600 and 0700 | mode 0600 and 0700 | access list for the user and the system |
@@ -124,7 +125,7 @@ slopack never chooses between environments: more than one default compose file, 
 
 ### Quiesced snapshots
 
-`snapshot --consistency quiesced` stops the project's writers while the data is captured. The runtime is captured first, its configuration and images, while everything runs. Then slopack lists the running services with `ps --status running --services` and runs `docker compose stop` on all of them except the declared PostgreSQL services, which the dumps read through, and the services listed in `runtime.config.quiesce.keep`, such as a proxy that writes nothing. A name in `keep` that is not a service of the project fails the snapshot before anything stops. It captures the databases, volumes, files, and secrets, then runs `docker compose start` on the same services, which starts their containers as they were, without creating them again. Services that were not running stay stopped.
+`snapshot --consistency quiesced` stops the project's writers while the data is captured. The runtime is captured first, its configuration and images, while everything runs. Then slopack lists the running services with `ps --status running --services` and runs `docker compose stop` on all of them except the declared PostgreSQL, MySQL and MariaDB services, which the dumps read through, and the services listed in `runtime.config.quiesce.keep`, such as a proxy that writes nothing. A name in `keep` that is not a service of the project fails the snapshot before anything stops. It captures the databases, volumes, files, and secrets, then runs `docker compose start` on the same services, which starts their containers as they were, without creating them again. Services that were not running stay stopped.
 
 The services are started again even if the capture fails or is canceled. If slopack itself is killed in between, the journal keeps what it stopped, and the next `inspect` or snapshot says so. A failed start leaves the snapshot `partial`, with `snapshot.resume_failed`.
 
@@ -149,7 +150,7 @@ Keys are checked against an allowlist; a key that is not listed is unsupported u
 - external volumes, networks, secrets and configs;
 - volumes with a driver other than `local`, or with driver options, such as NFS.
 
-**Undeclared database** (`compose.undeclared_database`): a service that runs the PostgreSQL server of the `postgres` or `postgis/postgis` image, from any registry and at any tag, with no `db.postgresql` resource for it. The server runs if the service overrides no `entrypoint` and has no `command`, or a `command` that starts with `postgres` or with a flag. A service of that image that runs `psql` or a shell is a client and is not reported. Without `resources` in `.slopack.yaml`, or without the file, every such service is declared: `database:<service>`, required, captured as the user the image was set up with, `POSTGRES_USER` of the service's environment or `postgres`. Once `.slopack.yaml` declares resources, it says what is captured: a service it leaves out is not in the archive, so it is a manual action with the resource to add, and the snapshot is partial.
+**Undeclared database** (`compose.undeclared_database`) applies to [MySQL and MariaDB](#mysql-and-mariadb) and to PostgreSQL. Slopack recognizes a service that runs the PostgreSQL server of the `postgres` or `postgis/postgis` image, from any registry and at any tag, with no `db.postgresql` resource for it. The server runs if the service overrides no `entrypoint` and has no `command`, or a `command` that starts with `postgres` or with a flag. A service of that image that runs `psql` or a shell is a client and is not reported. Without `resources` in `.slopack.yaml`, or without the file, every such service is declared: `database:<service>`, required, captured as the user the image was set up with, `POSTGRES_USER` of the service's environment or `postgres`. Once `.slopack.yaml` declares resources, it says what is captured: a service it leaves out is not in the archive, so it is a manual action with the resource to add, and the snapshot is partial.
 
 **Unsafe to run** (`compose.unsafe`): settings that give a service power over the host. The snapshot keeps them and warns, so you know what a restored copy will be allowed to do:
 
@@ -183,7 +184,7 @@ Limits:
 
 ## Docker volumes
 
-Each local named volume with no driver options becomes a `storage:<volume>` resource of `storage.docker-volume`, depending on `runtime:main`. For a declared PostgreSQL service, Slopack identifies the data directory by its mount target. The logical dump covers that directory. Other volumes on the same service, such as `/imports`, are copied and checked before the service starts. A volume used for both database data and other files is left to the dump. Slopack reports the uncovered files as `compose.not_captured` and marks the snapshot partial. A PostgreSQL service without a declared resource produces `compose.undeclared_database`. A raw copy of its volume (`compose.database_volume`) may be inconsistent during a live snapshot.
+Each local named volume with no driver options becomes a `storage:<volume>` resource of `storage.docker-volume`, depending on `runtime:main`. For a declared PostgreSQL, MySQL or MariaDB service, Slopack identifies the data directory by its mount target. The logical dump covers that directory. Other volumes on the same service, such as `/imports`, are copied and checked before the service starts. A volume used for both database data and other files is left to the dump. Slopack reports the uncovered files as `compose.not_captured` and marks the snapshot partial. A recognized database service without a declared resource produces `compose.undeclared_database`. A raw copy of its volume (`compose.database_volume`) may be inconsistent during a live snapshot.
 
 ### Helper image
 
@@ -223,6 +224,18 @@ Your own recipes go in `~/.config/slopack/recipes/` (or `$XDG_CONFIG_HOME/slopac
 ## SQLite
 
 A `db.sqlite` resource is a database file of the project. The snapshot copies it with the shell's `.backup`, SQLite's online backup, which reads one consistent state even while the application writes, opens it read-only, and checks the copy with `PRAGMA integrity_check` before it enters the archive. The file and its `-wal`, `-shm`, and `-journal` companions are left out of the source. A restore writes the file back; it needs no SQLite. A database file nobody declared, found by its header in a `.db`, `.sqlite`, `.sqlite3`, or `.db3` file outside dependency directories, is reported as partial with `sqlite.undeclared` and the fragment that declares it: until then the source copies it as a file. `sql` checks run with `sqlite3` on a read-only connection.
+
+## MySQL and MariaDB
+
+The Compose adapters use the tools in the running server container. The supported test matrix pairs WordPress with MySQL 8.4 or MariaDB 10.11. Restore to the same engine and major.minor series with the same `lower_case_table_names` setting. Use the same image where possible. Cross-engine migration, replication state, external tablespaces and remote database servers are outside this scope.
+
+- **Discovery.** Without declared resources, Compose services using `mysql`, `mysql-server` or `mariadb` images become required `database:<service>` resources. Slopack ignores known client commands and asks for explicit configuration for ambiguous wrappers. If you declare any resources, list all database services. Omitted servers make the archive partial even when their raw volume is available.
+- **Data files.** The server must report the expected `@@datadir`, normally `/var/lib/mysql`. A Compose command can set an absolute `--datadir`. Dedicated data mounts are excluded from file copying. Overlapping and shared mounts may contain unrelated files and produce a manual action. Other local named volumes are restored before starting the server.
+- **WordPress.** Slopack matches `WORDPRESS_DB_HOST` to a Compose service name, allowing a port. A missing match or no captured mount covering the standard uploads path makes the result partial. Service aliases and host names supplied by a secret file may require manual verification. An explicitly named `WORDPRESS_DB_NAME` must exist on the matched server. Custom `wp-config.php`, storage plugins and excluded paths need application-specific checks.
+- **Consistency.** Slopack uses `mysqldump` or `mariadb-dump` with `--single-transaction` for InnoDB. A global read lock is opt-in. Volatile, remote and unsupported table types stop capture. Pause schema, privilege and scheduled changes throughout capture. Object and grant comparisons detect some concurrent changes, but cannot prove a common point in time for a database and its uploads. Stop external writers and use `--consistency quiesced` for that purpose.
+- **Access.** Set `MYSQL_ROOT_PASSWORD` or `MARIADB_ROOT_PASSWORD` in the server container. The adapters also read `_FILE` variants. The local root login, Unix socket and image client tools must work. The server must finish bootstrap and have networking enabled. Keep credentials available on restore through project secrets or the deployment environment.
+- **Accounts.** The image user (`MYSQL_USER` or `MARIADB_USER`) uses its corresponding password variable. For additional users set `passwords` in the [resource config](config.md#mysql-and-mariadb). Slopack tests each mapped login. It supports simple `%` and `localhost` accounts using the engine's default authentication and database or table grants. The image manages root and internal accounts. Unsupported roles, authentication, host patterns, account restrictions or privileges and missing mappings produce `mysql.account_skipped` and a partial archive. Stale credentials stop capture or import.
+- **Restore.** Use a fresh project. The image may initialize empty databases and matching accounts. Existing application objects, unrelated accounts, conflicting grants or unexpected schemas block import. Slopack checks the restored catalog, logins and grants. Use `verify --level application` with meaningful queries and file checks to test actual rows and uploads. A failed import may leave a partially initialized target. Retry in a fresh directory.
 
 ## PostgreSQL
 

@@ -15,10 +15,11 @@ For a Docker Compose project:
 - your files, with the Git history, staged changes and all;
 - secret files, such as `.env`;
 - PostgreSQL: every database of each server, with its roles, as proper dumps;
+- MySQL and MariaDB logical dumps, including application databases and supported account grants. See the [WordPress examples](docs/config.md#mysql-and-mariadb)
 - named Docker volumes;
 - `inspect` to see what a snapshot would take before taking it, `verify` to check an archive, and `restore` into a fresh directory;
 - what the project is for, if it says so in `PROJECT.md`, `AGENTS.md`, `CLAUDE.md`, specs, or decision records: the snapshot names them, and `extract` reads them, or any other file of the project, out of an archive without restoring it;
-- `--consistency quiesced`, which pauses your app's services for the few seconds the snapshot takes, so the database, volumes, and files all match.
+- `--consistency quiesced`, which stops Compose writers during capture. Pause external writers separately to keep the database and files in sync.
 
 Without Docker, for a Node.js, Python, Go, or Ruby app or a static site: your files and secrets as above, the toolchain versions and the exact install, build, and start commands, SQLite databases copied consistently while the app runs, and with `--offline` the dependencies too. A restore installs the same toolchains with [mise](https://mise.jdx.dev) and, with `--start`, starts the app. These commands run on your machine, not in a sandbox; see [docs/compatibility.md](docs/compatibility.md#stacks-without-docker).
 
@@ -215,7 +216,7 @@ slopack extract ../app.slopack --target ../app-notes
 - slopack keeps a lock and a small journal in `.slopack/` inside the project and never packs it. Add `.slopack/` to your `.gitignore`.
 - To let a coding agent (Cursor, Claude Code, Codex) drive slopack, install the [Agent Skill](docs/agent-skill/README.md). It runs the CLI with `--json` and asks you before every step the CLI would ask about.
 - A project with several compose files, such as one per environment, is snapshotted as it runs: slopack reads the files, env file, and profiles from the running stack. To take another one, pass `--compose-file`, `--env-file`, and `--profile` to `inspect` and `snapshot`, or name them in `.slopack.yaml`; see [docs/compatibility.md](docs/compatibility.md#which-compose-files).
-- Most projects need no config at all: without one, slopack captures the PostgreSQL databases of the compose file as well. When one does, it goes in `.slopack.yaml`; see [docs/config.md](docs/config.md).
+- Most projects need no config at all: without one, slopack captures recognized PostgreSQL, MySQL and MariaDB servers in the compose file. When one does, it goes in `.slopack.yaml`; see [docs/config.md](docs/config.md).
 - Every command prints a report, or JSON with `--json`, and exits with 0 (all good), 1 (failed), 2 (bad input), 3 (blocked, nothing changed), or 4 (done, but something needs your attention). The codes are in [docs/error-codes.md](docs/error-codes.md).
 - Using slopack from a coding agent? Without a terminal, a restore runs only with `--approve <plan_id>` from a `--dry-run --json`, so the agent approves exactly the plan it was shown.
 

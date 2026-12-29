@@ -461,3 +461,83 @@ func TestUnknownPostgresLayoutAndSharedBind(t *testing.T) {
 		t.Fatalf("%+v, %v", res, err)
 	}
 }
+
+func TestMySQLCoverage(t *testing.T) {
+	dir := project(t, "compose.yaml")
+	for _, test := range []struct {
+		image, cmd, target string
+		declared, quiesce  bool
+		want               domain.Code
+	}{
+		{"mysql:8.4", "[]", "/var/lib/mysql", false, false, CodeUndeclaredDatabase},
+		{"mariadb:10.11", "[]", "/var/lib/mysql", false, true, CodeUndeclaredDatabase},
+		{"mysql:8.4", `["sh","-c","start"]`, "/var/lib/mysql", false, false, CodeUndeclaredDatabase},
+		{"custom", "[]", "/var/lib/mysql", false, false, CodeNotCaptured},
+		{"mysql:8.4", "[]", "/var/lib", true, false, CodeNotCaptured},
+		{"mariadb:10.11", "[]", "/var/lib/mysql/tables", true, false, CodeNotCaptured},
+	} {
+		opt := Options{ProjectDir: dir, Quiesce: test.quiesce}
+		if test.declared {
+			opt.Databases = []string{"db"}
+		}
+		c, rec := newCompose(t, opt)
+		rec.config = `{"name":"app","services":{"db":{"image":"` + test.image + `","command":` + test.cmd + `,"volumes":[{"type":"volume","source":"data","target":"` + test.target + `"}]}},"volumes":{"data":{}}}`
+		d, err := c.Discover(t.Context(), contracts.DiscoveryInput{})
+		if err != nil || len(d.NotCaptured) != 1 {
+			t.Fatalf("%+v => %+v %v", test, d, err)
+		}
+		code(t, d.NotCaptured[0], test.want)
+		if test.want == CodeUndeclaredDatabase {
+			var de *domain.Error
+			if !errors.As(d.NotCaptured[0], &de) || len(d.Warnings) != 1 || strings.Contains(d.Warnings[0].Error(), "copied live") == test.quiesce {
+				t.Fatalf("%+v", d)
+			}
+			if _, err := config.Parse([]byte("config_version: 2\nproject: app\n" + de.ConfigFragment)); err != nil {
+				t.Fatal(err)
+			}
+			code(t, d.Warnings[0], CodeDatabaseVolume)
+			dbs, err := c.DatabaseServers(t.Context())
+			if err != nil || len(dbs) != 1 || dbs[0].Uncertain != (test.cmd != "[]") {
+				t.Fatal(dbs, err)
+			}
+		}
+		if test.declared && len(d.Resources) != 1 {
+			t.Fatal(d.Resources)
+		}
+	}
+}
+
+func TestMariaBindDataDirectory(t *testing.T) {
+	dir := project(t, "compose.yaml")
+	c, rec := newCompose(t, Options{ProjectDir: dir, Databases: []string{"db"}})
+	source, err := json.Marshal(filepath.Join(dir, "dbfiles"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.config = `{"name":"app","services":{"db":{"image":"mariadb","command":["mariadbd","--datadir","/srv/db/"],"volumes":[{"type":"bind","source":` + string(source) + `,"target":"/srv/db"}]}}}`
+	paths, err := c.DataMounts(t.Context())
+	if err != nil || !slices.Equal(paths, []string{"dbfiles"}) {
+		t.Fatal(paths, err)
+	}
+	res, err := c.Discover(t.Context(), contracts.DiscoveryInput{})
+	if err != nil || len(res.Warnings) != 1 || len(res.NotCaptured) != 0 {
+		t.Fatal(res, err)
+	}
+	code(t, res.Warnings[0], CodeDataBindMount)
+}
+
+func TestWordPressMissingDependencies(t *testing.T) {
+	dir := project(t, "compose.yaml")
+	c, rec := newCompose(t, Options{ProjectDir: dir, Databases: []string{"db"}})
+	rec.config = `{"name":"app","services":{"db":{"image":"mariadb:10.11"},"web":{"image":"wordpress:latest","environment":{"WORDPRESS_DB_HOST":"private.example:3306"},"volumes":[{"type":"volume","source":"site","target":"/var/www/html"},{"type":"volume","target":"/var/www/html/wp-content/uploads"}]}},"volumes":{"site":{}}}`
+	d, err := c.Discover(t.Context(), contracts.DiscoveryInput{})
+	if err != nil || len(d.NotCaptured) != 2 {
+		t.Fatal(d, err)
+	}
+	for _, issue := range d.NotCaptured {
+		code(t, issue, CodeNotCaptured)
+		if strings.Contains(issue.Error(), "private.example") {
+			t.Fatal("host leaked")
+		}
+	}
+}
